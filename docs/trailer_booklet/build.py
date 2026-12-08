@@ -10,14 +10,35 @@ from common import *  # noqa: E402,F403
 from diagram import side_view, rear_view  # noqa: E402
 
 set_footer("สมุดรับประกันและการบำรุงรักษา · หางลากพ่วง RRS · Ford Ranger Super Duty")
+
+# ---- layout of book 1 (RRS_Warranty_Booklet_Interior_Blue_3.pdf): breadcrumb header, big navy titles, gold accents,
+# footer "RRS / Ford Ranger Super Duty · nn / total". The page count is filled in after save().
+import re as _re
+
+
+def page(section, body, cls=""):
+    n[0] += 1
+    m = _re.match(r"([1-7])\. ", section)
+    title = section[m.end():] if m else section
+    pages.append(f'''<section class="page {'odd' if n[0] % 2 else 'even'} {cls}"><header class="bc"><span>RRS&nbsp;&nbsp;/&nbsp;&nbsp;WARRANTY &amp; MAINTENANCE</span><em>{title}</em></header>
+<main>{sref(body)}</main><footer class="bf"><span>RRS&nbsp;&nbsp;/&nbsp;&nbsp;หางลากพ่วง · Ford Ranger Super Duty</span><b><i></i>{n[0]:02d} / __TOTAL__</b></footer></section>''')
+
+
+def opener(letter, title, sub, label="TRAILER WARRANTY"):
+    return (f'<div class="opener"><div class="nb"><div><small>{label}</small><h1>{title}</h1></div><img src="qvm.png"></div>'
+            f'<p class="sub">{sub}</p></div>')
+
 B = "____"  # blank for a value RRS has not confirmed yet
 
 # 1 cover
-raw('''<div class="cover"><div class="stripe"></div>
-<img class="biglogo" src="logo.png">
-<div class="ctitle"><small>TRAILER WARRANTY &amp; MAINTENANCE LOGBOOK</small><h1>สมุดรับประกัน<br>และการบำรุงรักษา</h1><p>หางลากพ่วง RRS สำหรับ Ford Ranger Super Duty</p></div>
-<div class="badges"><div><b>5</b><span>ปี</span><em>โครงสร้างหลัก<br>แชสซีส์ คานลาก โครงตู้</em></div><div><b>2</b><span>ปี</span><em>ตัวตู้และประตู</em></div><div><b>1</b><span>ปี</span><em>ช่วงล่าง เบรก<br>และระบบไฟ</em></div></div>
-<div class="cfoot"><span>เลขที่สมุด ____________</span><span>เลขตัวถังหางลาก ____________</span></div></div>''', "nocrop")
+raw('''<div class="cv"><img class="cvlogo" src="logo.png">
+<div class="cvt"><small>TRAILER WARRANTY AND MAINTENANCE BOOKLET</small><h1>สมุดรับประกัน</h1><p>และการบำรุงรักษา</p>
+<b>หางลากพ่วงตู้ทึบ RRS · Ford Ranger Super Duty</b><i></i></div>
+<svg class="cvbg" viewBox="0 0 215 240" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F68A5"/><stop offset="1" stop-color="#6B90B8"/></linearGradient></defs>
+<polygon points="0,151 121,151 215,48 215,204 0,204" fill="url(#g)"/><polygon points="125,158 129,158 215,64 215,58" fill="#DCE3EC"/></svg>
+<div class="cvp"><div><small>MAIN STRUCTURE</small><b>โครงสร้างหลัก 5 ปี</b><i></i></div><div><small>BOX AND DOORS</small><b>ตัวตู้และประตู 2 ปี</b><i></i></div>
+<div><small>RUNNING GEAR &amp; LAMPS</small><b>ช่วงล่าง เบรก ไฟ 1 ปี</b><i></i></div></div>
+<div class="cvf"><div><b>เลขที่สมุด</b><i></i></div><div><b>เลขตัวถังหางลาก</b><i></i></div></div></div>''', "nocrop")
 
 # 2 welcome
 page("ยินดีต้อนรับ", '<h2>ขอบคุณที่เลือกหางลากพ่วง RRS</h2><p class="lead">สมุดเล่มนี้เป็นหลักฐานการรับประกันและประวัติการดูแลหางลากพ่วงของท่าน โปรดอ่านเงื่อนไขและเก็บไว้ในรถลากตลอดอายุการใช้งาน</p>'
@@ -112,7 +133,7 @@ page("2. การรับประกัน – เงื่อนไขทั
 page("2. การรับประกัน – การเคลม", '<h2>ขั้นตอนการเคลม</h2><ol class="steps"><li>หยุดลาก จอดในที่ปลอดภัย ไม่ลากต่อถ้าล้อร้อน เบรกติด หรือโครงร้าว</li><li>แจ้ง RRS ภายใน 7 วัน พร้อมรูปถ่ายจุดที่เสียหาย เลขตัวถังหางลาก และเลขไมล์รถลาก</li><li>นำหางลากเข้าโรงงาน RRS หรือศูนย์ที่ RRS กำหนด พร้อมสมุดเล่มนี้</li><li>RRS ตรวจและแจ้งผลวินิจฉัยเป็นลายลักษณ์อักษร พร้อมเหตุผล</li><li>อยู่ในการรับประกัน: ซ่อมหรือเปลี่ยนโดยไม่คิดค่าชิ้นส่วนและค่าแรง · ไม่อยู่: RRS เสนอราคาซ่อมให้ตัดสินใจก่อนทำ</li><li>RRS ลงบันทึกการเคลมในสมุดและคืนหางลาก</li></ol>'
  '<h3>รถลากและชุดลาก Ford</h3><p>ชุดลาก ลูกบอล สายไฟลากจูง และตัวควบคุมเบรกของรถ อยู่ในการรับประกันของ Ford หากศูนย์บริการ Ford วินิจฉัยว่าเกี่ยวกับหางลาก ให้แจ้ง RRS เพื่อร่วมตรวจสอบ</p>'
  '<h3>การโอนสิทธิ์</h3><p>การรับประกันติดไปกับหางลาก เจ้าของใหม่ได้รับสิทธิ์ต่อจนครบระยะเมื่อแจ้ง RRS และลงบันทึกการโอนในสมุด</p>'
- '<div class="contact"><img src="logo.png"><div><b>แจ้งเคลมและนัดหมายเข้ารับบริการ</b><br>โทรศัพท์ ____________________ · LINE ____________________<br>ที่อยู่โรงงาน ____________________________________________</div></div>')
+ '<div class="contact"><img src="logo.png"><div><b>แจ้งเคลมและนัดหมายเข้ารับบริการ</b><br>โทรศัพท์ 081-544-1815 / 085-611-7517 · service@rungruengdump101.com<br>จันทร์–เสาร์ 08.00–17.00 น. · rungruengdump101.com</div></div>')
 
 # 12 usage
 page("3. การใช้งานและการบำรุงรักษา", opener("3", "การใช้งานและการบำรุงรักษา", "คู่มือการใช้งาน การดูแลเบื้องต้น และการตรวจตามระยะ") +
@@ -178,14 +199,65 @@ page("4. บันทึก – การเข้ารับบริการ
 page("4. บันทึก – การเคลมและการโอน", '<h2>บันทึกการเคลม</h2>' + table(["วันที่", "อาการ", "ผลวินิจฉัย", "ชิ้นที่เปลี่ยน / ซ่อม", "ผู้บันทึก (RRS)"], [[""] * 5 for _ in range(6)], [14, 24, 24, 22, 16], "log tall") +
  '<h2>บันทึกการโอนเจ้าของ</h2>' + table(["วันที่โอน", "เจ้าของใหม่", "โทรศัพท์", "ตราประทับ RRS"], [[""] * 4 for _ in range(4)], [18, 40, 20, 22], "log tall"))
 
-# back cover
-raw('''<div class="back"><img src="logo_white.png"><h2>บริษัท รุ่งเรืองกระบะดั้มพ์ 101</h2>
-<p>ที่อยู่ ______________________________________________<br>โทรศัพท์ ____________________ · LINE ____________________<br>แจ้งเคลม ____________________ · เว็บไซต์ ____________________</p>
-<small>เงื่อนไขการลากตามคู่มือ Ford Ranger Super Duty BEMM E455418 (03/2026)</small></div>''', "nocrop")
+# contact (book 1 p. 40)
+page("ติดต่อ RRS", opener("", "ติดต่อ RRS", "", "AFTER-SALES SERVICE") + '<h3>บริษัท รุ่งเรืองกระบะดั้มพ์ 101</h3>' +
+ table(["นัดหมายงานบริการและสอบถามการเคลม", ""], [["โทรศัพท์", "081-544-1815 / 085-611-7517"], ["อีเมลติดต่อบริษัท", "service@rungruengdump101.com"],
+       ["เวลาทำการ", "จันทร์–เสาร์ เวลา 08.00–17.00 น."], ["เว็บไซต์", "rungruengdump101.com"], ["สถานที่นำหางลากเข้าตรวจ", "กรุณานัดหมายกับ RRS เพื่อยืนยันจุดรับก่อนเดินทาง"]], [36, 64], "contact2") +
+ '<div class="note"><b>ก่อนติดต่อ</b><br>เตรียมเลขตัวถังหางลาก วันที่ส่งมอบ ระยะทางสะสม และรูปถ่ายจุดที่พบความผิดปกติ ตามขั้นตอนการเคลมในหน้า 11</div>' +
+ table(["เอกสารอ้างอิงและการควบคุมฉบับ"], [["Ford Ranger Super Duty Body and Equipment Mounting Manual E455418 (03/2026) ข้อ 1.13–1.14 และหมวดระบบไฟฟ้า"],
+       ["RRS WI-PD-62 Rev.0 ระบบกล้อง / WI-PD-63 Rev.0 ระบบไฟควบคุมเบรกหางลาก"]], [100], "contact2") +
+ '<div class="sigs3"><div><b>รหัสเอกสาร / Rev.</b><i></i></div><div><b>วันที่มีผลบังคับใช้</b><i></i></div><div><b>ชื่อและลายมือชื่อผู้อนุมัติ</b><i></i></div></div>')
 
-save("booklet.html", "RRS Trailer Warranty Logbook", extra_css='''
+
+NV, GD, GL = "#224673", "#B7996C", "#E0C28C"
+BOOK1 = f'''
+.page{{padding:22mm 15mm 18mm;background:#fff}}.tab{{display:none}}
+header.bc{{position:absolute;top:9.5mm;left:15mm;right:15mm;height:6mm;display:flex;align-items:center;justify-content:space-between;border-bottom:.4pt solid #D6D9DF;font-size:8pt;color:{NV};font-weight:bold;letter-spacing:.02em}}
+header.bc:after{{content:"";position:absolute;left:0;bottom:-.6pt;width:15mm;height:1pt;background:{GD}}}header.bc em{{font-style:normal;font-weight:normal;color:#5b6577}}
+footer.bf{{position:absolute;bottom:7mm;left:15mm;right:15mm;border-top:.4pt solid #D6D9DF;padding-top:3mm;display:flex;justify-content:space-between;font-size:8pt;color:#5b6577}}
+footer.bf b{{color:{NV};display:flex;align-items:center;gap:2.5mm}}footer.bf b i{{width:5mm;border-top:.6pt solid #9aa3b2}}
+h2{{color:{NV};font-size:21pt;margin:1mm 0 5mm;padding:0}}h2:after{{display:none}}
+h3{{color:{NV};font-size:12.5pt;border-left:1mm solid {GD};padding-left:3mm;line-height:1.25;margin:5mm 0 2.5mm}}
+th{{background:{NV};font-size:9.4pt}}th:first-child{{border-left:1mm solid {GD}}}tbody tr:nth-child(even) td{{background:#F3F5F8}}td{{border-bottom:.4pt solid #D6D9DF}}
+.note{{background:#F4F3EF;border:0;border-left:1mm solid {GD};color:#2B2F36;padding:3mm 4mm}}
+.warn{{border:0;border-left:1mm solid #A8262E;background:#FBEFEF;color:#7a1b20}}
+ol.steps li:before{{border-radius:0;background:{NV};width:5.5mm;height:5.5mm;line-height:5.5mm;font-size:8.5pt;top:1.6mm}}
+.opener{{margin:-4mm 0 5mm}}.opener .nb{{background:{NV};border-left:1.6mm solid {GD};padding:4.5mm 6mm;display:flex;align-items:center;justify-content:space-between;color:#fff}}
+.opener small{{display:block;color:{GL};font-weight:bold;font-size:8.5pt;letter-spacing:.04em}}.opener h1{{font-size:21pt;color:#fff;margin:1mm 0 0}}.opener img{{height:13mm}}
+.opener .sub{{color:#2B2F36;margin-top:3mm}}
+.cards div{{border:0;border-top:1pt solid {GD};background:#F3F5F8}}.cards b{{color:{NV}}}
+.hero{{background:{NV};border-left:1.6mm solid {GD}}}.hero b{{color:{GL}}}
+.ends div{{border:.6pt solid #c9d3e0;border-top:1pt solid {GD};border-radius:0}}.ends b{{color:{NV}}}.ack{{background:#F3F5F8}}
+.cardhead{{border:0;padding:0}}.cardhead img{{display:none}}.cardhead h2{{font-size:21pt}}.cardhead p{{color:{GD}}}
+.contact{{border:0;border-left:1mm solid {GD};background:#F3F5F8}}.yr{{border-color:{GD};color:{NV}}}
+table.contact2 td{{font-size:10pt}}.sigs3{{display:flex;gap:4mm;margin-top:10mm}}.sigs3 div{{flex:1;font-size:8.5pt;color:{NV}}}.sigs3 i{{display:block;border-bottom:.6pt solid #9aa3b2;height:9mm}}
+table.verdict,table.verdict.modern{{border:0!important;border-radius:0!important}}
+table.verdict th.ok,table.verdict th.no,table.verdict.modern th.ok,table.verdict.modern th.no{{background:{NV}!important}}
+table.verdict .badge,table.verdict.modern .badge.ok,table.verdict.modern .badge.no{{color:{GL}!important;background:transparent!important}}
+table.verdict td.ok,table.verdict td.no,table.verdict.modern td.ok,table.verdict.modern td.no{{background:#fff!important}}
+table.verdict tbody tr:nth-child(even) td,table.verdict.modern tbody tr:nth-child(even) td.ok,table.verdict.modern tbody tr:nth-child(even) td.no{{background:#F3F5F8!important}}
+table.verdict td,table.verdict.modern td{{border-bottom:.4pt solid #D6D9DF!important}}
+table.verdict td.ok ul.vl li::marker,table.verdict td.no ul.vl li::marker{{color:{GD}!important}}
+table.verdict tbody tr:nth-child(even) td.ok,table.verdict tbody tr:nth-child(even) td.no{{background:#F3F5F8!important}}
+table.verdict td.ok,table.verdict td.no{{border-left:.4pt solid #D6D9DF!important;color:#2B2F36!important}}
+/* cover */
+.cv{{position:absolute;inset:0;background:#FAFBFD}}.cvlogo{{position:absolute;top:14mm;right:15mm;width:72mm}}
+.cvt{{position:absolute;top:56mm;left:17mm;right:90mm}}.cvt small{{display:block;color:{NV};font-weight:bold;font-size:8.6pt;letter-spacing:.02em}}
+.cvt h1{{color:#164D8F;font-size:38pt;margin:9mm 0 0;line-height:1.2}}.cvt p{{color:#164D8F;font-size:20pt;margin:1mm 0 13mm}}
+.cvt b{{display:block;color:#164D8F;font-size:12.5pt;white-space:nowrap}}.cvt i{{display:block;width:62mm;border-top:.5pt solid {GL};margin-top:3mm;position:relative}}
+.cvt i:before,.cvp i:before{{content:"";position:absolute;left:0;top:-1pt;width:8mm;height:1.5pt;background:{GL}}}
+.cvbg{{position:absolute;left:0;top:0;width:215mm;height:240mm}}
+.cvp{{position:absolute;top:172mm;left:17mm;right:15mm;display:flex;gap:9mm;color:#fff}}.cvp div{{flex:1}}.cvp small{{display:block;font-size:6.6pt;font-weight:bold;letter-spacing:.03em;opacity:.95}}
+.cvp b{{display:block;font-size:11pt;margin:1mm 0 3mm}}.cvp i{{display:block;border-top:.5pt solid rgba(255,255,255,.7);position:relative}}
+.cvf{{position:absolute;top:204mm;left:0;right:0;bottom:0;background:#F4F6F9;border-top:.5pt solid #c9d3e0;margin:0 15mm;display:flex;gap:16mm;padding:6mm 2mm 0}}
+.cvf div{{flex:1}}.cvf b{{font-size:8.6pt;color:{NV}}}.cvf i{{display:block;border-bottom:.5pt solid #8E9BB0;height:10mm}}
+'''
+save("booklet.html", "RRS Trailer Warranty Logbook", extra_css=BOOK1 + '''
 svg.diagram{width:100%;max-height:98mm;display:block;margin:0 auto 1mm}svg.diagram.rear{width:44mm;max-height:none;margin:0}
 .parts>div:first-child{flex:0 0 46mm}
 .parts{gap:5mm;align-items:flex-start}.parts h3{margin-top:1mm}
 table.compact td{padding:1.4mm 2mm;font-size:9pt}table.compact th{padding:1.6mm 2mm;font-size:9pt}
 ''')
+
+_h = open("booklet.html", encoding="utf-8").read()
+open("booklet.html", "w", encoding="utf-8").write(_h.replace("__TOTAL__", f"{n[0]:02d}"))

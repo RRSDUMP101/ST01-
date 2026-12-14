@@ -136,9 +136,9 @@ page("เงื่อนไขการรับประกัน (Warranty con
 
 # ---------------------------------------------------------------- components
 parts = [("1", "ตะแกรงกันหัว", "Headboard"), ("2", "ฝาข้างขวา / ซ้าย", "Side gate RH / LH"), ("3", "ฝาท้าย", "Tailgate"),
-         ("4", "บานพับฝาข้าง (ข้างละ 3 จุด)", "Side gate hinges (3 per side)"), ("4", "กลอนล็อกฝา (มือจับ)", "Gate latch (handle)"),
-         ("5", "ตะขอผ้าใบ / จุดผูกรัด", "Rope hooks / tie-down points"), ("6", "โรบาร์หลัง ไฟท้าย ป้ายทะเบียน", "Rear bar, tail lamps, number plate"),
-         ("7", "บังโคลน", "Mudguard"), ("8", "แท่นยึดและขาเต้า (ยึดกับแชสซีส์)", "Mounting brackets (to the chassis)")]
+         ("4", "บานพับฝาข้าง (ข้างละ 3 จุด)", "Side gate hinges (3 per side)"), ("5", "กลอนล็อกฝา (มือจับ)", "Gate latch (handle)"),
+         ("6", "ตะขอผ้าใบ / จุดผูกรัด", "Rope hooks / tie-down points"), ("7", "โรบาร์หลัง ไฟท้าย ป้ายทะเบียน", "Rear bar, tail lamps, number plate"),
+         ("8", "บังโคลน", "Mudguard"), ("9", "แท่นยึดและขาเต้า (ยึดกับแชสซีส์)", "Mounting brackets (to the chassis)")]
 page("ส่วนประกอบเพิ่มเติม (Conversion components)", band("ส่วนประกอบเพิ่มเติม", "Conversion components") + forcab() + M.view("iso", [("n", P["headboard"], 1, -130, -20), ("n", P["side_gate"], 2, -40, 120), ("n", P["tailgate"], 3, 110, 40),
                         ("n", P["hinge_sg"][2], 4, 0, 110), ("n", P["lever_rh"], 5, 100, -40), ("n", P["tiedown"][4], 6, 60, -120),
                         ("n", P["lamp_rh"], 7, 120, 30), ("n", P["mudguard"], 8, -30, 110), ("n", P["mount"], 9, -110, 90)], cls="m") +

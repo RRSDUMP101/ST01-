@@ -36,8 +36,8 @@ B = "____"  # blank for a value RRS has not confirmed yet
 raw('''<div class="cv"><img class="cvlogo" src="logo.png">
 <div class="cvt"><small>FLATBED BODY WARRANTY AND MAINTENANCE BOOKLET</small><h1>สมุดรับประกัน</h1><p>และการบำรุงรักษา</p>
 <b>กระบะพื้นเรียบคาร์โก้ RRS · Ford Ranger Super Duty</b><i></i></div>
-<svg class="cvbg" viewBox="0 0 215 240" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F68A5"/><stop offset="1" stop-color="#6B90B8"/></linearGradient></defs>
-<polygon points="0,151 121,151 215,48 215,204 0,204" fill="url(#g)"/><polygon points="125,158 129,158 215,64 215,58" fill="#DCE3EC"/></svg>
+<svg class="cvbg" viewBox="-3 -3 221 246"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F68A5"/><stop offset="1" stop-color="#6B90B8"/></linearGradient></defs>
+<rect x="-3" y="-3" width="221" height="246" fill="#FAFBFD"/><polygon points="-3,151 121,151 218,44.7 218,204 -3,204" fill="url(#g)"/><polygon points="125,158 129,158 218,60.7 218,54.6" fill="#DCE3EC"/></svg>
 <div class="cvp"><div><small>BODY STRUCTURE</small><b>โครงสร้างกระบะ 5 ปี</b><i></i></div><div><small>SIDE GATES &amp; TAILGATE</small><b>ฝาข้าง ฝาท้าย 1 ปี</b><i></i></div>
 <div><small>ACCESSORIES</small><b>อุปกรณ์ประกอบ 1 ปี</b><i></i></div></div>
 <div class="cvf"><div><b>เลขที่สมุด</b><i></i></div><div><b>เลขตัวถังรถ (VIN)</b><i></i></div></div></div>''', "nocrop")
@@ -300,12 +300,15 @@ table.verdict td.ok,table.verdict td.no{{border-left:.4pt solid #D6D9DF!importan
 .cvt h1{{color:#164D8F;font-size:38pt;margin:9mm 0 0;line-height:1.2}}.cvt p{{color:#164D8F;font-size:20pt;margin:1mm 0 13mm}}
 .cvt b{{display:block;color:#164D8F;font-size:12.5pt;white-space:nowrap}}.cvt i{{display:block;width:62mm;border-top:.5pt solid {GL};margin-top:3mm;position:relative}}
 .cvt i:before,.cvp i:before{{content:"";position:absolute;left:0;top:-1pt;width:8mm;height:1.5pt;background:{GL}}}
-.cvbg{{position:absolute;left:0;top:0;width:215mm;height:240mm}}
+.cvbg{{position:absolute;left:-3mm;top:-3mm;width:221mm;height:246mm;z-index:0}}.cvlogo,.cvt,.cvp,.cvf{{z-index:1}}
 .cvp{{position:absolute;top:172mm;left:17mm;right:15mm;display:flex;gap:9mm;color:#fff}}.cvp div{{flex:1}}.cvp small{{display:block;font-size:6.6pt;font-weight:bold;letter-spacing:.03em;opacity:.95}}
 .cvp b{{display:block;font-size:11pt;margin:1mm 0 3mm}}.cvp i{{display:block;border-top:.5pt solid rgba(255,255,255,.7);position:relative}}
 .cvf{{position:absolute;top:204mm;left:0;right:0;bottom:0;background:#F4F6F9;border-top:.5pt solid #c9d3e0;margin:0 15mm;display:flex;gap:16mm;padding:6mm 2mm 0}}
 .cvf div{{flex:1}}.cvf b{{font-size:8.6pt;color:{NV}}}.cvf i{{display:block;border-bottom:.5pt solid #8E9BB0;height:10mm}}
 '''
+if __import__("os").environ.get("BLEED"):   # print-shop version: 3 mm bleed round every page
+    BOOK1 += ('@page{size:221mm 246mm;margin:0}.page{width:221mm;height:246mm;border:3mm solid transparent;overflow:visible}'
+              '.cv{overflow:visible}.cvf{bottom:-3mm;padding-bottom:3mm}')
 save("booklet.html", "RRS Flatbed Warranty Logbook", extra_css=M.CSS + BOOK1 + '''
 table.compact td{padding:1.4mm 2mm;font-size:9pt}table.compact th{padding:1.6mm 2mm;font-size:9pt}
 .two .mv .mvin{width:100%}

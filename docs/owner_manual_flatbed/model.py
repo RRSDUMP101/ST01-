@@ -46,7 +46,7 @@ def view(name, marks=(), cap="", cls=""):
         elif k == "n":
             x, y = xy(name, mk[1]); dx, dy = mk[3], mk[4]
             g.append(f'<line x1="{x:.1f}" y1="{y:.1f}" x2="{x + dx:.1f}" y2="{y + dy:.1f}" stroke="{INK}" stroke-width="2.2"/><circle cx="{x:.1f}" cy="{y:.1f}" r="5" fill="{INK}"/>'
-                     f'<circle cx="{x + dx:.1f}" cy="{y + dy:.1f}" r="21" fill="{INK}"/><text x="{x + dx:.1f}" y="{y + dy + 9:.1f}" text-anchor="middle" font-size="26" font-weight="bold" fill="#fff" font-family="Noto Sans">{mk[2]}</text>')
+                     f'<circle cx="{x + dx:.1f}" cy="{y + dy:.1f}" r="21" fill="{INK}"/><text x="{x + dx:.1f}" y="{y + dy + 9:.1f}" text-anchor="middle" font-size="26" font-weight="bold" fill="#fff" font-family="Kanit, Noto Sans">{mk[2]}</text>')
         elif k == "a":
             (x1, y1), (x2, y2) = xy(name, mk[1]), xy(name, mk[2])
             g.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{CYAN}" stroke-width="9" marker-end="url(#ah)"/>')
@@ -58,7 +58,7 @@ def view(name, marks=(), cap="", cls=""):
             g.append(f'<path d="M{p0[0]:.1f} {p0[1]:.1f} A{r} {r} 0 0 {sweep} {p1[0]:.1f} {p1[1]:.1f}" fill="none" stroke="{CYAN}" stroke-width="9" marker-end="url(#ah)"/>')
         elif k == "t":
             x, y = xy(name, mk[1]); dx, dy = mk[3], mk[4]
-            g.append(f'<text x="{x + dx:.1f}" y="{y + dy:.1f}" text-anchor="middle" font-size="30" font-weight="bold" fill="{NAVY}" font-family="Noto Sans, Noto Sans Thai" paint-order="stroke" stroke="#fff" stroke-width="8">{mk[2]}</text>')
+            g.append(f'<text x="{x + dx:.1f}" y="{y + dy:.1f}" text-anchor="middle" font-size="30" font-weight="bold" fill="{NAVY}" font-family="Sarabun, Kanit, Noto Sans Thai" paint-order="stroke" stroke="#fff" stroke-width="8">{mk[2]}</text>')
     defs = f'<defs><marker id="ah" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="3.2" markerHeight="3.2" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="{CYAN}"/></marker></defs>'
     svg = f'<svg class="ov" viewBox="0 0 1000 {h:.0f}" xmlns="http://www.w3.org/2000/svg">{defs}{"".join(g)}</svg>'
     return (f'<div class="mv {cls}"><div class="mvin"><img src="model/{name}.png">{svg}</div>'

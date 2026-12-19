@@ -5,7 +5,7 @@ main frame 1,962 mm, side gates hinged at 3 points 900 mm apart, 8 tie-down slot
 """
 
 INK, NAVY, BLUE, CYAN, FILL, LIGHT, RED, GREEN = "#2B2F36", "#0B2A5B", "#1257C8", "#00B4F0", "#F3F6FA", "#DCE6F2", "#D9534F", "#1F9D6B"
-FONT = 'font-family="Noto Sans, Noto Sans Thai"'
+FONT = 'font-family="Sarabun, Noto Sans Thai"'
 
 
 def _svg(body, vb, cls="dwg"):

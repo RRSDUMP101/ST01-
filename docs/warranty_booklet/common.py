@@ -113,12 +113,12 @@ figure{margin:2mm 0 3mm;position:relative;border-radius:1.5mm;overflow:hidden}fi
 ol.steps li{padding-top:2.4mm!important;padding-bottom:2.4mm!important}
 
 @page{size:215mm 240mm;margin:0}*{box-sizing:border-box}html,body{margin:0}
-body{font-family:"Noto Sans","Noto Sans Thai",sans-serif;color:#2B2F36;font-size:10.5pt;line-height:1.45}
+body{font-family:"Sarabun","Noto Sans Thai","Noto Sans",sans-serif;color:#2B2F36;font-size:10.5pt;line-height:1.45}
 .page{width:215mm;height:240mm;position:relative;overflow:hidden;page-break-after:always;background:#fff;padding:22mm 15mm 16mm}
 header{position:absolute;top:8mm;left:15mm;right:15mm;height:9mm;border-bottom:1.2pt solid #1257C8;display:flex;align-items:center;gap:4mm;color:#1257C8;font-weight:bold;font-size:8.5pt}
 header img{height:5.6mm}
 footer{position:absolute;bottom:7mm;left:15mm;right:15mm;display:flex;justify-content:space-between;font-size:7.5pt;color:#7a8394}footer b{color:#1257C8;font-size:9pt}
-h1,h2,h3,h4,th,header,b,strong{font-family:"Noto Sans","Noto Sans Thai",sans-serif}h1,h2,h3{margin:0}h2{color:#0B2A5B;font-size:18pt;margin:0 0 4mm;padding-bottom:1.5mm;position:relative}h3{color:#1257C8;font-size:12pt;margin:5mm 0 2mm}h4{margin:0;color:#0B2A5B;font-size:11.5pt}
+th,header,b,strong{font-family:"Sarabun","Noto Sans Thai","Noto Sans",sans-serif}h1,h2,h3,h4{font-family:"Kanit","Sarabun","Noto Sans Thai",sans-serif;font-weight:600}h1,h2,h3{margin:0}h2{color:#0B2A5B;font-size:18pt;margin:0 0 4mm;padding-bottom:1.5mm;position:relative}h3{color:#1257C8;font-size:12pt;margin:5mm 0 2mm}h4{margin:0;color:#0B2A5B;font-size:11.5pt}
 p{margin:0 0 2.5mm}ul,ol{margin:0 0 2mm;padding-left:5.5mm}li{margin-bottom:.8mm}
 table{width:100%;border-collapse:collapse;margin:1mm 0 4mm;font-size:9.8pt}th{background:#0B2A5B;color:#fff;text-align:left;padding:2.2mm 2.5mm;font-weight:bold}
 td{padding:2.3mm 2.5mm;border-bottom:.5pt solid #c9d6ea;vertical-align:top}tbody tr:nth-child(even) td{background:#EAF2FB}
@@ -149,6 +149,10 @@ table.log td{height:14.2mm;text-align:center;vertical-align:middle;font-size:8pt
 '''
 
 
+from pathlib import Path as _Path
+FONTS = (_Path(__file__).resolve().parent.parent / "fonts" / "fonts.css").read_text(encoding="utf-8")
+
+
 def save(path, title, extra_css=""):
-    open(path, "w", encoding="utf-8").write(f'<!doctype html><html lang="th"><meta charset="utf-8"><title>{title}</title><style>{CSS}{extra_css}</style><body>{"".join(pages)}</body></html>')
+    open(path, "w", encoding="utf-8").write(f'<!doctype html><html lang="th"><meta charset="utf-8"><title>{title}</title><style>{FONTS}{CSS}{extra_css}</style><body>{"".join(pages)}</body></html>')
     print(n[0], "pages")

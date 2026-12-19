@@ -116,8 +116,8 @@ page("เงื่อนไขการรับประกัน (Warranty con
             "The body parts are covered from the vehicle delivery date shown on the warranty card. Further terms are as set out in the RRS Warranty and Maintenance Booklet."),
            ("การรับประกันครอบคลุมเฉพาะความบกพร่องอันเกิดจากวัสดุ ฝีมือการผลิต หรือการติดตั้งของ RRS โดย RRS รับผิดชอบทั้งค่าชิ้นส่วนและค่าแรง",
             "The warranty covers only defects in materials, workmanship or RRS installation, and covers both parts and labour."),
-           ("ระยะเวลารับประกัน: โครงสร้างกระบะ 5 ปี · ฝาข้างและฝาท้าย 1 ปี · อุปกรณ์ประกอบ 1 ปี · คอเติมน้ำมันส่วนที่ RRS ย้ายหรือต่อ 2 ปี",
-            "Warranty periods: body structure 5 years · side gates and tailgate 1 year · accessories 1 year · fuel filler parts moved or extended by RRS 2 years."),
+           ("ระยะเวลารับประกัน (ถึงอย่างใดก่อน): โครงสร้างกระบะ 5 ปี หรือ 150,000 กม. · ฝาข้างและฝาท้าย 1 ปี หรือ 30,000 กม. · อุปกรณ์ประกอบ 1 ปี หรือ 30,000 กม. · คอเติมน้ำมันส่วนที่ RRS ย้ายหรือต่อ 2 ปี หรือ 60,000 กม.",
+            "Warranty periods (whichever comes first): body structure 5 years or 150,000 km · side gates and tailgate 1 year or 30,000 km · accessories 1 year or 30,000 km · fuel filler parts moved or extended by RRS 2 years or 60,000 km."),
            ("กรณีที่การรับประกันไม่มีผล แม้ยังอยู่ในระยะเวลารับประกัน", "Cases in which the warranty does not apply, even within the warranty period:")) +
      '<ol class="sublist">'
      '<li><b>4.1</b> ความเสียหายจากการใช้งานผิดวัตถุประสงค์ หรือไม่ปฏิบัติตามคำแนะนำในคู่มือเล่มนี้<span class="en-line">Damage from misuse or from not following the instructions in this manual.</span></li>'

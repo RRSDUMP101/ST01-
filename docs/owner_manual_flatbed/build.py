@@ -72,7 +72,7 @@ raw('''<div class="cover"><div class="stripe"></div>
 <p>กระบะพื้นเรียบคาร์โก้ RRS เปิด 3 ทาง<br><span style="color:#1257C8">RRS Cargo Flatbed · 3-way opening</span></p>
 <p class="cabs">Single Cab<br>สำหรับ Ford Ranger Super Duty</p></div>
 <div class="coverfig">''' + M.view("iso") + '''</div>
-<div class="cfoot"><span>รหัสคู่มือ (P/N) ____________</span><span>Model No : ____________</span><span>หมายเลขประจำกระบะ (Serial No :) ____________</span></div></div>''', "nocrop")
+<div class="cfoot"><span>รหัสคู่มือ (P/N) ____________</span><span>Model No : ____________</span><span>Serial No : ____________</span></div></div>''', "nocrop")
 
 # ---------------------------------------------------------------- contents
 TOC = [

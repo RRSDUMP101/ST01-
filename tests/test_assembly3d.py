@@ -1155,3 +1155,66 @@ def test_one_part_played_by_itself_shows_its_way_and_its_place(window):
     assert view._solo == gate.id
     view.stop_part()
     window.state.dirty = False
+
+
+def _dump_body() -> a3.AssemblyModel:
+    """A dump body as ZW3D writes it to STEP ("งานประกอบ ford", 22 Dec 2026): the rear at +X, the names of the file."""
+    rows = [  # name, group, (x, y, z), (lx, ly, lz)
+        ("7.โครงชิ้นบน เหล็กตัว C 1 ตัว ขนาด 4 นิ้ว 10 cm(ชิ้นข้างซ้าย 1 ชิ้น )2495.00mm HILUX  REVO  NEW 2020",
+         "7.โครงชิ้นบน เหล็กตัว C", (367, -416, 197), (2504, 50, 100)),
+        ("mo10  new", "mo10  new", (848, -804, 212), (100, 392, 85)),
+        ("mo10  new_1_Mirror", "mo10  new_1_Mirror", (848, 700, 212), (100, 392, 85)),
+        ("พื้น  ขวา", "พื้น  ขวา", (367, 145, 218), (2500, 949, 82)),
+        ("กระดูกพื้น หน้า", "กระดูกพื้น หน้า", (1444, -138, 264), (672, 564, 33)),
+        ("เสา 80 แก้ไขแบบใหม่ เสาหน้า", "เสา 80 แก้ไขแบบใหม่ เสาหน้า", (366, -805, 300), (195, 102, 803)),
+        ("บังอาย", "บังอาย", (30, -763, 797), (576, 161, 398)),
+        ("หูข้าง ฝา", "หูข้าง ฝา", (2641, -818, 646), (314, 50, 60)),
+        ("6.โครงชิ้นล่าง เหล็กตัว C 1 ตัว ขนาด 4 นิ้ว 10 cm(ชิ้นข้าง ซ้าย 1 ชิ้น ) HILUX  REVO  NEW 2020",
+         "6.โครงชิ้นล่าง เหล็กตัว C", (367, -416, 88), (2242, 50, 100)),
+        ("ford 1-3  ขวา", "ford 1-3  ขวา", (367, -498, -7), (75, 130, 99)),
+        ("ขาเตา 4  แบบใหม่", "ขาเตา 4  แบบใหม่", (2532, -501, -13), (75, 135, 105)),
+        ("ขาเตา 4  แบบใหม่_1_Mirror", "ขาเตา 4  แบบใหม่_1_Mirror", (2532, 655, -13), (75, 135, 105)),
+        ("กระบอก ตัวนอก 01", "ข้างกระบอกดั้มพ์", (515, -100, 44), (800, 120, 120)),
+        ("มือเสือ 01", "ข้างกระบอกดั้มพ์", (600, 0, 100), (600, 40, 200)),
+        ("ANSIB18236MVB_M16L80", "ข้างกระบอกดั้มพ์", (900, 0, 150), (20, 20, 80)),
+        ("หูช้าง_1_Mirror", "หูช้าง_1_Mirror", (2401, -425, 86), (154, 9, 208)),
+        ("ฝาข้าง  แบบปรับใหม่", "ฝาข้าง  แบบปรับใหม่", (574, -810, 302), (2085, 50, 400)),
+        ("ฝาท้าย  แบบปรับใหม่1", "ฝาท้าย  แบบปรับใหม่", (2859, -728, 306), (50, 1745, 400)),
+        ("ฝาท้าย ตะแกง", "ฝาท้าย ตะแกง", (2871, -725, 723), (36, 1740, 380)),
+        ("บังโคลนแก้ไขใหญ่ขึ้น", "บังโคลนแก้ไขใหญ่ขึ้น", (1158, -889, -132), (939, 309, 320)),
+        ("ราวข้าง", "ราวข้าง", (373, -802, -140), (960, 49, 379)),
+        ("ฝาทังนำ้ม้น", "ฝาทังนำ้ม้น", (1008, -812, 89), (209, 41, 129)),
+        ("Part022_1_Mirror1", "Part022_1_Mirror1", (1583, 1086, 229), (86, 26, 111)),
+    ]
+    return a3.AssemblyModel("งานประกอบ ford", [_solid(n, name, group, *xyz, *size)
+                                               for n, (name, group, xyz, size) in enumerate(rows, 1)])
+
+
+def test_a_dump_body_gets_its_own_15_steps():
+    model = _dump_body()
+    assert a3.dump_sequence_fits(model) >= 3 and a3.dump_sequence_fits(_step_tray()[0]) == 0  # a tray is not a dump body
+    found = a3.tray_steps(model, sorting=a3.DUMP_SORTING)
+    got = {p.name: found[p.id][:2] for p in model.parts}
+    assert got["7.โครงชิ้นบน เหล็กตัว C 1 ตัว ขนาด 4 นิ้ว 10 cm(ชิ้นข้างซ้าย 1 ชิ้น )2495.00mm HILUX  REVO  NEW 2020"] == (1, "โครงบน (คานกระบะ)")
+    assert got["6.โครงชิ้นล่าง เหล็กตัว C 1 ตัว ขนาด 4 นิ้ว 10 cm(ชิ้นข้าง ซ้าย 1 ชิ้น ) HILUX  REVO  NEW 2020"] == (5, "โครงล่าง (ซับเฟรม)")
+    assert got["ford 1-3  ขวา"] == got["ขาเตา 4  แบบใหม่"] == (5, "ขายึดแชสซี")
+    assert got["กระบอก ตัวนอก 01"] == got["มือเสือ 01"] == (8, "ชุดยกไฮดรอลิก")
+    assert got["ANSIB18236MVB_M16L80"][0] == 8  # a bolt of the hoist goes with the hoist
+    assert got["หูช้าง_1_Mirror"] == (10, "จุดหมุนท้าย")
+    assert got["ฝาท้าย ตะแกง"][0] == got["ฝาข้าง  แบบปรับใหม่"][0] == got["ฝาท้าย  แบบปรับใหม่1"][0] == 11
+    assert got["บังโคลนแก้ไขใหญ่ขึ้น"] == (12, "บังโคลน") and got["ราวข้าง"][0] == 12
+    assert got["ฝาทังนำ้ม้น"] == (13, "คอเติมน้ำมัน") and got["บังอาย"][0] == got["เสา 80 แก้ไขแบบใหม่ เสาหน้า"][0] == 3
+    assert got["พื้น  ขวา"][0] == got["กระดูกพื้น หน้า"][0] == 2 and got["หูข้าง ฝา"][0] == 4
+    assert [p.name for p in a3.dump_unsorted(model)] == ["Part022_1_Mirror1"]
+
+    job = _job(product="dump_body")
+    a3.apply_dump_sequence(model, job, tidy=True)
+    assert len(model.steps) == 15 and [s.phase for s in model.steps[:1] + model.steps[-1:]] == ["จิ๊ก – ตัวกระบะ", "งานบนรถ"]
+    assert [n for n, s in enumerate(model.steps, 1) if s.no_parts] == [6, 7, 9, 14, 15]  # steps of work, and bought-in kit
+    assert "768 / 891 / 506" in model.steps[4].check and model.steps[8].items  # the chassis mounts of a single cab
+    names = {p.name for p in model.parts}
+    assert {"ขาเต้า 4 แบบใหม่ ซ้าย", "ขาเต้า 4 แบบใหม่ ขวา", "ฝาท้าย ตะแกรง", "Part022 ขวา"} <= names  # spelling, sides
+    assert not any("_Mirror" in p.name or "_Mirror" in p.group or p.group.endswith("_1") for p in model.parts)
+    hoist = next(p for p in model.parts if p.name == "มือเสือ 01")
+    assert hoist.explode[2] > 0 and model.problems() == []
+    assert "891" not in a3.dump_sequence(_job(product="dump_body", cab="double"))[4].check  # the double cab: 890 / 506

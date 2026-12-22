@@ -481,7 +481,7 @@ FORD_PART = re.compile(r"(?i)^(di-p\d+|rsd |n1wj|[a-z0-9]{4}-[a-z0-9]{4,7}-[a-z]
 FASTENER = re.compile(r"(?i)screw|bolt|\bnut\b|hexagon|washer|\bpin\b|rivet|สกรู|น็อต|แหวนรอง|หมุด")
 FASTENER_GROUPS = {6: "สลักแท่นยึด", 7: "สลักตะแกรงกันหัว", 8: "สลักฝาข้าง / รางพับ"}
 DEFAULT_NAME = re.compile(r"(?i)^(layer|part|ชิ้นที่)[\s_]*\d*([\s_]+\d+)?(_mirror(_\d+)?)?$")  # a name nobody gave
-MIRROR = re.compile(r"(?i)_mirror(_\d+)?")  # ZW3D's name for the copy on the other side
+MIRROR = re.compile(r"(?i)(_\d+)?_mirror(_?\d+)?")  # ZW3D's name for the copy on the other side ('_1_Mirror_3')
 # names as they are misspelt in the customer's files → what the technician should read
 TRAY_SPELLING = [
     ("ตะขอผ้าไบ", "ตะขอผ้าใบ"),
@@ -494,6 +494,8 @@ TRAY_SPELLING = [
     ("รองขาเต่า", "รองขาเต้า"),
     ("เต่าที่1", "ขาเต้า"),
     ("ขาเต่า", "ขาเต้า"),
+    ("ขาเตา", "ขาเต้า"),  # the dump body's file writes it without the tone mark
+    ("ตะแกง", "ตะแกรง"),
     ("พื้นเรีบบ", "พื้นเรียบ"),
     ("พิ้น", "พื้น"),
     ("กันนำ้", "กันน้ำ"),  # the box trailer: sara am typed before mai tho
@@ -559,15 +561,29 @@ def _own_words(text: str) -> str:
     return text.split("^")[0].strip().lower()
 
 
-def _rule(rules: list, text: str) -> tuple[str, int] | None:
-    """(group, step) of the first rule with a word in `text`. A name nobody gave says nothing."""
+def _rule(rules: list, text: str, ford: int | None = 12) -> tuple[str, int] | None:
+    """(group, step) of the first rule with a word in `text`. A name nobody gave says nothing. A part of the vehicle
+    maker goes to step `ford` (None: it is not sorted by that)."""
     name = _own_words(text)
     if not name or DEFAULT_NAME.match(name):
         return None
     for group, step, words in rules:
         if any(w in name for w in words):
             return group, step
-    return (FORD_GROUP, 12) if FORD_PART.match(name) else None
+    return (FORD_GROUP, ford) if ford is not None and FORD_PART.match(name) else None
+
+
+@dataclass(frozen=True)
+class Sorting:
+    """How the parts of one kind of body go to its steps (see tray_steps)."""
+    named: list  # parts sorted by their own name first
+    rules: list  # then by the words of their level or group
+    other: int  # the step of what no rule knows
+    fasteners: dict  # step → the group its bolts, nuts and washers are listed under
+    ford: int | None = 12  # the step of the vehicle maker's own parts
+
+
+TRAY_SORTING = Sorting(TRAY_NAMED, TRAY_RULES, TRAY_OTHER, FASTENER_GROUPS)
 
 
 def tray_step_of(group: str) -> int:
@@ -630,12 +646,15 @@ def _base_group(p: Part3D) -> str:
     return p.file_group if p.file_group and p.group == p.auto_group else p.group
 
 
-def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None) -> dict[str, tuple[int, str, str]]:
+def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None,
+               sorting: Sorting | None = None) -> dict[str, tuple[int, str, str]]:
     """Every part of a flat tray → (step, group for the technician, how it was found: 'ชื่อ' · 'เลเยอร์' · 'กลุ่ม' ·
     'ชิ้นข้างเคียง' · 'ไม่ทราบ'). In this order: a name RRS sorts by; the designer's level (`levels`, from
     adopt_groups, or the level the part got from an earlier run); the group. A screw, nut or washer follows its
     sub-assembly, then its level, then the part it sits on – the size of a bolt does not say what it fastens. What
-    nothing tells stays at step 4, not guessed."""
+    nothing tells stays at step 4, not guessed. `sorting`: the rules of another body (the dump body); the flat tray's
+    by default."""
+    s = sorting or TRAY_SORTING
     levels = levels or {}
     out: dict[str, tuple[int, str, str]] = {}
     bolts: list[Part3D] = []
@@ -647,10 +666,11 @@ def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None) -> di
         bolt = bool(FASTENER.search(_own_words(p.name)))
         if bolt:
             loose.add(p.id)
-        named = _rule(TRAY_NAMED, p.name) or (None if bolt else _rule(TRAY_NAMED, group))  # a bolt is not a hinge
-        if named is None and (FORD_PART.match(_own_words(p.name)) or FORD_PART.match(_own_words(group))):
-            named = (FORD_GROUP, 12)
-        by_level, by_group = _rule(TRAY_RULES, level), _rule(TRAY_RULES, group)
+        named = _rule(s.named, p.name, s.ford) or (None if bolt else _rule(s.named, group, s.ford))  # a bolt is not a hinge
+        if named is None and s.ford is not None and (FORD_PART.match(_own_words(p.name))
+                                                     or FORD_PART.match(_own_words(group))):
+            named = (FORD_GROUP, s.ford)
+        by_level, by_group = _rule(s.rules, level, s.ford), _rule(s.rules, group, s.ford)
         if named:
             out[p.id] = (named[1], named[0], "ชื่อ")
         elif bolt:
@@ -659,7 +679,7 @@ def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None) -> di
             found = by_group or by_level
             if found:
                 own = tidy_name(MIRROR.sub("", group)) if by_group else tidy_name(level)
-                out[p.id] = (found[1], FASTENER_GROUPS.get(found[1], own), "กลุ่ม" if by_group else "เลเยอร์")
+                out[p.id] = (found[1], s.fasteners.get(found[1], own), "กลุ่ม" if by_group else "เลเยอร์")
             else:
                 bolts.append(p)
         elif by_level:
@@ -668,7 +688,7 @@ def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None) -> di
             out[p.id] = (by_group[1], tidy_name(MIRROR.sub("", group)), "กลุ่ม")
         else:
             name = UNSORTED_GROUP if DEFAULT_NAME.match(_own_words(group)) else tidy_name(MIRROR.sub("", group))
-            out[p.id] = (TRAY_OTHER, name, "ไม่ทราบ")
+            out[p.id] = (s.other, name, "ไม่ทราบ")
     # a sub-assembly keeps the name of the designer's level its step is drawn on ('ตะแกรงมีลาย', not a second group)
     count: dict[int, dict[str, int]] = {}
     for pid, (step, group, how) in out.items():
@@ -686,9 +706,9 @@ def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None) -> di
         if nearest is not None and nearest <= 50.0:
             # it touches the two parts it joins: it is fitted with the later one (not: with whichever is listed first)
             step, group, _how = max((f for g, f in gaps if g <= nearest + 1.0), key=lambda f: f[0])
-            out[p.id] = (step, FASTENER_GROUPS.get(step, group), "ชิ้นข้างเคียง")
+            out[p.id] = (step, s.fasteners.get(step, group), "ชิ้นข้างเคียง")
         else:
-            out[p.id] = (TRAY_OTHER, UNSORTED_GROUP, "ไม่ทราบ")
+            out[p.id] = (s.other, UNSORTED_GROUP, "ไม่ทราบ")
     return out
 
 
@@ -825,6 +845,184 @@ def tray_unsorted(model: AssemblyModel, levels: dict[str, str] | None = None) ->
     found = tray_steps(model, levels)
     return [p for p in model.parts if p.id in found and found[p.id][2] == "ไม่ทราบ"]
 
+
+
+# --------------------------------------------------------------------------- the 15 steps of a dump body
+# A draft order for กระบะดั้มพ์ (RRS to confirm), from the STEP "งานประกอบ ford" (22 Dec 2026): the body is welded on
+# the jig, the sub-frame with its chassis brackets on another; on the vehicle the sub-frame is bolted to the chassis
+# mounts, the hoist goes on it and the body is lowered onto the rear pivot; the rest is fitted on the vehicle. BEMM 5.1.7:
+# the sub-frame runs the full length and carries the motor, pump, reservoir, pivot and ram.
+DUMP_PHASES = ("จิ๊ก – ตัวกระบะ", "จิ๊ก – โครงล่าง", "ขึ้นรถ", "งานบนรถ")
+DUMP_NAMED = [
+    ("ขายึดแชสซี", 5, ("ford 1-3", "ขาเต้า", "ขาเตา", "ขาเต่า")),  # 'ขาเตา 4' in the file: the 4th chassis bracket
+    ("จุดหมุนท้าย", 10, ("หูช้าง",)),
+    ("ชุดยกไฮดรอลิก", 8, ("กระบอก", "มือเสือ", "แกน", "เพลา", "damp", "hoist", "cylinder")),
+    # the frames by their own long names ('6.โครงชิ้นล่าง เหล็กตัว C … 2400 mm'): one group each for the technician
+    ("โครงล่าง (ซับเฟรม)", 5, ("โครงชิ้นล่าง", "โครงล่าง", "ซับเฟรม", "subframe")),
+    ("โครงบน (คานกระบะ)", 1, ("โครงชิ้นบน", "โครงบน")),
+    ("บังโคลน", 12, ("บังโคลน", "บังโครน", "fender")),  # 'ขายึดบังโคลน' too: it is fitted with the mudguard
+    ("คอเติมน้ำมัน", 13, ("ฝาถัง", "ฝาทัง", "คอเติม", "น้ำมัน", "fuel")),
+]
+DUMP_RULES = [
+    *DUMP_NAMED,
+    ("ตะแกรงคอกสูง", 11, ("ตะแกง", "ตะแกรง")),  # before ฝาท้าย: 'ฝาท้าย ตะแกง' is the grille over the tailgate
+    ("ฝาข้าง ฝาท้าย", 11, ("ฝาข้าง", "ฝาท้าย")),
+    ("ราวคอกสูง", 11, ("กล่อง ราว", "หน้าแปรน")),
+    ("ราวกันข้าง", 12, ("ราวข้าง",)),  # the tube under the side, behind the cab
+    ("หูบานพับฝา", 4, ("หูข้าง", "หูบน", "หูใน", "บานพับ")),
+    ("โครงกันหัว บังอาย", 3, ("บังอาย", "ราวบน", "ท่อราว", "กันหัว")),
+    ("เสา กล่องหัว–ท้าย", 3, ("เสา", "กล่องท้าย", "กล่องหัว")),
+    ("พื้น กระดูกพื้น", 2, ("กระดูกพื้น", "พื้น", "พิ้น", "floor")),
+    ("โครงล่าง (ซับเฟรม)", 5, ("แผ่นปิด",)),
+    ("โครงบน (คานกระบะ)", 1, ("mo10", "rrs")),  # 'rrs': the front beam with the name
+    ("สลักแท่นยึด", 7, ("สลัก", "น็อต", "bolt", "nut", "washer")),
+    ("ไฟท้าย ป้าย กล้อง", 14, ("ไฟ", "ป้าย", "กล้อง", "lamp", "light")),
+]
+DUMP_OTHER = 4  # small welded parts, and what no rule knows
+DUMP_SORTING = Sorting(DUMP_NAMED, DUMP_RULES, DUMP_OTHER, {7: "สลักแท่นยึด", 8: "สลักชุดยก", 10: "สลักจุดหมุน"}, None)
+DUMP_WORDS = ("กระบอก", "มือเสือ", "หูช้าง", "ดั้มพ์", "ดัมพ์", "hoist", "tipper")  # only a dump body has these
+
+
+def dump_sequence(job=None) -> list[Step]:
+    """The 15 steps of a dump body. `job` gives the cab (the chassis mounts), the bolts and their torque."""
+    from .install_manual import CABS
+
+    cab = CABS.get(getattr(job, "cab", "single"), CABS["single"])
+    pairs, spacing = len(cab.mount_spacing) + 1, " / ".join(f"{s:,}" for s in cab.mount_spacing)
+    torque = _torque_text(job) if job is not None else "M12 เกรด 10.9: 95–125 Nm"
+    gap = f" – งานนี้ {job.cab_gap:g} มม." if job is not None else ""
+    body, sub, lift, on = DUMP_PHASES
+    stand = "ห้ามเข้าใต้กระบะที่ยกค้างโดยไม่ใส่ขาค้ำนิรภัย"
+    return [
+        Step("เชื่อมโครงบน (คานกระบะ)", "วางคานตามยาวและคานขวางของตัวกระบะบนจิ๊ก แต้มเชื่อม ตรวจทแยงมุม แล้วเชื่อมจริง",
+             check="ระยะทแยงมุมสองแนวเท่ากัน · คานตามยาวขนานกัน", tools="จิ๊ก ฉาก ตลับเมตร เครื่องเชื่อม", phase=body),
+        Step("ปูพื้นและกระดูกพื้น", "เชื่อมกระดูกพื้นใต้แผ่นพื้น ปูแผ่นพื้นบนโครงบน กดให้แนบ แล้วเชื่อม",
+             check="แนบสนิท ไม่กระดก รอยต่อแผ่นพื้นเชื่อมเต็ม", tools="ปากกาจับ เครื่องเชื่อม", phase=body),
+        Step("ตั้งเสา กล่องหัว–ท้าย โครงกันหัว และบังอาย",
+             "ตั้งเสาหัวและเสาท้าย กล่องหัว–ท้ายคอกสูง ตั้งโครงกันหัวพร้อมบังอายที่ยื่นคลุมหลังคาเก๋ง",
+             check="เสาตั้งฉากกับพื้น · บังอายสูงกว่าหลังคาเก๋งอย่างน้อย 30 มม. เมื่อกระบะลงสุด", tools="ฉาก ระดับน้ำ เครื่องเชื่อม",
+             ref="1.11.1 H", phase=body),
+        Step("ชิ้นเชื่อมย่อย", "เชื่อมหูบานพับฝาข้าง หูแขวนฝาท้าย และชิ้นเล็กตามตำแหน่งในภาพ ทาสีกันสนิมรอยเชื่อม",
+             tools="ตลับเมตร เครื่องเชื่อม สีกันสนิม", ref="5.5", phase=body),
+        Step("เชื่อมโครงล่าง (ซับเฟรม) และขายึดแชสซี",
+             "เชื่อมโครงล่างยาวต่อเนื่องเต็มความยาว พร้อมขายึดแชสซีให้ตรงแท่นยึดของ Ford ทุกคู่ "
+             "และจุดรับชุดยก ปั๊ม มอเตอร์ ถังน้ำมัน และจุดหมุนท้าย",
+             check=f"ขายึด {pairs} คู่ ห่าง {spacing} มม. ตรงแท่นยึด {cab.name} (Ford) · โครงล่างยาวถึงหลังเก๋ง",
+             tools="จิ๊ก ตลับเมตร เครื่องเชื่อม", ref="5.1.7 / 5.1.4", phase=sub),
+        Step("วางโครงล่างบนแท่นยึดแชสซี",
+             "ทำความสะอาดหน้าแท่นยึดทุกจุด ตรวจแนวท่อ DEF และสายไฟใต้รางแชสซี ยกโครงล่างวางให้ขายึดนั่งเต็มหน้าแท่นทุกจุด "
+             "โดยไม่ต้องงัด ปลายหน้าเว้นระยะจากหลังแชสซี",
+             check=f"ช่องห่างหลังเก๋งอย่างน้อย 28 มม. (Ford){gap} · ใช้แท่นยึดครบทุกจุด", tools="เครน/รอก ตลับเมตร",
+             ref="5.1.7 / 5.1.4 / 3.2.1", warning="ห้ามเจาะหรือเชื่อมแชสซีเพิ่ม เว้นแต่ตามคู่มือ Ford ข้อ 5.6.4",
+             phase=lift, no_parts=True),
+        Step("ขันสลักยึดกับแท่นยึด",
+             "ใส่สลักพร้อมแหวนหนาและน็อตล็อกทุกแท่น ขันมือให้ครบก่อน แล้วขันแรงบิดไล่จากกลางออกหัว–ท้าย ทำเครื่องหมายสี",
+             torque=torque, check="ตามคู่มือ Ford: ขั้นต่ำ M12 เกรด 10.9 · แหวน Ø50×5 · ขันครบทุกตัว",
+             tools="ประแจวัดแรงบิด บล็อก ปากกาเคมี", ref="5.1.4 / 1.12",
+             warning="ผิวสัมผัสระหว่างแท่นยึดกับขายึดห้ามเป็นสีฝุ่น", phase=lift),
+        Step("ติดตั้งชุดยกไฮดรอลิก", "ยึดชุดยก (กระบอกไฮดรอลิก แขนกรรไกร เพลา) บนโครงล่าง ทาจาระบีทุกเพลา ใส่ปิ้นล็อก",
+             check="ชุดยกยึดบนโครงล่าง ไม่ยึดบนแชสซี · เพลาหมุนคล่อง ปิ้นล็อกครบ", tools="ประแจ ปืนอัดจาระบี เครน/รอก",
+             ref="5.1.7", phase=lift),
+        Step("ชุดต้นกำลัง: มอเตอร์ ปั๊ม ถังน้ำมัน และท่อ",
+             "ยึดชุดต้นกำลังไฮดรอลิกบนโครงล่าง ต่อท่อไฮดรอลิกถึงกระบอก ท่อไม่เสียดสี ไม่ใกล้ท่อไอเสีย",
+             check="ข้อต่อแน่น ไม่รั่ว · ท่อมีระยะยืดพอตลอดช่วงยก", tools="ประแจ ประแจปากตาย",
+             ref="5.1.7 / 5.1.4", phase=lift, no_parts=True,
+             items=[{"name": "ชุดต้นกำลังไฮดรอลิก 12 V (มอเตอร์ + ปั๊ม + ถังน้ำมัน)", "qty": 1},
+                    {"name": "ท่อไฮดรอลิก + ข้อต่อ", "qty": ""}, {"name": "น้ำมันไฮดรอลิก", "qty": ""}]),
+        Step("วางตัวกระบะลงบนจุดหมุนท้าย",
+             "ยกตัวกระบะวางบนโครงล่าง สอดเพลาจุดหมุนท้ายทั้งสองข้าง ต่อหัวกระบอกเข้ากับตัวกระบะ",
+             check="จุดหมุนสองข้างอยู่แนวเดียวกัน · ตัวกระบะนั่งบนโครงล่างเต็มแนว", tools="เครน/รอก ประแจ ปืนอัดจาระบี",
+             ref="5.1.7", warning=stand, phase=lift),
+        Step("แขวนฝาข้าง ฝาท้าย และตะแกรงคอกสูง",
+             "แขวนฝาข้างซ้าย–ขวาและฝาท้าย ตั้งตะแกรงคอกสูงและราวคอกสูง ปรับกลอน เปิด–ปิดทดสอบ",
+             check="ปิดสนิท กลอนล็อกครบ · ฝาท้ายเปิดออกได้ตอนยกเท", tools="ประแจ", phase=on),
+        Step("ติดบังโคลน ขายึดบังโคลน และราวกันข้าง",
+             "ยึดบังโคลนซ้าย–ขวา ตรวจระยะห่างจากยางตลอดช่วงยุบ–ยืดของช่วงล่าง ติดราวกันข้าง",
+             check="ระยะห่างยางตามคู่มือ Ford · บังโคลนไม่ยื่นเกินแนวตัวรถ", tools="ประแจ ตลับเมตร",
+             ref="5.1.3 / 1.11.1 J", phase=on),
+        Step("ติดคอเติมน้ำมันและท่อหายใจ",
+             "ยึดคอเติมน้ำมันกับโครงล่าง (ไม่ใช่ตัวกระบะที่ยก) เดินท่อหายใจถังน้ำมันและเฟืองท้าย",
+             check="มุมปากเติมอย่างน้อย 30° ปลายท่อหายใจสูงจากพื้นอย่างน้อย 850 มม. (Ford)", tools="ตลับเมตร ระดับองศา",
+             ref="3.3.2 / 3.3.3 / 3.3.4", warning="ขายึดคอเติมต้องนำไฟฟ้าและต่อกราวด์ถึงแชสซี", phase=on),
+        Step("ไฟท้าย ป้าย กล้องถอย สายไฟปั๊ม และสวิตช์ในเก๋ง",
+             "ยึดไฟท้าย ป้ายทะเบียน กล้องถอย เดินสายผ่านยางกันน้ำ · สายบวกมอเตอร์ปั๊มจากขั้ว M6 สำรองที่ PDB ผ่านฟิวส์ "
+             "กราวด์ที่แท็บกราวด์กระแสสูงของ BMS หรือจุดกราวด์ตัวรถ · สวิตช์หลักในเก๋ง ทำงานเฉพาะเมื่อเครื่องยนต์ติด",
+             torque="ขั้ว M6: 9 Nm", check="ไฟติดครบ ขอบล่างโคมสูงจากพื้นอย่างน้อย 500 มม. (Ford) · ห้ามต่อขั้วลบแบต",
+             tools="ชุดย้ำสาย ท่อหด มัลติมิเตอร์", ref="4.6.3 / 4.2.1 / 4.2.3 / 5.1.7",
+             warning="ห้ามต่อไฟท้ายใหม่เข้าวงจรไฟท้ายเดิมโดยตรง", phase=on,
+             items=[{"name": "สวิตช์ควบคุมยกเท (ในเก๋ง)", "qty": 1}, {"name": "ฟิวส์/เบรกเกอร์ไฟมอเตอร์ปั๊ม", "qty": 1},
+                    {"name": "สายไฟมอเตอร์ + หางปลา M6 90°", "qty": ""}]),
+        Step("ทดสอบยกเทและตรวจขั้นสุดท้าย",
+             "ยกเทเต็มช่วง (กระบะเปล่า) อย่างน้อย 3 รอบบนพื้นราบแข็ง ตรวจรั่ว เติมน้ำมันไฮดรอลิก ขันซ้ำทุกจุดยึด "
+             "ชั่งน้ำหนักเพลาหน้า/หลัง สแกนรหัสเสีย แล้วบันทึกผล",
+             check="ไม่ชนเก๋ง สายไฟ ท่อ ตลอดช่วงยก · ขาค้ำนิรภัยใช้ได้ · น้ำหนักเพลาไม่เกินพิกัด",
+             tools="ขาค้ำนิรภัย ประแจวัดแรงบิด เครื่องชั่ง เครื่องสแกน", ref="5.1.7 / 1.12 / 1.13.3", warning=stand,
+             phase=on, no_parts=True),
+    ]
+
+
+def dump_sequence_fits(model: AssemblyModel) -> int:
+    """How many names of the model are those of a dump body's own parts (a hoist, a rear pivot): 0 = not a dump body."""
+    texts = {_own_words(t) for p in model.parts if p.group != REF_GROUP for t in (p.group, p.name)}
+    return sum(1 for t in texts if any(w in t for w in DUMP_WORDS))
+
+
+def dump_unsorted(model: AssemblyModel) -> list[Part3D]:
+    found = tray_steps(model, sorting=DUMP_SORTING)
+    return [p for p in model.parts if p.id in found and found[p.id][2] == "ไม่ทราบ"]
+
+
+def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, tidy: bool = False) -> dict[str, int]:
+    """The 15 steps of a dump body put on a model, as apply_tray_sequence does for a flat tray."""
+    found = tray_steps(model, sorting=DUMP_SORTING)
+    for p in model.parts:
+        if p.id in found:
+            p.step = found[p.id][0]
+    model.steps = dump_sequence(job)
+    for n, step in enumerate(model.steps, 1):
+        if not model.parts_of_step(n):
+            step.no_parts = True
+    real = [p for p in model.parts if p.step > 0]
+    rear = 0.0
+    if real:
+        lo, hi = model.bounds(real)
+        mid = [(lo[i] + hi[i]) / 2 for i in range(3)]
+        half = [max((hi[i] - lo[i]) / 2, 1.0) for i in range(3)]
+        pivot = [p for p in real if p.step == 10]  # the pivot is at the rear; the cab guard at the front
+        head = [p for p in real if p.step == 3 and p.centre()[2] > mid[2]]
+        if pivot:
+            rear = -1.0 if sum(p.centre()[0] for p in pivot) / len(pivot) < mid[0] else 1.0
+        elif head:
+            rear = 1.0 if min(p.bounds()[0][0] for p in head) < lo[0] + 0.1 * half[0] else -1.0
+        if explode:
+            auto_explode(model)
+            back = rear or 1.0
+            lift = {1: 700.0, 2: 850.0, 3: 1000.0, 4: 700.0, 5: 300.0, 8: 250.0, 10: 600.0}
+            for p in real:
+                c = p.centre()
+                if p.step in lift:
+                    p.explode = [0.0, 0.0, lift[p.step]]
+                elif p.step in (11, 12):  # sides and mudguards out to their side; the tailgate out to the rear
+                    along, across = (c[0] - mid[0]) / half[0], (c[1] - mid[1]) / half[1]
+                    if p.step == 11 and abs(along) > abs(across) and along * back > 0:
+                        p.explode = [back * 600.0, 0.0, 0.0]
+                    else:
+                        p.explode = [0.0, 550.0 if across >= 0 else -550.0, 0.0]
+                elif p.step in (13, 14):
+                    p.explode = [back * 500.0, 0.0, 0.0]
+    if tidy:
+        sorted_parts = [p for p in model.parts if p.id in found]
+        base = {p.id: _base_group(p) for p in sorted_parts}
+        for p in sorted_parts:
+            p.group = base[p.id]
+        tidy_names(model, rear)
+        for p in sorted_parts:
+            p.file_group, p.group, p.auto_group = base[p.id], found[p.id][1], found[p.id][1]
+    where: dict[str, dict[int, int]] = {}
+    for p in model.parts:
+        count = where.setdefault(p.group, {})
+        count[p.step] = count.get(p.step, 0) + 1
+    return {g: max(c, key=c.get) for g, c in where.items()}
 
 def _clean_name(text: str, fallback: str) -> str:
     return re.sub(r"\s+", " ", text).strip() or fallback

@@ -39,12 +39,13 @@ class CabSpec:
     seats_front: int = 2
     seats_rear: int = 0
     pad_height_mro: int = 850  # 5.1.4 – mounting pad height from ground at MRO (kerb)
+    mount_spacing: tuple[int, ...] = ()  # 5.1.4 – body attachment holes, front pair → each next pair along the frame
 
 
 CABS: dict[str, CabSpec] = {
-    "single": CabSpec("single", "Single Cab (ตอนเดียว)", 2286, 1265, 1960, 2670, None, 2, 0, 850),
-    "super": CabSpec("super", "Super Cab (แคป)", 1816, 795, 1990, 2190, (24, 51), 2, 2, 845),
-    "double": CabSpec("double", "Double Cab (4 ประตู)", 1518, 497, 2010, 1890, (21, 54), 2, 3, 840),
+    "single": CabSpec("single", "Single Cab (ตอนเดียว)", 2286, 1265, 1960, 2670, None, 2, 0, 850, (768, 891, 506)),
+    "super": CabSpec("super", "Super Cab (แคป)", 1816, 795, 1990, 2190, (24, 51), 2, 2, 845, (1188, 506)),
+    "double": CabSpec("double", "Double Cab (4 ประตู)", 1518, 497, 2010, 1890, (21, 54), 2, 3, 840, (890, 506)),
 }
 
 
@@ -111,11 +112,21 @@ WIRES = [
 class Product:
     key: str
     name: str
-    kind: str  # 'tray' (mounted on the frame) · 'box' (closed body on a sub-frame) · 'trailer' (towed)
+    kind: str  # 'tray' (mounted on the frame) · 'box' (closed body on a sub-frame) · 'tipper' (a body tipped by a
+    # hoist on a sub-frame) · 'trailer' (towed)
     length: int  # mm – load floor / body / trailer deck
     width: int
     height: int  # mm – body height above the top of the frame (tray: headboard)
     note: str = ""
+    outer_width: int = 0  # mm – across what stands out of the body (mudguards, handles); 0 = the body width
+    # starting values of the job when known from the design (0 = keep what the job has)
+    mass: float = 0  # kg – the body
+    payload: float = 0  # kg
+    cg_x: int = 0  # mm – CG of body + payload behind the front axle
+    cg_y: int = 0  # mm – off the centre line (+ = right)
+    cg_z: int = 0  # mm – above the top of the frame
+    body_cg_z: int = 0  # mm – CG of the empty body above the frame, and its floor: how high may the load lie?
+    floor_z: int = 0
 
 
 PRODUCTS: dict[str, Product] = {
@@ -128,7 +139,14 @@ PRODUCTS: dict[str, Product] = {
                            "ยาวรวม ~7256 ถึงท้ายตู้ ไม่รวมหัวลาก (คันลากยื่นหน้าตู้ 1556) · กว้างรวม ~2394 ที่บังโคลน · "
                            "สูง 2350 = ผิวพื้นถึงบนรางหลังคา – "
                            "วัดจากกล่องขอบเขตในไฟล์ ต้องยืนยัน"),
+    "dump_body": Product("dump_body", "กระบะดั้มพ์คอกสูง 1.90 × 2.50 ม. (ยกเทท้าย)", "tipper", 2580, 1908, 1230,
+                         "แบบ RRS (STEP \"งานประกอบ ford\" 22 ธ.ค. 2026): พื้น 2,500 × 1,901 · ยาวนอก 2,580 (โครงหัวถึงฝาท้าย) · "
+                         "ฝาข้างกว้างรวม 1,908 · สูง 1,230 = หลังแชสซีถึงบนท่อราวหน้า · ขายึด 4 คู่ตรงแท่นยึด Single Cab · "
+                         "น้ำหนักตัวถัง ~840 กก. (ปริมาตรชิ้นในแบบ × เหล็ก) · CG คิดที่บรรทุก 1,500 กก. กองเรียบสูง 400 มม. · "
+                         "บังอายเหนือจุดสูงสุดของเก๋งราว 21 มม. (ประมาณจากแบบ เกณฑ์ 30) – ต้องวัดจริงทุกค่า",
+                         outer_width=2066, mass=840, payload=1500, cg_x=3230, cg_y=-35, cg_z=485, body_cg_z=422, floor_z=319),
 }
+TIPPER_CABS = ("single", "double")  # BEMM 5.1.7: single and double cab chassis, not the extended rear frame
 # products taken out of the program: a saved job that still names one opens as its successor
 RETIRED_PRODUCTS = {"trailer_5m": "trailer_box"}  # the 5.0 x 1.8 m trailer of the first slide deck
 TRAILER_OUTER_WIDTH = 2394  # across the mudguards of trailer_box (boxes in its .Z3 file of 19 Nov 2026)
@@ -177,6 +195,11 @@ class InstallJob:
     sensor_z: int = 260  # sensor midpoint → lowest rearmost point of tray
     tub_removed: bool = True  # the factory tub / tail lamps removed (rear camera, filler, vents)
     aux_battery: bool = False
+    # tipper (dump body)
+    frame_extended: bool = False  # the extended rear chassis frame, or a frame extension
+    tip_master_in_cab: bool = True  # the master switch of the hoist inside the cab
+    tip_engine_running: bool = True  # the hoist works only while the engine runs
+    pump_kw: float = 2.0  # the 12 V motor of the hydraulic pump
     # towing
     tow_hitch: str = ""  # '3.5T' (Ø50 ball) · '4.5T' (Ø70 ball) · '' none
     trailer_tare: float = 900
@@ -203,6 +226,14 @@ class InstallJob:
         """The dimensions of the chosen RRS product as the starting values."""
         p = self.product_spec
         self.body_length, self.body_width, self.body_height = p.length, p.width, p.height
+        names = {"body_mass": "mass", "payload": "payload", "cg_x": "cg_x", "cg_y": "cg_y", "cg_z": "cg_z"}
+        now = tuple(getattr(self, n) for n in names)
+        if p.mass:
+            for n, of in names.items():
+                setattr(self, n, getattr(p, of))
+        elif any(q.mass and now == tuple(getattr(q, of) for of in names.values()) for q in PRODUCTS.values()):
+            for n in names:  # still the starting values of another product: not those of this one
+                setattr(self, n, type(self).__dataclass_fields__[n].default)
         self.rigid_subframe = p.kind == "box"
         if p.kind == "trailer" and not self.tow_hitch:
             self.tow_hitch = "4.5T"
@@ -286,7 +317,7 @@ def check(job: InstallJob) -> list[Finding]:
     out: list[Finding] = []
     out.append(Finding("doc", "เอกสาร", INFO, f"ตรวจตาม {BEMM_DOC} – ตรวจฉบับออนไลน์ล่าสุดก่อนเริ่มงาน", "1.1.1"))
 
-    if p.kind in ("tray", "box"):
+    if p.kind in _BODY:
         # ---- dimensions
         _range(out, "width", "ขนาดตัวถัง", job.body_width, hi=c.max_body_width, ref="1.11.1 J",
                what=f"ความกว้างตัวถังสูงสุดสำหรับ {c.name} (กระจกมาตรฐาน) – กว้างกว่านี้ต้องใช้กระจกยื่น (ECE R46)")
@@ -299,19 +330,25 @@ def check(job: InstallJob) -> list[Finding]:
                what="ความสูงตัวถังเหนือหลังแชสซี")
         _range(out, "cab_gap", "ขนาดตัวถัง", job.cab_gap, lo=v.cab_gap_min, ref="1.11.3",
                what="ช่องห่างหลังเก๋ง ↔ ตัวถัง/โครงกันหัว (กันเก๋งเสียหายขณะแชสซีบิด)")
-        if p.kind == "box":
+        if p.kind in ("box", "tipper"):  # a box, or the cab guard of a dump body, reaches over the roof
             _range(out, "cab_top_gap", "ขนาดตัวถัง", job.cab_top_gap, lo=v.cab_top_gap_min, ref="1.11.1 H",
                    what="ช่องห่างหลังคาเก๋ง ↔ ตัวถังที่ยื่นคลุม")
         out.append(Finding("overall_height", "ขนาดตัวถัง", INFO,
                            f"ความสูงรวมโดยประมาณ (รถเปล่า) = แท่นยึด {c.pad_height_mro} + ตัวถัง {job.body_height} "
                            f"= {c.pad_height_mro + job.body_height} มม. – ตรวจกฎหมายความสูงรถ", "5.1.4"))
+        if p.outer_width > c.max_body_width:
+            out.append(Finding("outer_width", "ขนาดตัวถัง", WARN,
+                               f"ชิ้นที่ยื่นออกนอกตัวถัง (บังโคลน และชิ้นที่มุมฝา) กว้างรวม {p.outer_width:,} มม. เกิน "
+                               f"{c.max_body_width:,} มม. และตัวรถ {v.width_no_mirrors:,} มม. – ลดให้อยู่ในแนวตัวถัง "
+                               "หรือใช้กระจกยื่น (ECE R46)", "1.11.1 J / 1.10.5",
+                               f"{p.outer_width:,} มม.", f"≤ {c.max_body_width:,} มม."))
 
         # ---- mass & centre of gravity
         a_min, b_max, c_max, d_max = cg_limits(job.added_mass)
         _range(out, "cg_x", "น้ำหนัก & จุด CG", job.cg_x, lo=a_min, hi=b_max, ref="1.13.2 A/B",
                what=f"CG ตามแนวยาวของมวลที่เพิ่ม {job.added_mass:g} กก. วัดจากศูนย์เพลาหน้า")
         _range(out, "cg_z", "น้ำหนัก & จุด CG", job.cg_z, hi=c_max, ref="1.13.2 C",
-               what="ความสูง CG ของมวลที่เพิ่ม (ยืนยันนิยามกับรูป E459559 หน้า 32)")
+               what="ความสูง CG ของมวลที่เพิ่ม เหนือหลังแชสซี (รูป E459559 หน้า 32)")
         _range(out, "cg_y", "น้ำหนัก & จุด CG", abs(job.cg_y), hi=d_max, ref="1.13.2 D",
                what="CG เยื้องข้างจากแนวกึ่งกลางรถ – หลีกเลี่ยงการบรรทุกข้างเดียว")
         if job.kerb_front and job.kerb_rear:
@@ -386,6 +423,8 @@ def check(job: InstallJob) -> list[Finding]:
                                "ปลายท่อหายใจถังน้ำมันและเฟืองท้ายต้องสูงจากพื้น ≥ 850 มม. ขณะบรรทุกเต็ม (ทำคอห่าน/ฝา jiggle)",
                                "3.3.3 / 3.3.4"))
 
+    if p.kind == "tipper":
+        _tipper(job, out)
     if p.kind == "trailer" or job.tow_hitch:
         _towing(job, out)
     if job.aux_battery:
@@ -393,6 +432,52 @@ def check(job: InstallJob) -> list[Finding]:
                            "แบตเตอรี่สำรองต่อผ่าน DC/DC charger, กราวด์โหลดที่จุดกราวด์ตัวรถ/แท็บ BMS ห้ามต่อขั้วลบแบตโดยตรง, "
                            "ขั้ว M6 ขัน 9 Nm, ตัดแบตหลักที่ 12.7 V", "4.2.1"))
     return out
+
+
+def _tipper(job: InstallJob, out: list[Finding]) -> None:
+    """BEMM 5.1.7 Tipper Bodies, and the 12 V supply of the hoist (4.2.1, 4.2.3)."""
+    c, p = job.cab_spec, job.product_spec
+    # the guard of a dump body reaches over the cab: a clearance is passed when it was measured, not by the form's default
+    for rule, step in (("cab_gap", "mount_check"), ("cab_top_gap", "tip_pivot")):
+        if not job.record.get(step, {}).get("value"):
+            for f in out:
+                if f.rule == rule and f.status == PASS:
+                    f.status = WARN
+                    f.text += " – เป็นค่าในแบบฟอร์ม ยังไม่ได้วัดจริง (ใส่ค่าที่วัดในแท็บ ขั้นตอนติดตั้ง)"
+    if p.body_cg_z and job.payload > 0:
+        limit = cg_limits(job.added_mass)[2]
+        load = (limit * job.added_mass - job.body_mass * p.body_cg_z) / job.payload - p.floor_z  # CG of the load
+        out.append(Finding("tip_load", "กระบะดั้มพ์", WARN if load > 0 else FAIL,
+                           f"บรรทุก {job.payload:,.0f} กก. ได้โดยจุด CG รวมไม่สูงเกินเกณฑ์ เมื่อกองเรียบสูงจากพื้นกระบะไม่เกินราว "
+                           f"{max(0, int(2 * load // 10 * 10)):,} มม. – ห้ามบรรทุกน้ำหนักเต็มพิกัดกองสูงถึงขอบคอก" if load > 0 else
+                           "น้ำหนักบรรทุกและตัวถังนี้ทำให้จุด CG สูงเกินเกณฑ์ – ลดน้ำหนักบรรทุก", "1.13.2 C",
+                           limit=f"≤ {limit} มม. เหนือแชสซี"))
+    ok = job.cab in TIPPER_CABS
+    out.append(Finding("tip_cab", "กระบะดั้มพ์", PASS if ok else FAIL,
+                       "กระบะดั้มพ์ (ยกเทท้าย หรือยกเท 3 ทาง) ติดตั้งได้บน Single Cab และ Double Cab"
+                       + ("" if ok else f" – {c.name} ไม่อยู่ในรุ่นที่ Ford ระบุ ติดต่อ Ford ก่อน"), "5.1.7", c.name,
+                       "Single / Double Cab"))
+    out.append(Finding("tip_frame", "กระบะดั้มพ์", FAIL if job.frame_extended else PASS,
+                       "ห้ามใช้แชสซีหลังยาวพิเศษ (extended rear frame) และห้ามต่อแชสซีในรถที่มี ESP", "5.1.7 / 1.11.1"))
+    spacing = " / ".join(f"{s:,}" for s in c.mount_spacing)
+    out.append(Finding("tip_subframe", "กระบะดั้มพ์", INFO,
+                       "โครงล่าง (ซับเฟรม) ยาวต่อเนื่องเต็มความยาว รับมอเตอร์ ปั๊ม ถังน้ำมัน จุดหมุน และกระบอกยก · ยาวถึงหลังเก๋ง "
+                       f"ยึดกับแท่นยึดแชสซีทุกจุด ({len(c.mount_spacing) + 1} คู่ ห่าง {spacing} มม.) · ปลายหน้าออกแบบให้ผ่อนแรง "
+                       "· ควรนั่งบนแท่นยึดโดยเว้นระยะจากหลังแชสซี · แรงด้านข้างตอนยกเทรับด้วยโครงล่าง ไม่ส่งเข้าแชสซี",
+                       "5.1.7 / 5.1.4"))
+    out.append(Finding("tip_master", "กระบะดั้มพ์", PASS if job.tip_master_in_cab else WARN,
+                       "สวิตช์หลักของชุดยกควรอยู่ในห้องโดยสาร", "5.1.7"))
+    out.append(Finding("tip_engine", "กระบะดั้มพ์", PASS if job.tip_engine_running else WARN,
+                       "ชุดยกควรทำงานได้เฉพาะเมื่อเครื่องยนต์ติด (เครื่องดีเซล: ใช้โหลดเพิ่มขณะเปิดสวิตช์ไม่ติดเครื่อง "
+                       "แบตหมดได้)", "5.1.7 / 4.2.3"))
+    amps = job.pump_kw * 1000 / 12
+    out.append(Finding("tip_power", "กระบะดั้มพ์", WARN,
+                       f"มอเตอร์ปั๊ม {job.pump_kw:g} kW ที่ 12 V กินกระแสราว {amps:,.0f} A ขึ้นไป: ไฟบวกจากขั้ว M6 สำรองบนกล่องฟิวส์"
+                       "ขั้วบวก/PDB ผ่านฟิวส์หรือเบรกเกอร์ใกล้แบต (ห้ามต่อขั้วแบตโดยไม่มีฟิวส์) · กราวด์ที่แท็บกราวด์กระแสสูงของ BMS "
+                       "หรือจุดกราวด์ตัวรถ ห้ามต่อขั้วลบแบต · ขั้ว M6 ขัน 9 Nm หางปลา 90° ชี้ลง · โหลดสูงควรมีตัวตัดแบตหลักที่ 12.7 V",
+                       "4.2.1 / 4.2.3", f"{job.pump_kw:g} kW"))
+    out.append(Finding("tip_axles", "กระบะดั้มพ์", INFO,
+                       "ชั่งน้ำหนักเพลาขณะบรรทุกเต็ม: ไม่เกินพิกัดเพลาหน้า/หลัง และเพลาหน้าไม่ต่ำกว่าขั้นต่ำ", "5.1.7 / 1.13.3"))
 
 
 def _towing(job: InstallJob, out: list[Finding]) -> None:
@@ -456,13 +541,14 @@ class Step:
     warning: str = ""
     torque: str = ""
     measure: Measure | None = None
-    kinds: tuple[str, ...] = ("tray", "box", "trailer")
+    kinds: tuple[str, ...] = ("tray", "box", "tipper", "trailer")
     when: str = ""  # '' always · name of a bool field of InstallJob that must be True
 
 
 PHASES = ["1. รับรถ & ตรวจรับ", "2. เตรียมรถ", "3. ติดตั้งโครง/ตัวถัง", "4. ระบบเชื้อเพลิง & DEF",
           "5. ไฟฟ้า & ไฟส่องสว่าง", "6. ลากจูง", "7. ทดสอบ & ส่งมอบ"]
-_BODY = ("tray", "box")
+_BODY = ("tray", "box", "tipper")  # bodies on the chassis
+_TIP = ("tipper",)
 
 STEPS: list[Step] = [
     Step("rcv_doc", PHASES[0], "ตรวจ BEMM ฉบับล่าสุด", "เทียบฉบับที่ใช้กับฉบับออนไลน์ของ Ford ก่อนเริ่มงาน", "1.1.1"),
@@ -495,6 +581,13 @@ STEPS: list[Step] = [
     Step("mount_bolt", PHASES[2], "ยึดทุกแท่นด้วยสลัก M12–M14 เกรด 10.9 + น็อตล็อก + แหวนหนา Ø50×5",
          "ใช้จุดยึดครบทุกจุด · ผิวสัมผัสห้ามเป็นสีฝุ่น ใช้ผิวชุบแข็ง · แหวนต้องไม่ยุบที่แรงขันจริง", "5.1.4",
          torque="M12 10.9: 95–125 Nm · M14 10.9: 150–200 Nm", kinds=_BODY),
+    Step("tip_hoist", PHASES[2], "ติดตั้งชุดยก (กระบอกไฮดรอลิก แขนกรรไกร เพลา) บนโครงล่าง",
+         "ชุดยก ปั๊ม มอเตอร์ ถังน้ำมัน ยึดบนโครงล่างเท่านั้น ไม่ยึดบนแชสซีโดยตรง · ทาจาระบีทุกเพลา ใส่ปิ้นล็อกครบ",
+         "5.1.7", kinds=_TIP),
+    Step("tip_pivot", PHASES[2], "วางตัวกระบะลงบนโครงล่าง สอดเพลาจุดหมุนท้าย", "จุดหมุนท้ายทั้งสองข้างอยู่แนวเดียวกัน "
+         "ตัวกระบะนั่งบนโครงล่างเต็มแนวโดยไม่ค้ำ · ตรวจระยะบังอาย/โครงกันหัวกับหลังคาเก๋ง", "5.1.7 / 1.11.1 H",
+         warning="ห้ามเข้าใต้กระบะที่ยกค้างโดยไม่ใส่ขาค้ำนิรภัย", kinds=_TIP,
+         measure=Measure("ช่องห่างเหนือหลังคาเก๋ง", "มม.", lo=30)),
     Step("mount_holes", PHASES[2], "เจาะแชสซี (ถ้าจำเป็น)",
          "รูโตสุด 16.5 มม., ไม่เกิน 2 รูในแนวดิ่ง, ห้ามคว้านรูเดิม/รู datum, ห้ามเจาะใกล้จุดเปลี่ยนหน้าตัด, "
          "ลบคม 1×45°, ล้างเศษ ทากันสนิม", "5.6", kinds=_BODY, measure=Measure("ขนาดรูใหญ่สุด", "มม.", hi=16.5)),
@@ -525,6 +618,13 @@ STEPS: list[Step] = [
          when="parking_sensors", measure=Measure("ระยะ X ถาด", "มม.", hi=225)),
     Step("elec_aux", PHASES[4], "แบตเตอรี่สำรอง / โหลดเพิ่ม", "DC/DC charger · กราวด์ที่จุดกราวด์/แท็บ BMS เท่านั้น · "
          "ขั้ว M6 ที่แบต/PDB 9 Nm · ขั้วต่อเพิ่มที่แบตใช้หางปลา 90° ชี้ลง", "4.2.1", torque="M6: 9 Nm", when="aux_battery"),
+    Step("tip_power", PHASES[4], "เดินสายไฟมอเตอร์ปั๊มไฮดรอลิก",
+         "ไฟบวกจากขั้ว M6 สำรองบนกล่องฟิวส์ขั้วบวก/PDB ผ่านฟิวส์หรือเบรกเกอร์ใกล้แบต · กราวด์ที่แท็บกราวด์กระแสสูงของ BMS "
+         "หรือจุดกราวด์ตัวรถ ห้ามต่อขั้วลบแบต · หางปลา 90° ชี้ลง ยึดสายกันสั่น ไม่เสียดสี", "4.2.1 / 4.2.3",
+         torque="ขั้ว M6: 9 Nm", kinds=_TIP),
+    Step("tip_controls", PHASES[4], "สวิตช์ควบคุมยกเทในห้องโดยสาร",
+         "สวิตช์หลักอยู่ในเก๋ง · ชุดยกทำงานเฉพาะเมื่อเครื่องยนต์ติด · เดินสายควบคุมผ่านยางกันน้ำที่เตรียมไว้", "5.1.7 / 4.1",
+         kinds=_TIP),
     Step("tow_hitch", PHASES[5], "ตรวจชุดลากและลูกบอลให้ตรงพิกัด", "3.5T = R1WZ-17D826-A + ลูกบอล Ø50 · "
          "4.5T = RB3Z-17D826-A + ลูกบอล Ø70 · ห้ามดัดแปลงชุดลาก", "1.14", kinds=("trailer",)),
     Step("tow_wiring", PHASES[5], "ต่อปลั๊กหางลาก 12 ขาแบน (AS4177.5)", "ใช้ชุดสายลากของ Ford + ตั้งค่า FDRS ที่ศูนย์ · "
@@ -535,6 +635,9 @@ STEPS: list[Step] = [
          measure=Measure("น้ำหนักกดลูกบอล", "กก.", lo=0)),
     Step("tow_brake", PHASES[5], "ตรวจเบรกหางลากกับสัญญาณพัลส์", "ตัวควบคุมเบรกต้องรองรับสัญญาณพัลส์ของรถ", "2.3.2",
          kinds=("trailer",)),
+    Step("tip_test", PHASES[6], "ทดสอบยกเทเต็มช่วง (กระบะเปล่า) อย่างน้อย 3 รอบ",
+         "พื้นราบแข็ง · กระบะไม่ชนเก๋ง สายไฟ ท่อ ตลอดช่วง · ไม่มีน้ำมันรั่ว · เติมน้ำมันไฮดรอลิกถึงระดับ · ขาค้ำนิรภัยใช้ได้ · "
+         "ลงสุดแล้วนั่งเต็มโครงล่าง", "5.1.7", warning="ห้ามเข้าใต้กระบะที่ยกค้างโดยไม่ใส่ขาค้ำนิรภัย", kinds=_TIP),
     Step("fin_torque", PHASES[6], "ตรวจแรงขันซ้ำทุกจุดยึด + ล้อ", "ล้อขันแบบดาว 204 Nm บนพื้น · ขันซ้ำภายใน 160 กม.",
          "1.12 / 2.2", torque="น็อตล้อ M14×1.5: 204 Nm"),
     Step("fin_weigh", PHASES[6], "ชั่งน้ำหนักรถหลังติดตั้ง (เพลาหน้า/หลัง)", "GVM ≤ 4,500 · หน้า ≤ 1,900 · หลัง ≤ 2,800 กก.",

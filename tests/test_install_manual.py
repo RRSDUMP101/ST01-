@@ -181,3 +181,35 @@ def test_3d_tab_fits_a_1080p_screen(window):
     page.tabs.setCurrentWidget(page.form_scroll)  # the form is all there, in its own scroll area
     QApplication.processEvents()
     assert page.form_scroll.widget().height() >= page.form_scroll.widget().minimumSizeHint().height()
+
+
+def test_dump_body_follows_bemm_tipper_rules():
+    job = im.InstallJob(product="dump_body")
+    job.apply_product()
+    assert (job.body_length, job.body_width, job.body_height, job.body_mass, job.payload) == (2580, 1908, 1230, 840, 1500)
+    found = {f.rule: f for f in im.check(job)}
+    assert found["tip_cab"].status == im.PASS and found["width"].status == im.PASS and found["cg_x"].status == im.PASS
+    assert found["outer_width"].status == im.WARN and "2,066" in found["outer_width"].text  # mudguards, handles
+    assert found["tip_power"].status == im.WARN and "167 A" in found["tip_power"].text and "4.2.1" in found["tip_power"].ref
+    # the cab guard reaches over the roof: the default of the form is not a measurement
+    assert found["cab_top_gap"].status == found["cab_gap"].status == im.WARN
+    im.mark(job, "tip_pivot", value="35")
+    assert {f.rule: f for f in im.check(job)}["cab_top_gap"].status == im.PASS
+    assert found["cg_z"].status == im.PASS and "กองเรียบสูงจากพื้นกระบะไม่เกินราว 540 มม." in found["tip_load"].text
+    job.cg_z = 613  # the same 1,500 kg heaped to the top of the high sides
+    assert {f.rule: f for f in im.check(job)}["cg_z"].status == im.FAIL
+    assert "768 / 891 / 506" in found["tip_subframe"].text
+    job.cab, job.frame_extended, job.tip_master_in_cab, job.tip_engine_running = "super", True, False, False
+    found = {f.rule: f for f in im.check(job)}
+    assert found["tip_cab"].status == found["tip_frame"].status == im.FAIL
+    assert found["tip_master"].status == found["tip_engine"].status == im.WARN
+    ids = [s.id for s in im.procedure(job)]
+    assert {"tip_hoist", "tip_pivot", "tip_power", "tip_controls", "tip_test", "mount_subframe"} <= set(ids)
+    assert not {"tip_hoist", "tow_hitch"} & {s.id for s in im.procedure(im.InstallJob())}  # a flat tray has none
+    job.apply_product()
+    job.product = "flat_tray"
+    job.apply_product()  # the mass and CG of the dump body do not stay with the tray …
+    assert (job.body_mass, job.payload, job.cg_x, job.cg_y, job.cg_z) == (350, 1000, 2400, 0, 450)
+    job.body_mass, job.product = 415, "box_body"
+    job.apply_product()
+    assert job.body_mass == 415  # … and what the user typed is kept

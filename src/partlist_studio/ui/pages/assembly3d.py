@@ -267,6 +267,8 @@ class AssemblyTab(QWidget):
                                 ("ลบขั้น", lambda: self.delete_step(), "ลบขั้นนี้ – ชิ้นส่วนย้ายไปขั้นก่อนหน้า"),
                                 ("ลำดับ 13 ขั้น", lambda: self.use_tray_sequence(),
                                  "แทนขั้นทั้งหมดด้วยลำดับประกอบกระบะพื้นเรียบ 13 ขั้นของ RRS – จัดชิ้นเข้าขั้นตามชื่อชิ้นและกลุ่ม"),
+                                ("ลำดับดั้มพ์ 15 ขั้น", lambda: self.use_dump_sequence(),
+                                 "แทนขั้นทั้งหมดด้วยลำดับประกอบกระบะดั้มพ์ 15 ขั้น (ร่าง) – จัดชิ้นเข้าขั้นตามชื่อชิ้นและกลุ่ม"),
                                 ("รับกลุ่มจากไฟล์อื่น", lambda: self.adopt_levels(),
                                  ("ชุดประกอบเดียวกันจากอีกไฟล์ (เช่น IGES ที่มีเลเยอร์ของผู้ออกแบบ): ชิ้นที่อยู่ตำแหน่งเดียวกัน"
                                   "รับกลุ่มจากไฟล์นั้น แล้วจัดเข้าลำดับ 13 ขั้น"))):
@@ -936,6 +938,25 @@ class AssemblyTab(QWidget):
         self.state.notify("ใช้ลำดับ 13 ขั้นแล้ว" + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else ""))
         return where
 
+    def use_dump_sequence(self, ask: bool = True) -> dict[str, int]:
+        """The 15 steps of a dump body (a draft for RRS to confirm) in place of the steps of the model."""
+        if not self.model:
+            return {}
+        if ask and QMessageBox.question(
+                self, "ลำดับดั้มพ์ 15 ขั้น", "แทนขั้นทั้งหมดของโมเดลนี้ด้วยลำดับประกอบกระบะดั้มพ์ 15 ขั้น (ร่าง)?\n\n"
+                "• ตัวกระบะบนจิ๊ก 4 ขั้น → โครงล่างบนจิ๊ก 1 ขั้น → ขึ้นรถ: โครงล่าง ชุดยก ตัวกระบะ 5 ขั้น → งานบนรถ 5 ขั้น\n"
+                "• ชิ้นส่วนถูกจัดเข้าขั้นตามชื่อชิ้นและชื่อกลุ่ม ทิศแยกชิ้นถูกตั้งใหม่ เครื่องหมาย “ประกอบเสร็จ” ถูกล้าง\n"
+                f"• ชิ้นที่ชื่อไม่บอกว่าเป็นอะไรไปรวมที่ขั้น 4 ในกลุ่ม “{a3.UNSORTED_GROUP}”\n") != QMessageBox.Yes:
+            return {}
+        unsorted = len(a3.dump_unsorted(self.model))
+        imported = any(p.shape == "mesh" for p in self.model.parts)
+        where = a3.apply_dump_sequence(self.model, self.get_job(), tidy=imported)
+        self._remap_done({n: None for n in range(1, 200)})
+        self.step = 0
+        self._edited(keep_rows=False)
+        self.state.notify("ใช้ลำดับดั้มพ์ 15 ขั้นแล้ว" + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else ""))
+        return where
+
     def adopt_levels(self, path: str = "") -> bool:
         """The same assembly from another file gives its groups to the parts that lie where its parts lie – the
         IGES of a tray has the designer's levels, the STEP has the names – and the 13 steps are put on again."""
@@ -1136,15 +1157,21 @@ class AssemblyTab(QWidget):
                 self.note.setText(note)
                 use(model)
                 return
-            fits = a3.tray_sequence_fits(model)
-            unsorted = 0
-            if fits >= 4:  # the names are those of the parts of a flat tray: start from the 13 steps
+            dump = a3.dump_sequence_fits(model) >= 3  # a hoist and a rear pivot: a dump body, not a flat tray
+            fits = 0 if dump else a3.tray_sequence_fits(model)
+            unsorted, which = 0, ""
+            if dump:
+                unsorted = len(a3.dump_unsorted(model))
+                a3.apply_dump_sequence(model, self.get_job(), tidy=True)
+                which = "ลำดับกระบะดั้มพ์ 15 ขั้น (ร่าง)"
+            elif fits >= 4:  # the names are those of the parts of a flat tray: start from the 13 steps
                 unsorted = len(a3.tray_unsorted(model))
                 a3.apply_tray_sequence(model, self.get_job(), tidy=True)
+                which = "ลำดับกระบะพื้นเรียบ 13 ขั้น"
             self.set_model(model)
             self.state.notify(f"นำเข้า {name}: {len(model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
-                              + (" (ลำดับกระบะพื้นเรียบ 13 ขั้น จัดตามชื่อชิ้นและกลุ่ม" if fits >= 4 else "")
-                              + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else "") + (")" if fits >= 4 else "")
+                              + (f" ({which} จัดตามชื่อชิ้นและกลุ่ม" if which else "")
+                              + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else "") + (")" if which else "")
                               + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")
 
         def failed(message: str) -> None:

@@ -36,7 +36,7 @@ B = "____"  # blank for a value RRS has not confirmed yet
 raw('''<div class="cv"><img class="cvlogo" src="logo.png">
 <div class="cvt"><small>FLATBED BODY WARRANTY AND MAINTENANCE BOOKLET</small><h1>สมุดรับประกัน</h1><p>และการบำรุงรักษา</p>
 <b>กระบะพื้นเรียบคาร์โก้ RRS · Ford Ranger Super Duty</b><i></i></div>
-<svg class="cvbg" viewBox="-3 -3 221 246"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F68A5"/><stop offset="1" stop-color="#6B90B8"/></linearGradient></defs>
+<svg class="cvbg" viewBox="-3 -3 221 246" preserveAspectRatio="none"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F68A5"/><stop offset="1" stop-color="#6B90B8"/></linearGradient></defs>
 <rect x="-3" y="-3" width="221" height="246" fill="#FAFBFD"/><polygon points="-3,151 121,151 218,44.7 218,204 -3,204" fill="url(#g)"/><polygon points="125,158 129,158 218,60.7 218,54.6" fill="#DCE3EC"/></svg>
 <div class="cvp"><div><small>BODY STRUCTURE</small><b>โครงสร้างกระบะ</b><em>5 ปี หรือ 150,000 กม.</em><i></i></div><div><small>SIDE GATES &amp; TAILGATE</small><b>ฝาข้าง ฝาท้าย</b><em>1 ปี หรือ 30,000 กม.</em><i></i></div>
 <div><small>ACCESSORIES</small><b>อุปกรณ์ประกอบ</b><em>1 ปี หรือ 30,000 กม.</em><i></i></div></div>
@@ -307,7 +307,14 @@ table.verdict td.ok,table.verdict td.no{{border-left:.4pt solid #D6D9DF!importan
 .cvf{{position:absolute;top:204mm;left:0;right:0;bottom:0;background:#F4F6F9;border-top:.5pt solid #c9d3e0;margin:0 15mm;display:flex;gap:16mm;padding:6mm 2mm 0}}
 .cvf div{{flex:1}}.cvf b{{font-size:8.6pt;color:{NV}}}.cvf i{{display:block;border-bottom:.5pt solid #8E9BB0;height:10mm}}
 '''
-if __import__("os").environ.get("BLEED"):   # print-shop version: 3 mm bleed round every page
+_ENV = __import__("os").environ
+if _ENV.get("FMT") == "A5":   # A5 edition: design page 185 x 262.5 mm (A5 ratio), pdf.js prints it at 80 % = 148 x 210 mm
+    BOOK1 += ('@page{size:148mm 210mm;margin:0}.page{width:185mm;height:262.5mm}.cvt{right:30mm}'
+              '.cvbg{left:-3.75mm;top:-3.75mm;width:192.5mm;height:270mm}.cvp{top:188mm;left:15mm;right:12mm;gap:6mm}.cvf{top:223mm}.page main table.compact td{padding:1mm 2mm}')
+    if _ENV.get("BLEED"):
+        BOOK1 += ('@page{size:154mm 216mm;margin:0}.page{width:192.5mm;height:270mm;border:3.75mm solid transparent;overflow:visible}'
+                  '.cv{overflow:visible}.cvf{bottom:-3.75mm;padding-bottom:3.75mm}')
+elif __import__("os").environ.get("BLEED"):   # print-shop version: 3 mm bleed round every page
     BOOK1 += ('@page{size:221mm 246mm;margin:0}.page{width:221mm;height:246mm;border:3mm solid transparent;overflow:visible}'
               '.cv{overflow:visible}.cvf{bottom:-3mm;padding-bottom:3mm}')
 save("booklet.html", "RRS Flatbed Warranty Logbook", extra_css=M.CSS + BOOK1 + '''

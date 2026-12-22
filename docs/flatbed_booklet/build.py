@@ -53,9 +53,12 @@ page("สารบัญ", '<h2>สารบัญ</h2>' + table(["ส่วน"
  ["§1", "บัตรรับประกัน · ใบตรวจก่อนส่งมอบ", "4–5"],
  ["§2", "ระยะเวลาและนิยาม · เงื่อนไขโครงสร้าง 5 ปีและน้ำหนักบรรทุก · รับประกัน/ไม่รับประกันรายชิ้นส่วน ชุด A B C · สี ระบบไฟ คอเติมน้ำมัน · ข้อยกเว้นทั่วไป · การสิ้นสุดสิทธิ์และค่าใช้จ่าย · ตัวอย่างการพิจารณา · ขั้นตอนการเคลม", "6–15"],
  ["§3", "การใช้งานที่ถูกต้อง · ส่วนประกอบกระบะ · การบรรทุกและผูกรัด · แก้ปัญหาเบื้องต้น · ข้อมูลทางเทคนิค · ตารางบำรุงรักษา", "16–21"],
- ["§4", "บันทึกการเข้ารับบริการ · บันทึกการเคลม · บันทึกการโอนเจ้าของ · ติดต่อ RRS", "22–24"]], [22, 63, 15]) +
+ ["§4", "บันทึกการเข้ารับบริการ · บันทึกการเคลม · บันทึกการโอนเจ้าของ · ติดต่อ RRS (ปกหลัง)", "22–24"]], [22, 63, 15]) +
  '<div class="note"><b>เก็บสมุดเล่มนี้ไว้ในรถ</b> และนำมาทุกครั้งที่เข้ารับบริการ ศูนย์บริการจะประทับตราในหน้าบันทึกเพื่อคงสิทธิ์การรับประกัน</div>'
- '<div class="note"><b>สมุดเล่มนี้คุ้มครองเฉพาะกระบะที่ RRS ผลิตและติดตั้ง</b> ตัวรถ แชสซีส์ และชิ้นส่วนเดิมของ Ford อยู่ในการรับประกันของ Ford ตามสมุดรับประกันรถ</div>')
+ '<div class="note"><b>สมุดเล่มนี้คุ้มครองเฉพาะกระบะที่ RRS ผลิตและติดตั้ง</b> ตัวรถ แชสซีส์ และชิ้นส่วนเดิมของ Ford อยู่ในการรับประกันของ Ford ตามสมุดรับประกันรถ</div>' +
+ table(["เอกสารอ้างอิงและการควบคุมฉบับ"], [["Ford Ranger Super Duty Body and Equipment Mounting Manual (BEMM) E455418 (03/2026) ข้อ 1.13–1.14 และหมวดระบบไฟฟ้า"],
+       ["RRS คู่มือการใช้งานกระบะพื้นเรียบคาร์โก้ (Owner Manual) · แบบ 3D กระบะพื้นเรียบ Ford"]], [100], "contact2") +
+ '<div class="sigs3"><div><b>รหัสเอกสาร / Rev.</b><i></i></div><div><b>วันที่มีผลบังคับใช้</b><i></i></div><div><b>ชื่อและลายมือชื่อผู้อนุมัติ</b><i></i></div></div>')
 
 # 4 warranty card
 page("1. ข้อมูล – บัตรรับประกัน", '<div class="cardhead"><img src="logo.png"><div><h2>บัตรรับประกัน</h2><p>Warranty Card</p></div></div>'
@@ -254,14 +257,18 @@ page("4. บันทึก – การเข้ารับบริการ
 page("4. บันทึก – การเคลมและการโอน", '<h2>บันทึกการเคลม</h2>' + table(["วันที่", "อาการ", "ผลวินิจฉัย", "ชิ้นที่เปลี่ยน / ซ่อม", "ผู้บันทึก (RRS)"], [[""] * 5 for _ in range(6)], [14, 24, 24, 24, 14], "log tall") +
  '<h2>บันทึกการโอนเจ้าของ</h2>' + table(["วันที่โอน", "เจ้าของใหม่", "โทรศัพท์", "ตราประทับ RRS"], [[""] * 4 for _ in range(4)], [18, 40, 20, 22], "log tall"))
 
-# contact (book 1 p. 40)
-page("ติดต่อ RRS", opener("", "ติดต่อ RRS", "", "AFTER-SALES SERVICE") + '<h3>บริษัท รุ่งเรืองกระบะดั้มพ์ 101</h3>' +
- table(["นัดหมายงานบริการและสอบถามการเคลม", ""], [["โทรศัพท์", "081-544-1815 / 085-611-7517"], ["อีเมลติดต่อบริษัท", "service@rungruengdump101.com"],
-       ["เวลาทำการ", "จันทร์–เสาร์ เวลา 08.00–17.00 น."], ["เว็บไซต์", "rungruengdump101.com"], ["สถานที่นำรถเข้าตรวจ", "กรุณานัดหมายกับ RRS เพื่อยืนยันจุดรับก่อนเดินทาง"]], [36, 64], "contact2") +
- '<div class="note"><b>ก่อนติดต่อ</b><br>เตรียมเลขตัวถังรถ (VIN) หมายเลขประจำกระบะ วันที่ส่งมอบ ระยะทางสะสม และรูปถ่ายจุดที่พบความผิดปกติ ตามขั้นตอนการเคลมในหน้า 15</div>' +
- table(["เอกสารอ้างอิงและการควบคุมฉบับ"], [["Ford Ranger Super Duty Body and Equipment Mounting Manual E455418 (03/2026) ข้อ 1.13–1.14 และหมวดระบบไฟฟ้า"],
-       ["RRS คู่มือการใช้งานกระบะพื้นเรียบคาร์โก้ (Owner Manual) · แบบ 3D กระบะพื้นเรียบ Ford"]], [100], "contact2") +
- '<div class="sigs3"><div><b>รหัสเอกสาร / Rev.</b><i></i></div><div><b>วันที่มีผลบังคับใช้</b><i></i></div><div><b>ชื่อและลายมือชื่อผู้อนุมัติ</b><i></i></div></div>')
+# back cover (with the RRS contact details)
+raw('''<div class="cv bk"><svg class="cvbg" viewBox="-3 -3 221 246" preserveAspectRatio="none"><defs><linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1B3A63"/><stop offset="1" stop-color="#2F68A5"/></linearGradient></defs>
+<rect x="-3" y="-3" width="221" height="246" fill="url(#gb)"/><polygon points="-3,180 -3,243 70,243" fill="#3C74AF" opacity=".55"/><polygon points="150,-3 218,-3 218,70" fill="#3C74AF" opacity=".45"/>
+<rect x="-3" y="229" width="221" height="14" fill="#B7996C"/></svg>
+<img class="bklogo" src="logo_white.png">
+<div class="bkt"><small>AFTER-SALES SERVICE</small><h2>ติดต่อ RRS</h2><b>บริษัท รุ่งเรืองกระบะดั้มพ์ 101</b></div>
+<table class="bkc"><tr><td>โทรศัพท์</td><td>081-544-1815 / 085-611-7517</td></tr><tr><td>อีเมล</td><td>service@rungruengdump101.com</td></tr>
+<tr><td>เวลาทำการ</td><td>จันทร์–เสาร์ 08.00–17.00 น.</td></tr><tr><td>เว็บไซต์</td><td>rungruengdump101.com</td></tr>
+<tr><td>นำรถเข้าตรวจ</td><td>กรุณานัดหมายกับ RRS เพื่อยืนยันจุดรับก่อนเดินทาง</td></tr></table>
+<p class="bkn"><b>ก่อนติดต่อ</b> เตรียมเลขตัวถังรถ (VIN) Model No / Serial No วันที่ส่งมอบ ระยะทางสะสม และรูปถ่ายจุดที่พบความผิดปกติ (ขั้นตอนการเคลมหน้า 15)</p>
+<img class="bkq" src="qvm.png">
+<p class="bkf">สมุดรับประกันและการบำรุงรักษา · กระบะพื้นเรียบคาร์โก้ RRS · Ford Ranger Super Duty</p></div>''', "nocrop")
 
 
 NV, GD, GL = "#224673", "#B7996C", "#E0C28C"
@@ -295,6 +302,14 @@ table.verdict td,table.verdict.modern td{{border-bottom:.4pt solid #D6D9DF!impor
 table.verdict td.ok ul.vl li::marker,table.verdict td.no ul.vl li::marker{{color:{GD}!important}}
 table.verdict tbody tr:nth-child(even) td.ok,table.verdict tbody tr:nth-child(even) td.no{{background:#F3F5F8!important}}
 table.verdict td.ok,table.verdict td.no{{border-left:.4pt solid #D6D9DF!important;color:#2B2F36!important}}
+.bk .bklogo{{position:absolute;top:13%;left:0;right:0;margin:0 auto;width:80mm;z-index:1}}
+.bk .bkt{{position:absolute;top:30%;left:22mm;right:22mm;text-align:center;color:#fff;z-index:1}}.bk .bkt small{{color:{GL};font-weight:bold;font-size:8.5pt;letter-spacing:.06em}}
+.bk .bkt h2{{color:#fff;font-size:24pt;margin:1mm 0 1mm}}.bk .bkt b{{font-size:12pt;color:#fff}}
+.bk .bkc{{position:absolute;top:46%;left:26mm;right:26mm;width:auto;color:#fff;font-size:10.5pt;z-index:1;border-collapse:collapse}}
+.bk .bkc td{{background:transparent!important;border:0;border-bottom:.4pt solid rgba(255,255,255,.35);padding:2mm 1mm;color:#fff}}.bk .bkc td:first-child{{color:{GL};width:32%;font-weight:bold}}
+.bk .bkn{{position:absolute;top:73%;left:26mm;right:26mm;color:#dfe7f2;font-size:8.8pt;z-index:1}}.bk .bkn b{{color:{GL}}}
+.bk .bkq{{position:absolute;top:82%;left:0;right:0;margin:0 auto;height:13mm;z-index:1}}
+.bk .bkf{{position:absolute;bottom:1.6%;left:15mm;right:15mm;text-align:center;color:#1B3A63;font-size:8pt;font-weight:bold;z-index:1;margin:0}}
 /* cover */
 .cv{{position:absolute;inset:0;background:#FAFBFD}}.cvlogo{{position:absolute;top:14mm;right:15mm;width:72mm}}
 .cvt{{position:absolute;top:56mm;left:17mm;right:80mm}}.cvt small{{display:block;color:{NV};font-weight:bold;font-size:8.6pt;letter-spacing:.02em}}

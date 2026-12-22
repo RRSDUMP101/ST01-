@@ -370,8 +370,11 @@ def _fix_text(text: str) -> str:
             return text
         raw = text.encode("latin-1")
         try:
-            text = raw.decode("utf-8")
-            continue
+            whole = raw.decode("utf-8")
+            # three Thai bytes of code page 874 can happen to be one letter of UTF-8: แกน (E1 A1 B9) is not '\u1879'
+            if not (len(raw) >= 3 and _foreign(whole) and not _foreign(raw.decode("cp874", "replace"))):
+                text = whole
+                continue
         except UnicodeDecodeError:
             pass
         if sum(b > 127 for b in raw) < 2:
@@ -381,6 +384,11 @@ def _fix_text(text: str) -> str:
         except UnicodeDecodeError:
             return text
     return text
+
+
+def _foreign(text: str) -> bool:
+    """Letters of a script nobody writes here (neither Latin nor Thai, nor signs such as – × Ø °)."""
+    return any(c == "\ufffd" or 0x0370 <= ord(c) < 0x0E00 or 0x0E80 <= ord(c) < 0x2000 or 0x2E80 <= ord(c) for c in text)
 
 
 def _garbled(text: str) -> bool:
@@ -847,9 +855,12 @@ class _Import:
                 not tool.IsAssembly_s(ref) and not self._name(ref) and not self._name(comp) for _i, comp, ref in refs)
             below = name if (not top or many) else ""  # the one top assembly is the whole thing, not a group
             for i, comp, ref in refs:
+                # … and a product with bodies of its own next to named parts ('เสา 80' with its cover, a hinge with
+                # its screws): the nameless bodies are that product, not things of the layer they are drawn on
+                own = below if not tool.IsAssembly_s(ref) and not self._name(ref) and not self._name(comp) else ""
                 self._walk(ref, loc.Multiplied(tool.GetLocation_s(comp)), parent if is_part else (below or parent),
                            self._colour(comp) or colour, self._layer(comp) or layer, False, many, f"{path}.{i}",
-                           given=name if is_part else "")
+                           given=name if is_part else own)
             return
         shape = tool.GetShape_s(label)
         if shape is None or shape.IsNull():

@@ -142,9 +142,9 @@ PRODUCTS: dict[str, Product] = {
     "dump_body": Product("dump_body", "กระบะดั้มพ์คอกสูง 1.90 × 2.50 ม. (ยกเทท้าย)", "tipper", 2580, 1908, 1230,
                          "แบบ RRS (STEP \"งานประกอบ ford\" 22 ธ.ค. 2026): พื้น 2,500 × 1,901 · ยาวนอก 2,580 (โครงหัวถึงฝาท้าย) · "
                          "ฝาข้างกว้างรวม 1,908 · สูง 1,230 = หลังแชสซีถึงบนท่อราวหน้า · ขายึด 4 คู่ตรงแท่นยึด Single Cab · "
-                         "น้ำหนักตัวถัง ~840 กก. (ปริมาตรชิ้นในแบบ × เหล็ก) · CG คิดที่บรรทุก 1,500 กก. กองเรียบสูง 400 มม. · "
+                         "น้ำหนักตัวถัง ~730 กก. (ปริมาตรชิ้นในแบบ × เหล็ก ไม่นับชิ้นซ้อน เติมชิ้นที่ขาด) · CG คิดที่บรรทุก 1,500 กก. กองเรียบสูง 400 มม. · "
                          "บังอายเหนือจุดสูงสุดของเก๋งราว 21 มม. (ประมาณจากแบบ เกณฑ์ 30) – ต้องวัดจริงทุกค่า",
-                         outer_width=2066, mass=840, payload=1500, cg_x=3230, cg_y=-35, cg_z=485, body_cg_z=422, floor_z=319),
+                         outer_width=2066, mass=730, payload=1500, cg_x=3240, cg_y=0, cg_z=490, body_cg_z=437, floor_z=319),
 }
 TIPPER_CABS = ("single", "double")  # BEMM 5.1.7: single and double cab chassis, not the extended rear frame
 # products taken out of the program: a saved job that still names one opens as its successor

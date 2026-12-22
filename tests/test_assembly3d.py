@@ -1176,15 +1176,28 @@ def _dump_body() -> a3.AssemblyModel:
         ("ขาเตา 4  แบบใหม่_1_Mirror", "ขาเตา 4  แบบใหม่_1_Mirror", (2532, 655, -13), (75, 135, 105)),
         ("กระบอก ตัวนอก 01", "ข้างกระบอกดั้มพ์", (515, -100, 44), (800, 120, 120)),
         ("มือเสือ 01", "ข้างกระบอกดั้มพ์", (600, 0, 100), (600, 40, 200)),
-        ("ANSIB18236MVB_M16L80", "ข้างกระบอกดั้มพ์", (900, 0, 150), (20, 20, 80)),
+        ("Hex bolt M10", "ข้างกระบอกดั้มพ์", (900, 0, 150), (20, 20, 80)),
         ("หูช้าง_1_Mirror", "หูช้าง_1_Mirror", (2401, -425, 86), (154, 9, 208)),
         ("ฝาข้าง  แบบปรับใหม่", "ฝาข้าง  แบบปรับใหม่", (574, -810, 302), (2085, 50, 400)),
         ("ฝาท้าย  แบบปรับใหม่1", "ฝาท้าย  แบบปรับใหม่", (2859, -728, 306), (50, 1745, 400)),
         ("ฝาท้าย ตะแกง", "ฝาท้าย ตะแกง", (2871, -725, 723), (36, 1740, 380)),
         ("บังโคลนแก้ไขใหญ่ขึ้น", "บังโคลนแก้ไขใหญ่ขึ้น", (1158, -889, -132), (939, 309, 320)),
         ("ราวข้าง", "ราวข้าง", (373, -802, -140), (960, 49, 379)),
-        ("ฝาทังนำ้ม้น", "ฝาทังนำ้ม้น", (1008, -812, 89), (209, 41, 129)),
-        ("Part022_1_Mirror1", "Part022_1_Mirror1", (1583, 1086, 229), (86, 26, 111)),
+        ("ฝาทังนำ้ม้น", "ฝาทังนำ้ม้น", (1008, -812, 89), (209, 38.6, 129)),
+        ("ฝาทังนำ้ม้น 2", "ฝาทังนำ้ม้น 2", (1035, -812, 96), (164, 2, 118)),
+        ("กล่องท้าย คอกสูง 02", "กล่องท้าย คอกสูง", (2871, -806, 227), (38, 75, 875)),
+        # names that say nothing: known by the name in the file and the size
+        ("Part022 01", "Part022", (1577, -828, 256), (90, 19, 90)),
+        ("Part022_1_Mirror1 01", "Part022_1_Mirror1", (1577, 1098, 256), (90, 19, 90)),
+        ("Part022_1_Mirror1 02", "Part022_1_Mirror1", (1592, 1097, 227), (60, 21.2, 44.7)),
+        ("UNI 5931-8.8_5_1_Mirror_2", "Part022_1_Mirror1", (1618, 1088, 311), (9.9, 20, 9.8)),
+        ("Part013 01", "Part013", (2734, -803, 1099), (120, 36.4, 40)),
+        ("Part013 02", "Part013", (2734, -803, 1139), (120, 36.4, 39)),
+        ("ANSIB18236MVB_M16L80", "Part013", (2735, -800, 1079), (27, 31.2, 90.8)),
+        ("Part009", "Part", (529, -888, 545), (15.7, 154.6, 156.7)),
+        ("Part009_1_Mirror_1", "Part009_1_Mirror", (529, 1021, 545), (15.7, 154.6, 156.7)),
+        ("Part004_2.Ptn.0.2.1_Mirror_3", "Part004_2.Ptn.0.2.1_Mirror", (584, 1058, 766), (65, 21.9, 127.1)),
+        ("Part009_2_Mirror", "Part009_2_Mirror", (1500, 900, 600), (300, 200, 90)),  # the same number, another part
     ]
     return a3.AssemblyModel("งานประกอบ ford", [_solid(n, name, group, *xyz, *size)
                                                for n, (name, group, xyz, size) in enumerate(rows, 1)])
@@ -1199,22 +1212,55 @@ def test_a_dump_body_gets_its_own_15_steps():
     assert got["6.โครงชิ้นล่าง เหล็กตัว C 1 ตัว ขนาด 4 นิ้ว 10 cm(ชิ้นข้าง ซ้าย 1 ชิ้น ) HILUX  REVO  NEW 2020"] == (5, "โครงล่าง (ซับเฟรม)")
     assert got["ford 1-3  ขวา"] == got["ขาเตา 4  แบบใหม่"] == (5, "ขายึดแชสซี")
     assert got["กระบอก ตัวนอก 01"] == got["มือเสือ 01"] == (8, "ชุดยกไฮดรอลิก")
-    assert got["ANSIB18236MVB_M16L80"][0] == 8  # a bolt of the hoist goes with the hoist
+    assert got["Hex bolt M10"][0] == 8  # a bolt of the hoist goes with the hoist
     assert got["หูช้าง_1_Mirror"] == (10, "จุดหมุนท้าย")
     assert got["ฝาท้าย ตะแกง"][0] == got["ฝาข้าง  แบบปรับใหม่"][0] == got["ฝาท้าย  แบบปรับใหม่1"][0] == 11
     assert got["บังโคลนแก้ไขใหญ่ขึ้น"] == (12, "บังโคลน") and got["ราวข้าง"][0] == 12
-    assert got["ฝาทังนำ้ม้น"] == (13, "คอเติมน้ำมัน") and got["บังอาย"][0] == got["เสา 80 แก้ไขแบบใหม่ เสาหน้า"][0] == 3
-    assert got["พื้น  ขวา"][0] == got["กระดูกพื้น หน้า"][0] == 2 and got["หูข้าง ฝา"][0] == 4
-    assert [p.name for p in a3.dump_unsorted(model)] == ["Part022_1_Mirror1"]
+    assert got["ฝาทังนำ้ม้น"] == (4, "กรอบฝาถังน้ำมัน") and got["ฝาทังนำ้ม้น 2"] == (13, "คอเติมน้ำมัน")  # its frame, and the lid
+    assert got["บังอาย"][0] == got["เสา 80 แก้ไขแบบใหม่ เสาหน้า"][0] == 3
+    assert got["พื้น  ขวา"][0] == got["กระดูกพื้น หน้า"][0] == 2 and got["หูข้าง ฝา"] == (11, "คันกลอน")
+    assert got["กล่องท้าย คอกสูง 02"] == (11, "บานสวิง")  # the frame that swings, not a post
+    # parts without a telling name are known by that name AND the size; another Part009 is not guessed
+    assert got["Part022 01"] == got["UNI 5931-8.8_5_1_Mirror_2"] == (11, "บานพับหัวอัดจารบี")
+    assert got["Part009"] == got["Part009_1_Mirror_1"] == (11, "คันกลอน") and got["Part013 01"] == (11, "จุดหมุนบานสวิง")
+    assert [p.name for p in a3.dump_unsorted(model)] == ["Part009_2_Mirror"]
 
     job = _job(product="dump_body")
     a3.apply_dump_sequence(model, job, tidy=True)
     assert len(model.steps) == 15 and [s.phase for s in model.steps[:1] + model.steps[-1:]] == ["จิ๊ก – ตัวกระบะ", "งานบนรถ"]
     assert [n for n, s in enumerate(model.steps, 1) if s.no_parts] == [6, 7, 9, 14, 15]  # steps of work, and bought-in kit
+    told = {p.name: p.note for p in model.parts}
+    assert {"บานพับหัวอัดจารบี ตัวบน ซ้าย", "บานพับหัวอัดจารบี ตัวบน ขวา", "บานพับหัวอัดจารบี ตัวล่าง ขวา", "สกรูหัวจม M6×14 ยึดบานพับ",
+            "คันกลอนข้าง ซ้าย", "คันกลอนข้าง ขวา", "เหล็กคั่นราวบน ขวา", "ประกับจุดหมุนบานสวิง ตัวล่าง", "ประกับจุดหมุนบานสวิง ตัวบน"} <= set(told)
+    assert told["คันกลอนข้าง ขวา"] == "ชื่อในไฟล์: Part009_1_Mirror_1"  # the designer finds it again
     assert "768 / 891 / 506" in model.steps[4].check and model.steps[8].items  # the chassis mounts of a single cab
     names = {p.name for p in model.parts}
-    assert {"ขาเต้า 4 แบบใหม่ ซ้าย", "ขาเต้า 4 แบบใหม่ ขวา", "ฝาท้าย ตะแกรง", "Part022 ขวา"} <= names  # spelling, sides
+    assert {"ขาเต้า 4 (ตัวท้าย) ซ้าย", "ขาเต้า 4 (ตัวท้าย) ขวา", "ฝาท้าย ตะแกรง", "Part009 ขวา"} <= names  # spelling, sides
     assert not any("_Mirror" in p.name or "_Mirror" in p.group or p.group.endswith("_1") for p in model.parts)
+    once = {p.id: (p.name, p.group, p.step) for p in model.parts}
+    renamed = next(p for p in model.parts if p.name == "คันกลอนข้าง ขวา")
+    renamed.name = "มือล็อก"  # a name the user gives stays when the steps are put on again
+    a3.apply_dump_sequence(model, job, tidy=True)
+    assert {p.id: (p.name, p.group, p.step) for p in model.parts} == {**once, renamed.id: ("มือล็อก", "คันกลอน", 11)}
     hoist = next(p for p in model.parts if p.name == "มือเสือ 01")
     assert hoist.explode[2] > 0 and model.problems() == []
     assert "891" not in a3.dump_sequence(_job(product="dump_body", cab="double"))[4].check  # the double cab: 890 / 506
+
+
+def test_the_names_given_to_a_dump_body_say_the_same_step_by_themselves():
+    """The designer can put the names into the drawing: a file with them is sorted by its words alone."""
+    for k in a3.DUMP_KNOWN:
+        assert a3._rule(a3.DUMP_RULES, k.name, None) == (k.group, k.step), k.name
+        assert "เต่า" not in k.name and list(k.size) == sorted(k.size)
+    # the STEP RRS got back has one name for a product of several bodies: size tells the bodies, as in the first file
+    unit, copy = "บานพับหัวอัดจารบี (ชุด)", "เหล็กคั่นราวบน_2.Ptn.0.2.1_Mirror_3"
+    model = a3.AssemblyModel("ชื่อใหม่", [
+        _solid(1, unit + "_1_Mirror1 01", unit + "_1_Mirror1", 1577, 1098, 256, 90, 19, 90),
+        _solid(2, unit + "_1_Mirror1 02", unit + "_1_Mirror1", 1592, 1097, 227, 60, 21.2, 44.7),
+        _solid(3, copy, copy, 584, 1058, 766, 65, 21.9, 127.1),
+        _solid(4, "ฝาข้าง  แบบปรับใหม่", "ฝาข้าง  แบบปรับใหม่", 574, -810, 302, 2085, 50, 400),
+        _solid(5, "หูช้าง", "หูช้าง", 2401, 140, 86, 154, 9, 208)])
+    a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
+    assert [p.name for p in model.parts[:3]] == ["บานพับหัวอัดจารบี ตัวบน ขวา", "บานพับหัวอัดจารบี ตัวล่าง ขวา", "เหล็กคั่นราวบน ขวา"]
+    assert {p.step for p in model.parts[:4]} == {11}
+    assert a3._with_side("5.โครงชิ้นล่าง( พาดกลางหลังซ้าย+ขวา )_1_Mirror", "ขวา") == "5.โครงชิ้นล่าง( พาดกลางหลังขวา )"

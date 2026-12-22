@@ -478,7 +478,7 @@ TRAY_OTHER = 4  # what no rule knows waits with the small welded parts until som
 UNSORTED_GROUP = "ยังไม่จัดกลุ่ม"
 FORD_GROUP = "ชุดไฟท้าย Ford"
 FORD_PART = re.compile(r"(?i)^(di-p\d+|rsd |n1wj|[a-z0-9]{4}-[a-z0-9]{4,7}-[a-z]|w\d{6}-)")  # the vehicle maker's own parts
-FASTENER = re.compile(r"(?i)screw|bolt|\bnut\b|hexagon|washer|\bpin\b|rivet|สกรู|น็อต|แหวนรอง|หมุด")
+FASTENER = re.compile(r"(?i)screw|bolt|\bnut\b|hexagon|washer|\bpin\b|rivet|สกรู|น็อต|โบลต์|แหวนรอง|หมุด|สลักสปริง")
 FASTENER_GROUPS = {6: "สลักแท่นยึด", 7: "สลักตะแกรงกันหัว", 8: "สลักฝาข้าง / รางพับ"}
 DEFAULT_NAME = re.compile(r"(?i)^(layer|part|ชิ้นที่)[\s_]*\d*([\s_]+\d+)?(_mirror(_\d+)?)?$")  # a name nobody gave
 MIRROR = re.compile(r"(?i)(_\d+)?_mirror(_?\d+)?")  # ZW3D's name for the copy on the other side ('_1_Mirror_3')
@@ -574,6 +574,17 @@ def _rule(rules: list, text: str, ford: int | None = 12) -> tuple[str, int] | No
 
 
 @dataclass(frozen=True)
+class Known:
+    """A part the designer left without a telling name ('Part009'), recognised by that name AND its size: another file
+    can use the same number for something else."""
+    file: str  # the name in the file, in small letters, without what ZW3D adds to a copy
+    size: tuple[float, float, float]  # mm, the smallest first
+    name: str
+    group: str
+    step: int
+
+
+@dataclass(frozen=True)
 class Sorting:
     """How the parts of one kind of body go to its steps (see tray_steps)."""
     named: list  # parts sorted by their own name first
@@ -581,6 +592,8 @@ class Sorting:
     other: int  # the step of what no rule knows
     fasteners: dict  # step → the group its bolts, nuts and washers are listed under
     ford: int | None = 12  # the step of the vehicle maker's own parts
+    known: tuple = ()  # parts recognised by file name and size, before any word is looked at
+    units: dict = field(default_factory=dict)  # the name of a product of several bodies → its `Known.file`
 
 
 TRAY_SORTING = Sorting(TRAY_NAMED, TRAY_RULES, TRAY_OTHER, FASTENER_GROUPS)
@@ -646,10 +659,33 @@ def _base_group(p: Part3D) -> str:
     return p.file_group if p.file_group and p.group == p.auto_group else p.group
 
 
+_COPY = re.compile(r"(?i)(_\d+)?(\.ptn[\d.]*|_mirror)")  # 'Part004_2.Ptn.0.2.1_Mirror_3' is a copy of Part004
+IN_FILE = "ชื่อในไฟล์: "
+
+
+def file_name(p: Part3D) -> str:
+    """The name the part has in the CAD file (kept in its note when the program gave it another)."""
+    return p.note.split(IN_FILE, 1)[1].split(" · ")[0].strip() if IN_FILE in p.note else p.name
+
+
+def known_part(sorting: Sorting, p: Part3D) -> Known | None:
+    if not sorting.known:
+        return None
+    base = re.sub(r"\s\d\d$", "", " ".join(_COPY.split(file_name(p))[0].split())).lower()  # 'Part022 01': its first body
+    base = sorting.units.get(base, base)
+    rows = [k for k in sorting.known if k.file == base]
+    if not rows:
+        return None
+    lo, hi = p.bounds()
+    size = sorted(hi[i] - lo[i] for i in range(3))
+    near = [k for k in rows if all(abs(a - b) <= max(2.5, 0.01 * b) for a, b in zip(size, k.size))]
+    return min(near, key=lambda k: math.dist(size, k.size), default=None)  # the two halves of a clamp are 1 mm apart
+
+
 def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None,
                sorting: Sorting | None = None) -> dict[str, tuple[int, str, str]]:
-    """Every part of a flat tray → (step, group for the technician, how it was found: 'ชื่อ' · 'เลเยอร์' · 'กลุ่ม' ·
-    'ชิ้นข้างเคียง' · 'ไม่ทราบ'). In this order: a name RRS sorts by; the designer's level (`levels`, from
+    """Every part of a flat tray → (step, group for the technician, how it was found: 'รูปทรง' (see Known) · 'ชื่อ' ·
+    'เลเยอร์' · 'กลุ่ม' · 'ชิ้นข้างเคียง' · 'ไม่ทราบ'). In this order: a name RRS sorts by; the designer's level (`levels`, from
     adopt_groups, or the level the part got from an earlier run); the group. A screw, nut or washer follows its
     sub-assembly, then its level, then the part it sits on – the size of a bolt does not say what it fastens. What
     nothing tells stays at step 4, not guessed. `sorting`: the rules of another body (the dump body); the flat tray's
@@ -661,6 +697,10 @@ def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None,
     loose: set[str] = set()  # the bolts, nuts and washers: they do not say what a step's parts are called
     for p in model.parts:
         if p.group == REF_GROUP:
+            continue
+        known = known_part(s, p)
+        if known:
+            out[p.id] = (known.step, known.group, "รูปทรง")
             continue
         level, group = levels.get(p.id, "") or p.level, _base_group(p)
         bolt = bool(FASTENER.search(_own_words(p.name)))
@@ -716,6 +756,7 @@ def tidy_name(text: str) -> str:
     """A name from the CAD file as the technician should read it: the known misspellings corrected."""
     for wrong, right in TRAY_SPELLING:
         text = text.replace(wrong, right)
+    text = re.sub(r"(?i)(_\d+)?\.ptn[\d.]*", "", text)  # ZW3D's name for the copies of a pattern
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -727,6 +768,7 @@ def _with_side(name: str, side: str) -> str:
     name = MIRROR.sub("", name).strip()
     if not side:
         return name
+    name = re.sub(r"(ซ้าย|ขวา)\s*\+\s*(ซ้าย|ขวา)", side, name)  # 'พาดกลางหลังซ้าย+ขวา': the drawing is for both
     if SIDE.search(name):
         return SIDE.sub(side, name)
     m = re.match(r"^(.*?)(\s+\d+)?$", name)
@@ -742,12 +784,13 @@ def rename_part(model: AssemblyModel, part: Part3D, name: str) -> None:
             del model.photos[old]
 
 
-def tidy_names(model: AssemblyModel, rear: float = 0.0) -> int:
+def tidy_names(model: AssemblyModel, rear: float = 0.0, fresh: frozenset | set = frozenset()) -> int:
     """Names for the technician: misspellings corrected, and ZW3D's '_Mirror' said as a side. With `rear` (+1: the
     rear of the body is at +X, −1: at −X) the side is where the part really is – left and right as seen from behind
     the vehicle looking forward – for a mirrored part and its original alike; without it a mirrored part is called
     ขวา and its original ซ้าย, as RRS draws them. A bolt, nut or washer gets no side: it is the same part on both.
-    The name in the file stays in the part's note. Returns how many names changed."""
+    The name in the file stays in the part's note; a part that has that note and no side in its name was named by the
+    user, and keeps it (`fresh`: ids the program has named just now). Returns how many names changed."""
     real = [p for p in model.parts if p.group != REF_GROUP]
     if not real:
         return 0
@@ -758,7 +801,8 @@ def tidy_names(model: AssemblyModel, rear: float = 0.0) -> int:
     for p in real:
         mirrored = bool(MIRROR.search(p.name) or MIRROR.search(p.group))
         side = ""
-        if (mirrored or p.name in twins or p.group in twins) and not FASTENER.search(_own_words(p.name)):
+        own = IN_FILE in p.note and p.id not in fresh and not SIDE.search(p.name)
+        if (mirrored or p.name in twins or p.group in twins) and not own and not FASTENER.search(_own_words(p.name)):
             off = p.centre()[1] - mid
             if rear and abs(off) > clear:
                 side = "ซ้าย" if off * rear < 0 else "ขวา"
@@ -766,8 +810,8 @@ def tidy_names(model: AssemblyModel, rear: float = 0.0) -> int:
                 side = "ขวา" if mirrored else "ซ้าย"
         name = tidy_name(_with_side(p.name, side) if side or mirrored else p.name)
         if name != p.name:
-            if "ชื่อในไฟล์:" not in p.note:
-                p.note = f"{p.note} · ชื่อในไฟล์: {p.name}".strip(" ·")
+            if IN_FILE not in p.note:
+                p.note = f"{p.note} · {IN_FILE}{p.name}".strip(" ·")
             rename_part(model, p, name)
             changed += 1
         p.group = tidy_name(MIRROR.sub("", p.group).strip())
@@ -853,33 +897,113 @@ def tray_unsorted(model: AssemblyModel, levels: dict[str, str] | None = None) ->
 # mounts, the hoist goes on it and the body is lowered onto the rear pivot; the rest is fitted on the vehicle. BEMM 5.1.7:
 # the sub-frame runs the full length and carries the motor, pump, reservoir, pivot and ram.
 DUMP_PHASES = ("จิ๊ก – ตัวกระบะ", "จิ๊ก – โครงล่าง", "ขึ้นรถ", "งานบนรถ")
+# the words of the designer, and those RRS uses in its brochure and warranty booklet: แก๊ปหน้า (the headboard with the
+# guard over the cab), บานสวิง (the rear frame that swings from the top of the rear posts), คันกลอน, ราวบน, ราวล่าง
 DUMP_NAMED = [
+    ("โครงล่าง (ซับเฟรม)", 5, ("ลูกยางกันกระแทก ตัวล่าง",)),
+    ("โครงบน (คานกระบะ)", 1, ("ลูกยางกันกระแทก", "ลูกกลิ้งใต้กระบะ", "กระดูกข้าง")),
     ("ขายึดแชสซี", 5, ("ford 1-3", "ขาเต้า", "ขาเตา", "ขาเต่า")),  # 'ขาเตา 4' in the file: the 4th chassis bracket
+    ("บานพับหัวอัดจารบี", 11, ("บานพับ", "hinge")),
+    ("จุดหมุนบานสวิง", 11, ("จุดหมุนบานสวิง", "ประกับบานสวิง", "หูบน", "หูใน")),
+    ("บานสวิง", 11, ("บานสวิง", "กล่องท้าย")),  # 'กล่องท้าย คอกสูง' in the file
+    ("คันกลอน", 11, ("กลอน", "หูข้าง")),  # 'หูข้าง ฝา': the hook the latch lever locks into
+    ("ราวล่าง", 12, ("ราวล่าง", "หน้าแปรน ราวข้าง", "หน้าแปลน ราวข้าง")),
+    ("กรอบไฟท้าย", 4, ("กรอบไฟ",)),
+    ("กรอบฝาถังน้ำมัน", 4, ("กรอบฝาถัง",)),
+    ("แก๊ปหน้า", 3, ("แก๊ปหน้า", "บังอาย", "ราวบนด้านหน้า", "ท่อราวหน้า", "กันหัว")),
     ("จุดหมุนท้าย", 10, ("หูช้าง",)),
-    ("ชุดยกไฮดรอลิก", 8, ("กระบอก", "มือเสือ", "แกน", "เพลา", "damp", "hoist", "cylinder")),
+    ("ชุดยกไฮดรอลิก", 8, ("กระบอก", "มือเสือ", "แกน", "เพลา", "ข้าง ยาว", "ข้างยาว", "damp", "hoist", "cylinder")),
     # the frames by their own long names ('6.โครงชิ้นล่าง เหล็กตัว C … 2400 mm'): one group each for the technician
     ("โครงล่าง (ซับเฟรม)", 5, ("โครงชิ้นล่าง", "โครงล่าง", "ซับเฟรม", "subframe")),
     ("โครงบน (คานกระบะ)", 1, ("โครงชิ้นบน", "โครงบน")),
     ("บังโคลน", 12, ("บังโคลน", "บังโครน", "fender")),  # 'ขายึดบังโคลน' too: it is fitted with the mudguard
     ("คอเติมน้ำมัน", 13, ("ฝาถัง", "ฝาทัง", "คอเติม", "น้ำมัน", "fuel")),
-]
-DUMP_RULES = [
-    *DUMP_NAMED,
-    ("ตะแกรงคอกสูง", 11, ("ตะแกง", "ตะแกรง")),  # before ฝาท้าย: 'ฝาท้าย ตะแกง' is the grille over the tailgate
-    ("ฝาข้าง ฝาท้าย", 11, ("ฝาข้าง", "ฝาท้าย")),
-    ("ราวคอกสูง", 11, ("กล่อง ราว", "หน้าแปรน")),
-    ("ราวกันข้าง", 12, ("ราวข้าง",)),  # the tube under the side, behind the cab
-    ("หูบานพับฝา", 4, ("หูข้าง", "หูบน", "หูใน", "บานพับ")),
-    ("โครงกันหัว บังอาย", 3, ("บังอาย", "ราวบน", "ท่อราว", "กันหัว")),
-    ("เสา กล่องหัว–ท้าย", 3, ("เสา", "กล่องท้าย", "กล่องหัว")),
+    ("ราวบน (ตะแกรงคอกสูง)", 11, ("ตะแกง", "ตะแกรง", "ราวบน", "กล่อง ราว")),  # before ฝาท้าย: 'ฝาท้าย ตะแกง'
+    ("ฝาข้าง ฝาท้าย", 11, ("ฝาข้าง", "ฝาท้าย", "ปลายฝา")),
+    ("ราวล่าง", 12, ("ราวข้าง",)),  # the tube under the side, before and behind the wheel
+    ("เสาหัว–ท้าย", 3, ("เสา", "กล่องหัว")),
     ("พื้น กระดูกพื้น", 2, ("กระดูกพื้น", "พื้น", "พิ้น", "floor")),
     ("โครงล่าง (ซับเฟรม)", 5, ("แผ่นปิด",)),
     ("โครงบน (คานกระบะ)", 1, ("mo10", "rrs")),  # 'rrs': the front beam with the name
+]
+DUMP_RULES = [
+    *DUMP_NAMED,
     ("สลักแท่นยึด", 7, ("สลัก", "น็อต", "bolt", "nut", "washer")),
     ("ไฟท้าย ป้าย กล้อง", 14, ("ไฟ", "ป้าย", "กล้อง", "lamp", "light")),
 ]
 DUMP_OTHER = 4  # small welded parts, and what no rule knows
-DUMP_SORTING = Sorting(DUMP_NAMED, DUMP_RULES, DUMP_OTHER, {7: "สลักแท่นยึด", 8: "สลักชุดยก", 10: "สลักจุดหมุน"}, None)
+# the parts of "งานประกอบ ford" whose names in the file say nothing or something else, named from their shape, their place
+# and the photos of RRS (docs/DUMP_BODY_INSTALL.md, section 4.1: what each was, how sure it is)
+DUMP_KNOWN = (
+    Known("rrs", (49.6, 100.0, 1895.0), "โครงชิ้นบน คานขวางหน้า", "โครงบน (คานกระบะ)", 1),
+    Known("mo10 new", (35.0, 84.9, 391.9), "กระดูกข้าง", "โครงบน (คานกระบะ)", 1),
+    Known("part1", (29.0, 46.0, 258.0), "แผ่นรับลูกยางกันกระแทก ตัวบน", "โครงบน (คานกระบะ)", 1),
+    Known("part22", (58.7, 112.9, 126.6), "ขายึดลูกกลิ้งใต้กระบะ", "โครงบน (คานกระบะ)", 1),
+    Known("part003", (353.0, 888.7, 1800.0), "แผงแก๊ปหน้า", "แก๊ปหน้า", 3),
+    Known("part002", (124.4, 181.4, 556.7), "แผ่นประกบในบังอาย", "แก๊ปหน้า", 3),
+    Known("p6", (20.4, 89.2, 914.2), "แผ่นปิดปลายแก๊ปหน้า", "แก๊ปหน้า", 3),
+    Known("เสา 80 แก้ไขแบบใหม่ เสาหน้า", (52.2, 266.0, 885.5), "เสา 80 เสาหน้า", "เสาหัว–ท้าย", 3),
+    Known("เสา 80 แก้ไขแบบใหม่ ขวา", (52.2, 227.5, 885.5), "เสา 80 เสาหลัง", "เสาหัว–ท้าย", 3),
+    Known("part011", (105.0, 170.0, 388.0), "กรอบไฟท้าย", "กรอบไฟท้าย", 4),
+    Known("ฝาทังนำ้ม้น", (39.0, 129.0, 209.0), "กรอบฝาถังน้ำมัน", "กรอบฝาถังน้ำมัน", 4),
+    Known("3.โครงชิ้นบน เหล็กราง 1 ตัว ขนาด 4 นิ้ว 10 cm(กลาง ชิ้นหน้า ) hilux revo new 2020 แก้ไข", (50.0, 100.0, 1120.0), "โครงชิ้นล่าง คานขวางกลาง", "โครงล่าง (ซับเฟรม)", 5),
+    Known("p1.2", (29.0, 30.0, 233.0), "แผ่นรับลูกยางกันกระแทก ตัวล่าง", "โครงล่าง (ซับเฟรม)", 5),
+    Known("ford 1-3 ขวา", (75.0, 99.0, 130.0), "ขาเต้า 1-3", "ขายึดแชสซี", 5),
+    Known("ขาเตา 4 แบบใหม่", (75.0, 105.0, 135.0), "ขาเต้า 4 (ตัวท้าย)", "ขายึดแชสซี", 5),
+    Known("ข้างกระบอกดั้มพ์", (29.0, 245.3, 663.1), "ข้างกระบอกดั้มพ์ ซ้าย", "ชุดยกไฮดรอลิก", 8),
+    Known("ข้างกระบอกดั้มพ์1", (29.0, 245.3, 663.1), "ข้างกระบอกดั้มพ์ ขวา", "ชุดยกไฮดรอลิก", 8),
+    Known("part001 damp", (5.0, 226.3, 659.0), "แผ่นเสริมข้างกระบอกดั้มพ์ ซ้าย (โลโก้ RRS)", "ชุดยกไฮดรอลิก", 8),
+    Known("part009(default)", (9.0, 226.3, 659.1), "แผ่นเสริมข้างกระบอกดั้มพ์ ขวา (โลโก้ RRS หนา 9 มม.)", "ชุดยกไฮดรอลิก", 8),
+    Known("part001 damp 2", (5.0, 226.3, 659.0), "แผ่นเสริมข้างกระบอกดั้มพ์ ขวา (แบบเว้ากลาง)", "ชุดยกไฮดรอลิก", 8),
+    Known("part002(default)", (60.8, 64.9, 256.0), "แผ่นขวางยึดข้างกระบอกดั้มพ์", "ชุดยกไฮดรอลิก", 8),
+    Known("part003(default)", (9.0, 85.7, 126.6), "แผ่นเสริมปลายข้างยาว (ด้านท้ายรถ)", "ชุดยกไฮดรอลิก", 8),
+    Known("part004(default)", (9.0, 77.3, 127.0), "แผ่นเสริมปลายข้างยาว (ด้านหน้ารถ)", "ชุดยกไฮดรอลิก", 8),
+    Known("ข้าง ยาว1", (30.0, 74.6, 75.2), "บู๊ชปลายข้างยาว 75 มม. (ด้านท้ายรถ)", "ชุดยกไฮดรอลิก", 8),
+    Known("ข้าง ยาว1", (30.0, 64.8, 65.3), "บู๊ชปลายข้างยาว 65 มม. (ด้านหน้ารถ)", "ชุดยกไฮดรอลิก", 8),
+    Known("มือเสือ", (45.0, 58.8, 59.4), "บู๊ชมือเสือ", "ชุดยกไฮดรอลิก", 8),
+    Known("เพลา บน", (55.0, 62.6, 62.6), "บู๊ชเพลาบน", "ชุดยกไฮดรอลิก", 8),
+    Known("กระบอก ตัวนอก", (52.2, 102.0, 104.4), "เกลียวปากกระบอกดั้มพ์", "ชุดยกไฮดรอลิก", 8),
+    Known("แกน", (97.6, 227.7, 561.1), "ก้านลูกสูบกระบอกดั้มพ์", "ชุดยกไฮดรอลิก", 8),
+    Known("แกนตัวบน", (64.6, 87.9, 166.0), "หัวก้านลูกสูบกระบอกดั้มพ์", "ชุดยกไฮดรอลิก", 8),
+    Known("แกนตัวบน", (44.2, 44.5, 290.0), "เพลาบน", "ชุดยกไฮดรอลิก", 8),
+    Known("มือเสือ", (64.0, 104.0, 135.0), "มือเสือ", "ชุดยกไฮดรอลิก", 8),
+    Known("กระบอก ตัวนอก", (112.7, 249.8, 502.0), "กระบอก ตัวนอก", "ชุดยกไฮดรอลิก", 8),
+    Known("กระบอก ฝา", (41.8, 110.1, 112.0), "กระบอก ฝา", "ชุดยกไฮดรอลิก", 8),
+    Known("เพลาหลัง", (43.6, 44.0, 340.0), "เพลาหลัง", "ชุดยกไฮดรอลิก", 8),
+    Known("เพลาหน้า", (43.6, 44.0, 355.0), "เพลาหน้า", "ชุดยกไฮดรอลิก", 8),
+    Known("เพลาหลัง", (30.0, 39.2, 39.6), "ปลายเพลาหลัง", "ชุดยกไฮดรอลิก", 8),
+    Known("เพลาหน้า", (39.2, 39.6, 45.0), "ปลายเพลาหน้า", "ชุดยกไฮดรอลิก", 8),
+    Known("part022", (19.0, 90.0, 90.0), "บานพับหัวอัดจารบี ตัวบน", "บานพับหัวอัดจารบี", 11),
+    Known("part022", (21.2, 44.7, 60.0), "บานพับหัวอัดจารบี ตัวล่าง", "บานพับหัวอัดจารบี", 11),
+    Known("uni 5931-8.8_3", (9.8, 9.9, 22.0), "สกรูหัวจม M6×16 ยึดบานพับ", "บานพับหัวอัดจารบี", 11),
+    Known("uni 5931-8.8_5", (9.8, 9.9, 20.0), "สกรูหัวจม M6×14 ยึดบานพับ", "บานพับหัวอัดจารบี", 11),
+    Known("spring pin iso13337-4x50", (4.5, 4.5, 50.0), "สลักสปริงบานพับ Ø4×50", "บานพับหัวอัดจารบี", 11),
+    Known("part013", (44.2, 44.2, 100.7), "สลักจุดหมุนบานสวิง", "จุดหมุนบานสวิง", 11),
+    Known("part013", (36.4, 39.0, 120.0), "ประกับจุดหมุนบานสวิง ตัวบน", "จุดหมุนบานสวิง", 11),
+    Known("part013", (36.4, 40.0, 120.0), "ประกับจุดหมุนบานสวิง ตัวล่าง", "จุดหมุนบานสวิง", 11),
+    Known("กล่องท้าย คอกสูง", (38.0, 75.0, 875.0), "เสากล่องท้าย คอกสูง", "บานสวิง", 11),
+    Known("กล่องท้าย คอกสูง", (38.0, 75.0, 1900.0), "คานล่างกล่องท้าย คอกสูง", "บานสวิง", 11),
+    Known("ansib18236mvb_m16l80", (27.0, 31.2, 90.8), "โบลต์ M16×80 ยึดประกับบานสวิง", "จุดหมุนบานสวิง", 11),
+    Known("p7", (25.0, 50.0, 400.0), "ฉากปิดปลายฝา", "ฝาข้าง ฝาท้าย", 11),
+    Known("part009", (15.7, 154.6, 156.7), "คันกลอนข้าง", "คันกลอน", 11),
+    Known("part010", (15.7, 156.7, 204.6), "คันกลอนท้าย", "คันกลอน", 11),
+    Known("part007", (50.0, 50.6, 76.3), "หูร้อยคันกลอนท้าย", "คันกลอน", 11),
+    Known("หูข้าง ฝา", (6.0, 44.4, 78.3), "หูล็อกคันกลอน", "คันกลอน", 11),
+    Known("part004", (21.9, 65.0, 127.1), "เหล็กคั่นราวบน", "ราวบน (ตะแกรงคอกสูง)", 11),
+    Known("part005", (20.0, 40.0, 120.8), "เหล็กคั่นราวบน ปลายตะแกรงท้าย", "ราวบน (ตะแกรงคอกสูง)", 11),
+    Known("ราวข้าง", (48.6, 379.0, 960.1), "ราวล่างหน้าล้อ", "ราวล่าง", 12),
+    Known("part006", (48.5, 320.0, 953.3), "ราวล่างหลังล้อ", "ราวล่าง", 12),
+    Known("หน้าแปรน ราวข้าง หัว-ท้าย หลัง1", (30.0, 52.0, 90.0), "หน้าแปลนราวล่าง", "ราวล่าง", 12),
+    Known("ฝาทังนำ้ม้น 2", (2.0, 118.0, 164.2), "ฝาถังน้ำมัน", "คอเติมน้ำมัน", 13),
+)
+# The names RRS got back in the STEP: a product of several bodies has one name there, its bodies are told by size.
+DUMP_UNITS = {
+    "บานพับหัวอัดจารบี (ชุด)": "part022", "ประกับจุดหมุนบานสวิง (ชุดพร้อมสลัก)": "part013",
+    "กรอบบานสวิง (กล่องท้าย คอกสูง)": "กล่องท้าย คอกสูง", "บู๊ชปลายข้างยาว 75 และ 65 มม.": "ข้าง ยาว1",
+    "มือเสือ (พร้อมบู๊ช)": "มือเสือ", "เพลาบน (พร้อมหัวก้านลูกสูบกระบอกดั้มพ์)": "แกนตัวบน",
+}
+DUMP_SORTING = Sorting(DUMP_NAMED, DUMP_RULES, DUMP_OTHER, {7: "สลักแท่นยึด", 8: "สลักชุดยก", 10: "สลักจุดหมุน"}, None,
+                       DUMP_KNOWN, DUMP_UNITS)
 DUMP_WORDS = ("กระบอก", "มือเสือ", "หูช้าง", "ดั้มพ์", "ดัมพ์", "hoist", "tipper")  # only a dump body has these
 
 
@@ -898,11 +1022,11 @@ def dump_sequence(job=None) -> list[Step]:
              check="ระยะทแยงมุมสองแนวเท่ากัน · คานตามยาวขนานกัน", tools="จิ๊ก ฉาก ตลับเมตร เครื่องเชื่อม", phase=body),
         Step("ปูพื้นและกระดูกพื้น", "เชื่อมกระดูกพื้นใต้แผ่นพื้น ปูแผ่นพื้นบนโครงบน กดให้แนบ แล้วเชื่อม",
              check="แนบสนิท ไม่กระดก รอยต่อแผ่นพื้นเชื่อมเต็ม", tools="ปากกาจับ เครื่องเชื่อม", phase=body),
-        Step("ตั้งเสา กล่องหัว–ท้าย โครงกันหัว และบังอาย",
-             "ตั้งเสาหัวและเสาท้าย กล่องหัว–ท้ายคอกสูง ตั้งโครงกันหัวพร้อมบังอายที่ยื่นคลุมหลังคาเก๋ง",
+        Step("ตั้งเสาหัว–ท้าย แก๊ปหน้า และบังอาย",
+             "ตั้งเสาหัวและเสาท้ายซ้าย–ขวา เชื่อมแผงแก๊ปหน้าเข้ากับเสาหัว พร้อมบังอายที่ยื่นคลุมหลังคาเก๋งและราวบนด้านหน้า",
              check="เสาตั้งฉากกับพื้น · บังอายสูงกว่าหลังคาเก๋งอย่างน้อย 30 มม. เมื่อกระบะลงสุด", tools="ฉาก ระดับน้ำ เครื่องเชื่อม",
              ref="1.11.1 H", phase=body),
-        Step("ชิ้นเชื่อมย่อย", "เชื่อมหูบานพับฝาข้าง หูแขวนฝาท้าย และชิ้นเล็กตามตำแหน่งในภาพ ทาสีกันสนิมรอยเชื่อม",
+        Step("ชิ้นเชื่อมย่อยและเก็บงานเชื่อม", "เชื่อมกรอบไฟท้ายใต้มุมท้าย กรอบฝาถังน้ำมันใต้ขอบพื้น และชิ้นเล็กตามตำแหน่งในภาพ เจียรแต่งแล้วทาสีกันสนิมรอยเชื่อม",
              tools="ตลับเมตร เครื่องเชื่อม สีกันสนิม", ref="5.5", phase=body),
         Step("เชื่อมโครงล่าง (ซับเฟรม) และขายึดแชสซี",
              "เชื่อมโครงล่างยาวต่อเนื่องเต็มความยาว พร้อมขายึดแชสซีให้ตรงแท่นยึดของ Ford ทุกคู่ "
@@ -933,11 +1057,12 @@ def dump_sequence(job=None) -> list[Step]:
              "ยกตัวกระบะวางบนโครงล่าง สอดเพลาจุดหมุนท้ายทั้งสองข้าง ต่อหัวกระบอกเข้ากับตัวกระบะ",
              check="จุดหมุนสองข้างอยู่แนวเดียวกัน · ตัวกระบะนั่งบนโครงล่างเต็มแนว", tools="เครน/รอก ประแจ ปืนอัดจาระบี",
              ref="5.1.7", warning=stand, phase=lift),
-        Step("แขวนฝาข้าง ฝาท้าย และตะแกรงคอกสูง",
-             "แขวนฝาข้างซ้าย–ขวาและฝาท้าย ตั้งตะแกรงคอกสูงและราวคอกสูง ปรับกลอน เปิด–ปิดทดสอบ",
-             check="ปิดสนิท กลอนล็อกครบ · ฝาท้ายเปิดออกได้ตอนยกเท", tools="ประแจ", phase=on),
-        Step("ติดบังโคลน ขายึดบังโคลน และราวกันข้าง",
-             "ยึดบังโคลนซ้าย–ขวา ตรวจระยะห่างจากยางตลอดช่วงยุบ–ยืดของช่วงล่าง ติดราวกันข้าง",
+        Step("แขวนบานสวิง ฝาข้าง ฝาท้าย และราวบน",
+             "แขวนกรอบบานสวิงที่หัวเสาท้ายด้วยสลักและประกับ ยึดบานพับหัวอัดจารบีใต้ฝาทุกจุด แขวนฝาข้างซ้าย–ขวาและฝาท้าย "
+             "ใส่ราวบน (ตะแกรงคอกสูง) ติดคันกลอน ปรับกลอน เปิด–ปิดทดสอบ แล้วอัดจาระบีบานพับ",
+             check="ปิดสนิท คันกลอนล็อกครบ · บานสวิงเปิดออกได้ตอนยกเท", tools="ประแจ ประแจหกเหลี่ยม ปืนอัดจาระบี", phase=on),
+        Step("ติดบังโคลน ขายึดบังโคลน และราวล่าง",
+             "ยึดบังโคลนซ้าย–ขวา ตรวจระยะห่างจากยางตลอดช่วงยุบ–ยืดของช่วงล่าง ติดราวล่างหน้าล้อและหลังล้อ",
              check="ระยะห่างยางตามคู่มือ Ford · บังโคลนไม่ยื่นเกินแนวตัวรถ", tools="ประแจ ตลับเมตร",
              ref="5.1.3 / 1.11.1 J", phase=on),
         Step("ติดคอเติมน้ำมันและท่อหายใจ",
@@ -1013,9 +1138,15 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
     if tidy:
         sorted_parts = [p for p in model.parts if p.id in found]
         base = {p.id: _base_group(p) for p in sorted_parts}
+        fresh = set()
         for p in sorted_parts:
             p.group = base[p.id]
-        tidy_names(model, rear)
+            known = known_part(DUMP_SORTING, p)
+            if known and IN_FILE not in p.note:  # a name the user gives later stays
+                p.note = f"{p.note} · {IN_FILE}{p.name}".strip(" ·")
+                rename_part(model, p, known.name + ("_Mirror" if MIRROR.search(p.name) else ""))
+                fresh.add(p.id)
+        tidy_names(model, rear, fresh)
         for p in sorted_parts:
             p.file_group, p.group, p.auto_group = base[p.id], found[p.id][1], found[p.id][1]
     where: dict[str, dict[int, int]] = {}

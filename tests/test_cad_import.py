@@ -352,12 +352,40 @@ def test_step_from_zw3d_a_named_product_with_nameless_bodies_is_one_part(tmp_pat
     assert report.group_counts == [["ตะขอผ้าไบ", 4, 304], ["เต่าที่", 1, 12], ["Part004", 2, 280]]
 
 
+def test_step_the_body_of_a_product_that_also_holds_parts_has_the_name_of_the_product(tmp_path):
+    """A post with its cover, a hinge with its screws: ZW3D puts the body of the product nameless next to the parts.
+    It was called after the layer it is drawn on ('Layer0000 01')."""
+    d = _Doc()
+    root = d.assembly("งานประกอบ")
+    post = d.assembly("เสา 80")
+    d.place(post, d.part(_box(0, 0, 0, 50, 260, 880), layer="Layer0000"))
+    cover = d.assembly("ปิดเสา")
+    d.place(cover, d.part(_box(0, 0, 0, 3, 190, 800), layer="Layer0001"))
+    d.place(post, cover, x=60)
+    hinge = d.assembly("Part022")
+    d.place(hinge, d.part(_box(0, 0, 0, 90, 19, 90), layer="Layer0001"))
+    d.place(hinge, d.part(_box(15, 0, -40, 60, 21, 45), layer="Layer0001"))
+    screw = d.assembly("UNI 5931")
+    d.place(screw, d.part(_cylinder(0, 0, 0, 5, 20)))
+    for x in (10, 80):
+        d.place(hinge, screw, x=x)
+    d.place(root, post)
+    d.place(root, hinge, x=700)
+    model = ci.read_cad(d.write_step(tmp_path / "post.step"))
+    _check(model)
+    assert sorted((p.name, p.group) for p in model.parts) == [
+        ("Part022 01", "Part022"), ("Part022 02", "Part022"), ("UNI 5931", "Part022"), ("UNI 5931", "Part022"),
+        ("ปิดเสา", "เสา 80"), ("เสา 80", "เสา 80")]
+
+
 def test_text_repairs():
     assert ci._fix_text("คาน") == "คาน" and ci._fix_text("RAIL_1") == "RAIL_1" and ci._fix_text("") == ""
     assert ci._fix_text("คาน".encode("cp874").decode("latin-1")) == "คาน"
     assert ci._fix_text("คาน".encode("utf-8").decode("latin-1")) == "คาน"
     assert ci._fix_text("คาน".encode("utf-8").decode("latin-1").encode("utf-8").decode("latin-1")) == "คาน"
     assert ci._fix_text("Ø50") == "Ø50"  # one accented letter is not Thai
+    # the three bytes of แกน in code page 874 are also one Mongolian letter in UTF-8
+    assert ci._fix_text("แกน".encode("cp874").decode("latin-1")) == "แกน" == ci._fix_text("แกน".encode("utf-8").decode("latin-1"))
     assert ci._clean("  CROSS \n MEMBER ") == "CROSS MEMBER" and ci._clean("=>[0:1:1:5]") == "" and ci._clean("SOLID") == ""
     assert ci._garbled("¤ҹ") and not ci._garbled("คาน A1")
     assert ci.is_cad_file("a.STEP") and ci.is_cad_file("พื้น.igs") and not ci.is_cad_file("a.obj") and ci.have_ocp()

@@ -186,7 +186,7 @@ def test_3d_tab_fits_a_1080p_screen(window):
 def test_dump_body_follows_bemm_tipper_rules():
     job = im.InstallJob(product="dump_body")
     job.apply_product()
-    assert (job.body_length, job.body_width, job.body_height, job.body_mass, job.payload) == (2580, 1908, 1230, 840, 1500)
+    assert (job.body_length, job.body_width, job.body_height, job.body_mass, job.payload) == (2580, 1908, 1230, 730, 1500)
     found = {f.rule: f for f in im.check(job)}
     assert found["tip_cab"].status == im.PASS and found["width"].status == im.PASS and found["cg_x"].status == im.PASS
     assert found["outer_width"].status == im.WARN and "2,066" in found["outer_width"].text  # mudguards, handles
@@ -195,8 +195,8 @@ def test_dump_body_follows_bemm_tipper_rules():
     assert found["cab_top_gap"].status == found["cab_gap"].status == im.WARN
     im.mark(job, "tip_pivot", value="35")
     assert {f.rule: f for f in im.check(job)}["cab_top_gap"].status == im.PASS
-    assert found["cg_z"].status == im.PASS and "กองเรียบสูงจากพื้นกระบะไม่เกินราว 540 มม." in found["tip_load"].text
-    job.cg_z = 613  # the same 1,500 kg heaped to the top of the high sides
+    assert found["cg_z"].status == im.PASS and "กองเรียบสูงจากพื้นกระบะไม่เกินราว 510 มม." in found["tip_load"].text
+    job.cg_z = 627  # the same 1,500 kg heaped to the top of the high sides
     assert {f.rule: f for f in im.check(job)}["cg_z"].status == im.FAIL
     assert "768 / 891 / 506" in found["tip_subframe"].text
     job.cab, job.frame_extended, job.tip_master_in_cab, job.tip_engine_running = "super", True, False, False

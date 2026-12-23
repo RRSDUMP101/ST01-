@@ -172,7 +172,7 @@ export function ScanScreen({ route }) {
       return { color: C.dim, dim: true };
     }
     if (m === 'count') {
-      const line = res.key ? countSession.find(res.key) : null;
+      const line = res.key ? countSession.find(res.key) || res.saved : null;
       return { color: line ? (line.counted === line.system ? C.ok : C.warn) : C.info, glow: !!line };
     }
     if (m === 'place') {
@@ -208,11 +208,11 @@ export function ScanScreen({ route }) {
       if (res.kind === 'job') return { html: `<span class="arc-sub">ใบงาน ${esc(res.code)} – ใช้โหมดข้อมูล</span>`, className: 'dimmed' };
       if (res.kind === 'location') return { html: `<span class="arc-title">📍 ${esc(res.location)}</span><span class="arc-sub">${res.items.length} รายการในช่องนี้</span>`, className: 'dimmed' };
       const it = res.item || {};
-      const line = countSession.find(res.key);
+      const line = countSession.find(res.key) || res.saved;
       const d = line ? line.counted - line.system : 0;
       return {
         html: `<span class="arc-title">${esc(res.code)}</span><span class="arc-sub">ระบบ ${num(it.on_hand)} ${esc(it.unit || '')}</span>${line
-          ? `<b class="arc-count ${d ? 'diff' : 'same'}">นับแล้ว ${num(line.counted)}${d ? ` (${d > 0 ? '+' : ''}${num(d)})` : ' ✓'}</b>`
+          ? `<b class="arc-count ${d ? 'diff' : 'same'}">${res.saved === line ? 'บันทึกแล้ว' : 'นับแล้ว'} ${num(line.counted)}${d ? ` (${d > 0 ? '+' : ''}${num(d)})` : ' ✓'}</b>`
           : '<span class="arc-cta">แตะเพื่อนับ</span>'}`,
         className: line ? 'counted' : 'tap',
       };
@@ -278,6 +278,13 @@ export function ScanScreen({ route }) {
     }
   };
 
+  // a count saved at once: its label shows the new balance
+  const saved = (key) => (after) => {
+    for (const r of resolved.current.values()) {
+      if (r.key === key) { if (r.item) r.item.on_hand = after; r.saved = { counted: after, system: after }; }
+    }
+  };
+
   // ---- tapping a card -------------------------------------------------------------------------------------------
   const onTap = (track) => {
     unlockAudio();
@@ -293,7 +300,7 @@ export function ScanScreen({ route }) {
       return;
     }
     if (m === 'count') {
-      if (res.kind === 'item') openCount(res.item, { location: res.location, method: 'ar', onTapCount: () => freeze(res), visual: false });
+      if (res.kind === 'item') openCount(res.item, { location: res.location, method: 'ar', onTapCount: () => freeze(res), visual: false, onSaved: saved(res.key) });
       return;
     }
     if (res.kind === 'job') openRecord({ ...res.part, job_title: res.job.title });
@@ -358,8 +365,10 @@ export function ScanScreen({ route }) {
     setStill({ ...shot, res, items });
   };
 
-  // ---- camera on / off ------------------------------------------------------------------------------------------------
+  // ---- camera on / off (off while a photo is taken: a phone gives the camera to one at a time) --------------------------
+  const photo = useStore((s) => !!s.camera);
   useEffect(() => {
+    if (photo) return undefined;
     let eng = null;
     let cancelled = false;
     const start = async () => {
@@ -386,7 +395,7 @@ export function ScanScreen({ route }) {
       if (eng) eng.stop();
       engine.current = null;
     };
-  }, [run]);
+  }, [run, photo]);
 
   const t = target.current;
   const progress = mode === 'pick' ? (() => {
@@ -471,7 +480,7 @@ export function ScanScreen({ route }) {
         <b>${r.kind === 'job' ? `${r.job.job_no}` : r.kind === 'location' ? `📍 ${r.location}` : r.code || 'QR'}</b>
         <small>${r.found ? (r.kind === 'job' ? r.part.status_text : r.name || '') : r.sim ? 'ไม่มีในสต็อก · ดูโมเดล 3D' : 'ไม่รู้จัก'}</small></button>`)}</div></div>` : null}
 
-    ${still ? html`<${TapCount} shot=${still} onClose=${() => setStill(null)} />` : null}
+    ${still ? html`<${TapCount} shot=${still} onClose=${() => setStill(null)} onSaved=${saved} />` : null}
   </section>`;
 }
 
@@ -515,7 +524,7 @@ function LocationSheet({ res }) {
 
 // นับจากภาพ: the picture stops; tap ONE piece and the pieces that look like it get a dot (green = sure, yellow =
 // check it). Tap a dot to take it away, tap a place to add one; the slider gives fewer / more. นับเอง: only taps.
-function TapCount({ shot, onClose }) {
+function TapCount({ shot, onClose, onSaved }) {
   const items = shot.items || [];
   const [item, setItem] = useState(shot.res && shot.res.item ? shot.res.item : (items.length === 1 ? items[0] : null));
   const [manual, setManual] = useState(false); // นับเอง: every tap is a piece
@@ -589,7 +598,7 @@ function TapCount({ shot, onClose }) {
   const use = () => {
     if (!item) { toast('เลือกรายการที่นับก่อน', 'warn'); return; }
     onClose();
-    openCount(item, { value: total, method: result ? 'auto' : 'tap', location: item.location, visual: false });
+    openCount(item, { value: total, method: result ? 'auto' : 'tap', location: item.location, visual: false, onSaved: onSaved && onSaved(item.key) });
   };
   const sendSample = async () => { // the picture to the PC, to check the counting with a real photo
     const real = window.prompt('จำนวนจริงในรูปนี้กี่ชิ้น? (ส่งรูปให้คอมเพื่อปรับปรุงการนับ)', String(total));

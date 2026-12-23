@@ -4,33 +4,12 @@
 //   รูปจริง     a photo a phone took, else the picture of the standard Part List when the PC found it is this part; only
 //             when there is none a simulated picture, always marked as not a photo - and a button to take the real one
 import { api, useData } from './api.js';
+import { openCamera } from './camera.js';
 import { Icon } from './icons.js';
 import { Button, Empty, Seg } from './ui.js';
 import { loadModel, Model3D } from './sim3d.js';
 import { Part3D, PartImage } from './view3d.js';
-import { feedback, html, store, toast, useEffect, useRef, useState } from './lib.js';
-
-const MAX_SIDE = 1600;  // a photo is made smaller on the phone (the PC keeps at most 1.5 MB)
-
-function shrink(file) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const url = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      const k = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.naturalWidth * k);
-      canvas.height = Math.round(img.naturalHeight * k);
-      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      let data = canvas.toDataURL('image/jpeg', 0.82);
-      if (data.length > 1900000) data = canvas.toDataURL('image/jpeg', 0.6);
-      resolve(data);
-    };
-    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('เปิดรูปไม่ได้')); };
-    img.src = url;
-  });
-}
+import { feedback, html, store, toast, uid, useEffect, useState } from './lib.js';
 
 // what the model is from and what was assumed
 function ModelFacts({ code, sim }) {
@@ -60,33 +39,29 @@ function NearPicture({ code, near, height }) {
 }
 
 export function PartTabs({ item, height = 220, onChanged }) {
-  const photo = item.photo || {};
+  const [shot, setShot] = useState(null); // {code, photo}: taken here just now, shown at once
+  const photo = (shot && shot.code === item.code && shot.photo) || item.photo || {};
   const sim = item.sim && item.sim.has ? item.sim : null;
   const first = item.has_outline ? '2d' : photo.has || !sim ? 'real' : '3d';
   const [picked, setPicked] = useState(null); // {code, tab}: the choice is of this part, the next one opens on its own
   const setTab = (name) => setPicked({ code: item.code, tab: name });
   const tab = picked && picked.code === item.code ? picked.tab : first;
-  const [busy, setBusy] = useState(false);
-  const input = useRef(null);
   const canChange = ((store.state.device || {}).role || '') !== 'viewer';
-  const pick = async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    setBusy(true);
-    try {
-      const data = await shrink(file);
-      await api.post('photo', { code: item.code, data });
-      feedback.ok();
-      toast('บันทึกรูปจริงแล้ว – ทุกเครื่องเห็นรูปนี้', 'ok');
-      setTab('real');
-      if (onChanged) onChanged();
-    } catch (err) {
-      feedback.error();
-      toast(err.message || 'ส่งรูปไม่ได้', 'bad', 4200);
-    } finally {
-      setBusy(false);
-    }
+  const take = () => {
+    const { code } = item;
+    const rid = uid();
+    openCamera({
+      title: `รูปจริง · ${code}`,
+      save: async (data) => {
+        const ans = await api.post('photo', { code, data }, { rid: `${rid}-${data.length}`, timeout: 60000 });
+        api.forgetImages();
+        setShot({ code, photo: ans.photo });
+        setPicked({ code, tab: 'real' });
+        feedback.ok();
+        toast('บันทึกรูปจริงแล้ว – ทุกเครื่องเห็นรูปนี้', 'ok');
+        if (onChanged) onChanged();
+      },
+    });
   };
   return html`<div class="part-tabs">
     <${Seg} className="small" value=${tab} onChange=${setTab}
@@ -107,11 +82,9 @@ export function PartTabs({ item, height = 220, onChanged }) {
         : html`<${Empty} icon="camera" title="ไม่มีรูปจริง"
             text=${photo.note || 'ไม่พบรูปใน Part List มาตรฐานที่ตรงกับชิ้นนี้ – ถ่ายรูปชิ้นงานจริงเพิ่มได้'} />`}
         ${!photo.has && photo.near ? html`<${NearPicture} code=${item.code} near=${photo.near} height=${height} />` : null}
-        ${canChange ? html`<${Button} kind=${photo.has ? 'secondary' : 'primary'} block icon="camera" disabled=${busy}
-            onClick=${() => input.current && input.current.click()}>
-            ${busy ? 'กำลังส่งรูป…' : photo.has ? 'ถ่ายรูปใหม่ (แทนรูปเดิม)' : 'ถ่ายรูปจริง'}</${Button}>
-          <input ref=${input} type="file" accept="image/*" capture="environment" hidden onChange=${pick} />` : null}
       </div>`}
+    ${canChange ? html`<${Button} kind=${tab === 'real' && !photo.has ? 'primary' : 'secondary'} block icon="camera" onClick=${take}>
+      ${photo.kind === 'taken' ? 'ถ่ายรูปใหม่ (แทนรูปเดิม)' : photo.has ? 'ถ่ายรูปจริงใหม่' : 'ถ่ายรูปจริง'}</${Button}>` : null}
   </div>`;
 }
 

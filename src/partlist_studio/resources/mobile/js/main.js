@@ -1,6 +1,7 @@
 // App shell: start, pairing, routes, the tab bar (phone) / the side rail (tablet, iPad).
 import { api, auth, startEvents } from './api.js';
 import { Coach } from './assistant.js';
+import { CameraHost } from './camera.js';
 import { Icon } from './icons.js';
 import { CountScreen } from './screens/count.js';
 import { HomeScreen } from './screens/home.js';
@@ -71,7 +72,7 @@ function App() {
   return html`<div class=${cls('app', full && 'app-full')}>
     ${!full ? html`<${TabBar} current=${tab} />` : null}
     <main class="content">${screenFor(route)}</main>
-    <${SheetHost} /><${Coach} /><${ToastHost} />
+    <${SheetHost} /><${Coach} /><${CameraHost} /><${ToastHost} />
   </div>`;
 }
 

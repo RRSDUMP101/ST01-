@@ -11,7 +11,7 @@ const later = (fn) => { closeSheet(); setTimeout(fn, 200); };
 
 // one item into a slot ('' = none any more). Asks when it has another place, and when the slot is a new one.
 // → {code, name, before, location} or null (not done)
-export async function placeItem(item, location, { ask = true } = {}) {
+export async function placeItem(item, location, { ask = true, fresh = false } = {}) {
   const was = item.moved_to || item.location || '';
   if (location && norm(was) === norm(location)) {
     toast(`${item.code} อยู่ที่ ${was} อยู่แล้ว`, 'info');
@@ -22,7 +22,7 @@ export async function placeItem(item, location, { ask = true } = {}) {
   try {
     let ans;
     try {
-      ans = await save();
+      ans = await save(fresh ? { new_ok: true } : {});
     } catch (e) {
       if (e.status !== 409) throw e;
       if (!confirm(`${e.message}\nใช้ ${location} เป็นช่องใหม่หรือไม่?`)) return null;
@@ -55,28 +55,32 @@ function PlaceSheet({ item, close, onDone }) {
   const [typed, setTyped, q] = useTyped();
   const [busy, setBusy] = useState(false);
   const slots = useData('locations', { q, limit: 30 });
-  const set = async (loc) => {
+  const set = async (loc, opts) => {
     setBusy(true);
-    const done = await placeItem(item, loc);
+    const done = await placeItem(item, loc, opts);
     setBusy(false);
     if (!done) return;
     close();
     if (onDone) onDone(done);
   };
   const rows = slots.data || [];
-  const fresh = typed.trim() && !rows.some((r) => norm(r.location) === norm(typed));
+  const want = typed.trim().toUpperCase();
+  const settled = !!slots.data && !slots.loading && q === typed.trim(); // the list answers what is typed now
+  const known = settled && rows.some((r) => norm(r.location) === norm(want));
+  const fresh = settled && !known && /^[0-9A-Z\u0e00-\u0e7f][0-9A-Z\u0e00-\u0e7f./-]*$/.test(want); // a name, not words to search with
   return html`<div class="rec place-sheet">
     <div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
       <div class="rec-sub">${item.location ? `ตอนนี้อยู่ที่ ${item.location}` : 'ยังไม่ได้ตั้งตำแหน่ง'}</div></div></div>
     <${Button} size="xl" block icon="scan" onClick=${() => later(() => go(`scan?mode=place&code=${encodeURIComponent(item.code)}`))}>สแกนป้ายช่อง</${Button}>
     <div class="search"><${Icon} name="search" size=${20} />
       <input type="search" placeholder="หรือพิมพ์ชื่อช่อง เช่น P-POST-04" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></div>
+    ${known ? html`<${Button} size="xl" block icon="check" disabled=${busy} onClick=${() => set(want, { ask: false })}>บันทึกที่ช่อง ${want}</${Button}>` : null}
     <${Loader} state=${slots} rows=${3}>${(list) => (list.length ? html`<div class="list slot-list">${list.map((r) => html`
       <button class=${cls('item-row', norm(r.location) === norm(item.location) && 'on')} disabled=${busy} onClick=${() => set(r.location)}>
         <span class="ir-main"><b>${r.location}</b><small>${r.where || r.name || ''}</small></span>
         <${Chip} tone=${r.items ? 'navy' : 'ok'}>${r.items ? `${r.items} รายการ` : 'ว่าง'}</${Chip}></button>`)}</div>`
     : !q ? html`<p class="muted small">ยังไม่มีช่องในผังสโตร์ – สแกนป้าย หรือพิมพ์ชื่อช่องที่ติดไว้หน้าชั้น</p>` : null)}</${Loader}>
-    ${fresh && slots.data && !slots.loading ? html`<button class="link" disabled=${busy} onClick=${() => set(typed.trim())}>ใช้ ${typed.trim().toUpperCase()} เป็นช่องใหม่</button>` : null}
+    ${fresh ? html`<${Button} kind=${rows.length ? 'secondary' : 'primary'} block icon="check" disabled=${busy} onClick=${() => set(want, { ask: false, fresh })}>บันทึกที่ช่อง ${want} (ช่องใหม่)</${Button}>` : null}
     ${item.location ? html`<button class="link danger" disabled=${busy} onClick=${() => set('')}>เอาออกจากช่องนี้</button>` : null}
   </div>`;
 }

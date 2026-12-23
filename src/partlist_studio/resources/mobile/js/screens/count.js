@@ -47,7 +47,7 @@ export function CountScreen() {
       })}</div>
       <textarea class="input" rows="2" placeholder="หมายเหตุ เช่น นับชั้นวาง P-POST ทั้งแถว" value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>
       <${Button} size="xl" block icon="send" disabled=${busy} onClick=${send}>ส่งผลนับ ${lines.length} รายการ${diff ? ` (ไม่ตรง ${diff})` : ''}</${Button}>`
-    : html`<${Empty} icon="count" title="ยังไม่มีรายการนับ" text="กด สแกนนับด้วย AR แล้วส่องป้าย QR ที่ชั้นวาง แตะการ์ดของป้ายเพื่อใส่จำนวน" />`}
+    : html`<${Empty} icon="count" title="ยังไม่มีรายการนับ" text="กด สแกนนับด้วย AR แล้วส่องป้าย QR ที่ชั้นวาง แตะการ์ดของป้ายเพื่อใส่จำนวน – ยืนยันแล้วบันทึกทันที หรือเก็บไว้ในรายการนี้แล้วส่งพร้อมกัน" />`}
     </${Section}>
     ${mine.data && mine.data.length ? html`<${Section} title="ที่ส่งไปแล้ว">${mine.data.slice(0, 10).map((s) => html`<${Card} className="mini-card">
       <${Icon} name=${s.kind === 'pick' ? 'pick' : s.kind === 'count' ? 'count' : 'alert'} size=${18} />

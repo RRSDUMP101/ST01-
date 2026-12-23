@@ -476,6 +476,8 @@ class _Handler(_Base):
             "problem": lambda: s.report_problem(device, b.get("text", ""), b.get("job_no", ""), b.get("index"),
                                                 b.get("step", "")),
             "solve": lambda: s.solve_problem(b.get("id", ""), device.name, device),
+            "countnow": lambda: s.count_now(device, b.get("code", ""), b.get("counted"), b.get("seen"), str(b.get("location") or ""),
+                                            str(b.get("method") or ""), str(b.get("note") or "")),
             "count": lambda: s.submit_count(device, b.get("lines") or [], b.get("note", "")),
             "pick": lambda: s.submit_pick(device, b.get("job_no", ""), b.get("lines") or [], b.get("note", "")),
             "profile": lambda: s.update_profile(device, b.get("name", ""), b.get("station")),

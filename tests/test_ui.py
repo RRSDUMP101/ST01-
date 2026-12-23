@@ -1752,6 +1752,17 @@ def test_store_today_page_does_what_it_shows(window, app, monkeypatch):
     mobile.devices.selectRow(0)
     mobile.toggle_confirm()
     assert s.data.devices[0].may_confirm and mobile.devices.item(0, 6).text() == "ได้"
+    # a count confirmed on the phone is saved at once; switched off here it waits in the inbox
+    code = "Q-2"
+    assert mobile.count_direct.isChecked()
+    ans = s.count_now(s.data.devices[0], code, 7)
+    assert ans["posted"] and window.state.ledger.find(ans["doc_no"]).doc_type == "AJ"
+    mobile.count_direct.click()
+    assert not mobile.hub.option("count_direct")
+    waiting = len(s.pending())
+    assert not s.count_now(s.data.devices[0], code, 9)["posted"] and len(s.pending()) == waiting + 1
+    s.reject(s.pending()[-1].id)
+    mobile.count_direct.click()
     s.confirm_from_phone(s.data.devices[0], sub["id"])
     assert next(i for i in state.stock.items if i.code == "Q-1").on_hand == 3
     assert {"device.confirm_right", "phone.confirm"} <= {r["action"] for r in state.audit.records()}

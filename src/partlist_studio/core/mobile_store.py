@@ -2,24 +2,27 @@
 phones sent, and see the work of today.
 
 Who may:
-    a location        phones of สโตร์ / คลัง and วางแผน / หัวหน้างาน
+    a location        every phone but ดูอย่างเดียว
+    count one item    every phone but ดูอย่างเดียว: counted, confirmed by the person on the same screen, saved at once as an
+                      adjustment (AJ) - unless that is switched off on the PC (option count_direct), then it waits there
     confirm / refuse  only phones given that right on the PC (มือถือ & AR → อุปกรณ์), one phone at a time - and never a
-                      count: the adjustment (AJ) is saved by accounting on the PC
+                      list of counts sent for the PC to check: that adjustment is saved by accounting
 Everything is written in the audit log with the name of the phone.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 from . import assistant as brain
-from .access import phone_actor
+from .access import Perm, phone_actor
 from .smart_search import find as find_rows
 from .stock import _key
 from .store_map import norm, parse_location
 from .store_today import store_today
 
-PLACE_ROLES = ("store", "planner")
+PLACE_ROLES = ("station", "store", "planner")
 CONFIRM_ROLES = ("store", "planner")  # may be given the right to confirm
 CONFIRM_KINDS = ("doc", "pick")
 OUT_DOCS = ("PD", "OU")
@@ -66,7 +69,7 @@ class StoreWork:
         from .mobile import MobileError
 
         if device.role not in PLACE_ROLES:
-            raise MobileError("ตั้งตำแหน่งเก็บได้เฉพาะบทบาท สโตร์ / คลัง หรือ วางแผน / หัวหน้างาน", 403)
+            raise MobileError("บทบาทของเครื่องนี้ตั้งตำแหน่งเก็บไม่ได้", 403)
         loc = norm(location)
         if loc:
             if len(loc) > MAX_LOCATION or not _LOCATION.fullmatch(loc):
@@ -96,6 +99,47 @@ class StoreWork:
         self.state.save_catalog()
         self._event("location", None)
         return {"location": loc, "slot": self._slot(loc) if loc else None, "items": out}
+
+    # ---- นับรายการนี้: count, confirm, saved --------------------------------------------------------------------------
+    def count_now(self, device, code: str, counted, seen=None, location: str = "", method: str = "",
+                  note: str = "") -> dict:
+        """One item counted and confirmed on the phone. seen: the balance the person looked at; when it has moved since,
+        nothing is saved and the phone shows the new one. Answers {posted, doc_no, before, after, diff, unit}."""
+        from .mobile import MobileError, _qty
+
+        self._need(device)
+        item = self._find()(str(code or "").strip())
+        if item is None:
+            raise MobileError(f"ไม่พบ {code} ในสต็อก – ให้คอมเพิ่มสินค้าก่อน", 404)
+        if seen is not None and abs(_qty_or(seen, item.on_hand) - item.on_hand) > 1e-6:
+            raise MobileError(f"ยอดในระบบเพิ่งเปลี่ยนเป็น {_num(item.on_hand):g} – ตรวจแล้วกดยืนยันอีกครั้ง", 409)
+        counted = _qty(counted, allow_zero=True)
+        code, unit, before = item.code, item.unit_name, _num(item.on_hand)
+        direct = bool(self.data.option("count_direct"))
+        sub = self._new_count(device, [{"code": code, "counted": counted, "location": location, "method": method,
+                                        "note": note}])
+        if direct:
+            actor = phone_actor(device)  # the right to adjust is for this one count only
+            actor = replace(actor, perms=actor.perms | {Perm.DOC_POST_AJ})
+            self.confirm(sub.id, f"{device.name} (มือถือ)", post=True, actor=actor)
+            self._audit(device, "stock.count", "item", code, {"on_hand": before}, {"on_hand": _num(counted), "doc_no": sub.doc_no})
+            self._event("counted", sub)
+        else:
+            self._event("count", sub)
+        self._replace_counts(device, _key(code), keep=sub.id, every=direct)
+        return {"posted": direct, "id": sub.id, "status": sub.status, "doc_no": sub.doc_no, "code": code, "unit": unit,
+                "before": before, "after": _num(counted), "diff": _num(counted - before)}
+
+    def _replace_counts(self, device, key: str, keep: str, every: bool) -> None:
+        """This item was counted again (keep): what still waits in the inbox for it must not adjust the balance a second time.
+        every: those of all phones (the balance is set now); else only what this phone sent before."""
+        for sub in [s for s in self.data.inbox if s.kind == "count" and s.is_open and s.id != keep
+                    and (every or s.device == device.id)]:
+            for ln in [x for x in sub.lines if x.get("key") == key and not x.get("replaced")]:
+                ln.update(diff=0, replaced=True, note=f"นับใหม่แล้ว ({device.name})")
+            if all(x.get("replaced") for x in sub.lines):
+                self.reject(sub.id, f"{device.name} (มือถือ)", "นับใหม่แล้ว")
+        self.save()
 
     # ---- ยืนยันบนมือถือ --------------------------------------------------------------------------------------------
     def inbox_row(self, sub) -> dict:
@@ -202,6 +246,13 @@ class StoreWork:
         log = getattr(self.state, "log", None)
         if log is not None:
             log(action, kind, ident, before, after, source="phone", actor=phone_actor(device))
+
+
+def _qty_or(v, other: float) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return other
 
 
 def _num(v) -> float:

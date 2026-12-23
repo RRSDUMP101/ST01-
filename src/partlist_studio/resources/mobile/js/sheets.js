@@ -1,10 +1,11 @@
 // Bottom sheets used from several screens: record a step, spoiled pieces, report a problem, count an item.
-import { api } from './api.js';
+import { api, useData } from './api.js';
 import { countSession } from './sessions.js';
+import { Icon } from './icons.js';
 import { Button, Chip, Stepper, Steps, KV, StatusChip } from './ui.js';
 import { PartTabsLive } from './photos.js';
 import { PartVisual } from './view3d.js';
-import { closeSheet, feedback, html, num, openSheet, store, toast, useState } from './lib.js';
+import { closeSheet, feedback, html, num, openSheet, store, toast, uid, useState } from './lib.js';
 
 function hello() { return store.state.hello || {}; }
 function canChange() { return (store.state.device || {}).role !== 'viewer'; }
@@ -50,8 +51,7 @@ function RecordSheet({ part, close, onDone }) {
         <div class="rec-sub">${part.job_no}${part.job_title ? ` · ${part.job_title}` : ''}</div></div>
       <${StatusChip} status=${part.status} />
     </div>
-    <details class="part-pics"><summary>รูปชิ้นส่วน (แบบ 2D · โมเดล 3D · รูปจริง)</summary>
-      <${PartTabsLive} code=${part.code} first=${part} height=${160} /></details>
+    <${PartTabsLive} code=${part.code} first=${part} height=${200} />
     <${Steps} route=${route} current=${step} />
     <div class="label-sm">ขั้นที่บันทึก</div>
     <div class="chips-row">${route.map((r) => html`<${Chip} active=${r.step === step} tone=${r.waiting > 0 ? 'warn' : 'muted'}
@@ -59,8 +59,8 @@ function RecordSheet({ part, close, onDone }) {
     <div class="label-sm">จำนวนที่ผ่านขั้น${step} (รออยู่ ${num(here.waiting)} ${part.unit || 'ชิ้น'})</div>
     <${Stepper} big value=${qty} onChange=${setQty} min=${1} max=${Math.max(1, here.waiting || 1)} />
     <input class="input" placeholder="หมายเหตุ (ถ้ามี)" value=${note} onInput=${(e) => setNote(e.target.value)} />
-    <${Button} size="xl" block icon="check" disabled=${busy || !canChange() || !here.waiting} onClick=${save}>
-      ${here.waiting ? `เสร็จ ${num(qty)} ${part.unit || 'ชิ้น'} (${step})` : `ขั้น${step} ไม่มีชิ้นรอ`}</${Button}>
+    <div class="rec-save"><${Button} size="xl" block icon="check" disabled=${busy || !canChange() || !here.waiting} onClick=${save}>
+      ${here.waiting ? `เสร็จ ${num(qty)} ${part.unit || 'ชิ้น'} (${step})` : `ขั้น${step} ไม่มีชิ้นรอ`}</${Button}></div>
     <div class="btn-row">
       <${Button} kind="danger-soft" icon="close" disabled=${!canChange() || !here.waiting}
         onClick=${() => { closeSheet(); setTimeout(() => openScrap(part, step, onDone), 200); }}>เสีย…</${Button}>
@@ -147,36 +147,78 @@ function ProblemSheet({ ctx, close, onDone }) {
 }
 
 // ---- stock count of one item ------------------------------------------------------------------------------------
+// count → look at it once more → saved at once (the balance changes for everybody). Or kept in the list of this phone,
+// to send many at a time. opts.onSaved(after): the new balance.
 export function openCount(item, opts = {}) {
   openSheet((close) => html`<${CountSheet} item=${item} opts=${opts} close=${close} />`, { title: `นับสต็อก · ${item.code}` });
 }
 
 function CountSheet({ item, opts, close }) {
   const before = countSession.find(item.key);
-  const [qty, setQty] = useState(opts.value ?? (before ? before.counted : item.on_hand || 0));
-  const diff = qty - (item.on_hand || 0);
-  const save = () => {
-    countSession.add({
-      key: item.key, code: item.code, name: item.name, unit: item.unit, location: opts.location || item.location || '',
-      counted: qty, system: item.on_hand || 0, method: opts.method || 'manual',
-    });
+  const live = useData('item', { code: item.code }); // the balance of this moment, not the one of the list or the label
+  const system = (live.data ? live.data.on_hand : item.on_hand) || 0;
+  const [typed, setQty] = useState(opts.value ?? (before ? before.counted : null));
+  const qty = typed ?? Math.max(0, system);
+  const diff = Math.round((qty - system) * 1000) / 1000;
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [rid] = useState(uid);
+  const unit = item.unit || '';
+  const direct = hello().count_direct !== false;
+  const line = { code: item.code, counted: qty, location: opts.location || item.location || '', method: opts.method || 'manual' };
+  const signed = `${diff > 0 ? '+' : ''}${num(diff)}`;
+  const keep = () => {
+    countSession.add({ ...line, key: item.key, name: item.name, unit: item.unit, system });
     feedback.ok();
-    toast(`นับ ${item.code} = ${num(qty)} ${item.unit || ''}${diff ? ` (ต่าง ${diff > 0 ? '+' : ''}${num(diff)})` : ' ตรงกับระบบ'}`, diff ? 'warn' : 'ok');
+    toast(`เก็บไว้ในรายการนับ: ${item.code} = ${num(qty)} ${unit}`, 'ok');
     close();
     if (opts.onDone) opts.onDone();
   };
-  return html`<div class="rec">
-    <div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
-      <div class="rec-sub">${item.location ? `ตำแหน่ง ${item.location}` : 'ยังไม่ตั้งตำแหน่งเก็บ'}</div></div></div>
+  // not kept for later when the Wi-Fi is gone (api.change): the balance changes only while the person looks at it
+  const save = async () => {
+    setBusy(true);
+    try {
+      const ans = await api.post('countnow', { ...line, seen: system }, { rid: `${rid}-${qty}-${system}` });
+      countSession.remove(item.key);
+      feedback.ok();
+      toast(!ans.posted ? `ส่งยอดนับ ${ans.code} แล้ว – รอยืนยันที่คอม`
+        : ans.diff ? `บันทึกแล้ว ${ans.code}: ${num(ans.before)} → ${num(ans.after)} ${unit} (${ans.doc_no})`
+          : `บันทึกแล้ว ${ans.code}: ${num(ans.after)} ${unit} ตรงกับระบบ`, 'ok', 4200);
+      close();
+      if (opts.onSaved && ans.posted) opts.onSaved(ans.after);
+      if (opts.onDone) opts.onDone();
+    } catch (e) {
+      feedback.error();
+      toast(e.message, 'bad', 5000);
+      if (e.status === 409) live.reload();
+      setBusy(false);
+    }
+  };
+  const head = html`<div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
+    <div class="rec-sub">${item.location ? `ตำแหน่ง ${item.location}` : 'ยังไม่ตั้งตำแหน่งเก็บ'}</div></div></div>`;
+  if (sure) {
+    return html`<div class="rec count-sure">${head}
+      <div class="label-sm">ตรวจอีกครั้งก่อนบันทึก</div>
+      <div class="cs-move"><div><span>ในระบบ</span><b>${num(system)}</b></div><${Icon} name="arrow" size=${26} />
+        <div class=${diff ? (diff > 0 ? 'up' : 'down') : 'same'}><span>นับได้จริง</span><b>${num(qty)}</b></div></div>
+      <p class="cs-diff ${diff ? (diff > 0 ? 'up' : 'down') : 'same'}">${diff ? `ต่างจากระบบ ${signed} ${unit}` : 'ตรงกับระบบ'}</p>
+      <${Button} size="xl" block icon="check" disabled=${busy} onClick=${save}>${busy ? 'กำลังบันทึก…' : direct ? 'ยืนยัน บันทึกเลย' : 'ยืนยัน ส่งให้คอม'}</${Button}>
+      <${Button} kind="secondary" block icon="edit" disabled=${busy} onClick=${() => setSure(false)}>แก้จำนวน</${Button}>
+      <p class="muted small">${!direct ? 'คอมตั้งไว้ให้ยอดนับรอยืนยันที่คอมก่อน ยอดในระบบยังไม่เปลี่ยนตอนนี้'
+    : diff ? 'ยอดในระบบเปลี่ยนทันทีทุกเครื่อง ระบบทำใบปรับยอด (AJ) ให้ พร้อมชื่อเครื่องนี้' : 'ยอดตรงแล้ว ไม่ต้องทำใบปรับยอด'}</p>
+    </div>`;
+  }
+  return html`<div class="rec">${head}
     ${opts.visual ? html`<${PartVisual} item=${item} height=${150} compact />` : null}
     <div class="count-grid">
-      <div><span>ในระบบ</span><b>${num(item.on_hand)}</b><small>${item.unit || ''}</small></div>
-      <div class=${diff ? (diff > 0 ? 'up' : 'down') : 'same'}><span>ต่าง</span><b>${diff > 0 ? '+' : ''}${num(diff)}</b><small>${diff ? '' : 'ตรง'}</small></div>
+      <div><span>ในระบบ</span><b>${num(system)}</b><small>${unit}</small></div>
+      <div class=${diff ? (diff > 0 ? 'up' : 'down') : 'same'}><span>ต่าง</span><b>${signed}</b><small>${diff ? '' : 'ตรง'}</small></div>
     </div>
     <div class="label-sm">นับได้จริง</div>
     <${Stepper} big value=${qty} onChange=${setQty} min=${0} />
     ${opts.onTapCount ? html`<${Button} kind="secondary" block icon="hand" onClick=${() => { close(); setTimeout(opts.onTapCount, 200); }}>นับจากภาพ (แตะชิ้นตัวอย่าง 1 ชิ้น)</${Button}>` : null}
-    <${Button} size="xl" block icon="check" onClick=${save}>บันทึกยอดนับ ${num(qty)} ${item.unit || ''}</${Button}>
-    <p class="muted small">ยอดนับเก็บในรายการนับของเครื่องนี้ก่อน แล้วกด “ส่งผลนับ” ให้สโตร์ยืนยันที่คอม (ระบบร่างใบปรับยอด AJ เฉพาะส่วนต่าง)</p>
+    <${Button} size="xl" block icon="check" disabled=${!canChange()} onClick=${() => { feedback.tick(); setSure(true); }}>บันทึกยอดนับ ${num(qty)} ${unit}</${Button}>
+    ${canChange() ? html`<button class="link center" onClick=${keep}>เก็บไว้ในรายการนับ ส่งทีหลังพร้อมกัน</button>`
+    : html`<p class="muted small">บทบาท ดูอย่างเดียว – บันทึกไม่ได้</p>`}
   </div>`;
 }

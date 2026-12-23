@@ -36,7 +36,7 @@ export function HomeScreen() {
     </header>
     <div class="page-body">
       <${FirstTime} device=${device} />
-      ${device.can_place || device.can_confirm ? html`<${TodayCard} />` : null}
+      ${device.role === 'store' || device.role === 'planner' ? html`<${TodayCard} />` : null}
       <${Loader} state=${state} rows=${5}>${(d) => html`
         <div class="stats">
           <${Stat} label="งานที่เปิด" value=${d.open_jobs} icon="layers" sub=${d.due_soon ? `ใกล้ส่ง ${d.due_soon} งาน` : 'งานผลิต (SO)'} onClick=${() => go('prod?tab=jobs')} />

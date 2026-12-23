@@ -3,7 +3,7 @@
 import { api } from './api.js';
 import { Icon } from './icons.js';
 import { ModelStill } from './sim3d.js';
-import { html, num, useEffect, useRef, useState } from './lib.js';
+import { html, num, useEffect, useRef, useState, useStore } from './lib.js';
 
 function signedArea(loop) {
   let a = 0;
@@ -245,13 +245,15 @@ export function Part3D({ code, height = 220, auto = true, compact = false, flat 
 // near: the real picture of the nearest other part, for a code that has none itself
 export function PartImage({ code, height = 200, version = '', near = false }) {
   const [url, setUrl] = useState('');
+  const at = useStore((s) => s.photosAt);
   useEffect(() => {
     let live = true;
     setUrl('');
-    const v = version ? `&v=${encodeURIComponent(version)}` : '';  // a new photo: not the picture kept before
+    const mark = version || at || '';  // a new photo: not the picture kept before
+    const v = mark ? `&v=${encodeURIComponent(mark)}` : '';
     api.blobUrl(`image?code=${encodeURIComponent(code)}${v}${near ? '&near=1' : ''}`).then((u) => live && setUrl(u)).catch(() => {});
     return () => { live = false; };
-  }, [code, version, near]);
+  }, [code, version, near, version ? '' : at]);
   return url ? html`<div class="part-img" style=${`height:${height}px`}><img src=${url} alt="รูปชิ้นงาน" /></div>`
     : html`<div class="part-img loading" style=${`height:${height}px`}><span class="spinner"></span></div>`;
 }
@@ -265,7 +267,7 @@ export function PartVisual({ item, height = 220, compact, width = 0 }) {
   if (!item) return null;
   const code = item.outline_code || item.code;
   if (item.has_outline) return html`<${Part3D} code=${code} height=${height} compact=${compact} />`;
-  if (item.has_image) return html`<${PartImage} code=${item.code} height=${height} />`;
+  if (item.has_image) return html`<${PartImage} code=${item.code} height=${height} version=${(item.photo || {}).version} />`;
   if (item.sim && item.sim.has) {
     return html`<div class=${`sim-card ${width ? 'tiny' : ''}`}><${ModelStill} code=${item.code} version=${item.sim.version} height=${height} width=${width} />
       <span class="sim-label">${width ? 'ภาพจำลอง' : 'ภาพจำลองเสมือนจริง – ไม่ใช่รูปถ่าย'}</span></div>`;

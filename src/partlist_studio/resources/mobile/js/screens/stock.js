@@ -69,11 +69,11 @@ export function ItemScreen({ route }) {
       <${Section} title="ตำแหน่งเก็บ">
         <${Card} className="loc-card">
           <div class="loc-big"><${Icon} name="tag" size=${22} /><b>${it.location || 'ยังไม่ได้ตั้ง'}</b></div>
-          ${it.slot ? html`<p class="muted">${it.slot.where || `ชั้นวาง ${it.slot.rack}`}${it.slot.level ? ` · ชั้นที่ ${it.slot.level} จากล่าง` : ''}${it.slot.column ? ` · ช่องที่ ${it.slot.column} จากซ้าย` : ''}</p>` : html`<p class="muted small">${canPlace() ? 'สแกนป้ายช่องที่วางของชิ้นนี้ หรือเลือกจากรายการ' : 'ให้สโตร์ตั้งตำแหน่งเก็บจากมือถือ หรือที่คอม'}</p>`}
+          ${it.slot ? html`<p class="muted">${it.slot.where || `ชั้นวาง ${it.slot.rack}`}${it.slot.level ? ` · ชั้นที่ ${it.slot.level} จากล่าง` : ''}${it.slot.column ? ` · ช่องที่ ${it.slot.column} จากซ้าย` : ''}</p>` : html`<p class="muted small">${canPlace() ? 'สแกนป้ายช่อง พิมพ์ชื่อช่อง หรือเลือกจากรายการ แล้วบันทึกได้เลย' : 'บทบาท ดูอย่างเดียว – ตั้งตำแหน่งไม่ได้'}</p>`}
           ${canPlace() ? html`<div class="btn-row"><${Button} kind=${it.location ? 'secondary' : 'primary'} icon="tag" onClick=${() => openPlace(it, state.reload)}>${it.location ? 'ย้ายช่อง' : 'ตั้งตำแหน่งเก็บ'}</${Button}></div>` : null}
           <div class="btn-row">
             ${it.location ? html`<${Button} icon="target" onClick=${() => go(`scan?mode=find&code=${encodeURIComponent(it.code)}`)}>นำทางด้วย AR</${Button}>` : null}
-            <${Button} kind="secondary" icon="count" onClick=${() => openCount(it, { visual: false })}>นับรายการนี้</${Button}>
+            <${Button} kind="secondary" icon="count" onClick=${() => openCount(it, { visual: false, onSaved: state.reload })}>นับรายการนี้</${Button}>
           </div>
           <div class="btn-row">
             <${Button} kind="secondary" icon="arrow" onClick=${() => go(`docs?type=PD&code=${encodeURIComponent(it.code)}`)}>เบิก</${Button}>

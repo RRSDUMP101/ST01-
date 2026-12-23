@@ -96,6 +96,7 @@ export function PartScreen({ route }) {
             ${p.scrapped ? html`<${Chip} tone="bad">เสีย ${num(p.scrapped)}</${Chip}>` : null}
             ${p.location ? html`<${Chip} icon="tag">${p.location}</${Chip}>` : null}</div></div>
       </${Card}>
+      <${Card}><${PartTabsLive} code=${p.code} first=${p} height=${260} /></${Card}>
       <div class="six compact">
         <div class="six-cell"><span>ต้องผลิต</span><b>${num(p.to_make)}</b><small>${p.unit || 'ชิ้น'}</small></div>
         <div class="six-cell"><span>เสร็จ</span><b>${num(p.finished)}</b></div>
@@ -117,7 +118,6 @@ export function PartScreen({ route }) {
           <${Button} kind="warn-soft" icon="alert" onClick=${() => openProblem({ job_no: p.job_no, index: p.index, step: p.next_step, code: p.code, name: p.name }, state.reload)}>แจ้งปัญหา</${Button}>
         </div>
       </${Section}>
-      <${Section} title="รูปชิ้นส่วน"><${PartTabsLive} code=${p.code} first=${p} height=${190} /></${Section}>
       <${Section} title=${`ประวัติ (${p.history.length})`}>
         ${p.history.length ? html`<${Card} className="log">${p.history.map((e) => html`<div class="log-row">
           <span class="log-time">${clock(e.when)}</span><span class="log-main"><b>${e.step}</b> ${num(e.qty)}

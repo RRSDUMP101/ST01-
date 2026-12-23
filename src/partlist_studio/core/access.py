@@ -75,7 +75,8 @@ PERM_NAMES = {
     P.RESTORE: "กู้ข้อมูลจากสำเนา",
 }
 # phones request; stock changes when a person confirms it: on the PC (PHONE_CONFIRM), or on a phone that was given that
-# right on the PC (Device.may_confirm) - never a count adjustment (DOC_POST_AJ), that is for accounting
+# right on the PC (Device.may_confirm). DOC_POST_AJ is not among them: a count confirmed on the phone (นับรายการนี้) gets it
+# for that one item (mobile_store.count_now), a list of counts waits for accounting
 PHONE_CONFIRM_PERMS = frozenset({P.PHONE_CONFIRM, P.DOC_POST})
 PHONE_ROLE_PERMS = {"viewer": frozenset(_VIEW), "station": frozenset({P.VIEW, P.PRODUCTION_RECORD}),
                     "store": frozenset({P.VIEW, P.PRODUCTION_RECORD, P.DOC_DRAFT}),

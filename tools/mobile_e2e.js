@@ -114,6 +114,27 @@ async function waitFor(page, fn, ms = 12000) {
   await page.click('.slot-list .item-row');
   check(await waitFor(page, () => (document.querySelector('.loc-big') || {}).innerText.trim() === 'P-FIX-05'), 'slot: the item page shows its new slot');
   await sleep(500);
+  await page.getByRole('button', { name: /ย้ายช่อง/ }).click();
+  await page.fill('.place-sheet input', 'z-new-09');
+  const direct = page.getByRole('button', { name: 'บันทึกที่ช่อง Z-NEW-09 (ช่องใหม่)' });
+  await direct.click();
+  check(await waitFor(page, () => (document.querySelector('.loc-big') || {}).innerText.trim() === 'Z-NEW-09'), 'slot: a name typed and saved with one button');
+  // นับรายการนี้: count → confirm → the balance changes at once
+  await sleep(500);
+  const onHand = () => page.$eval('.six-cell b', (b) => Number(b.innerText.replace(/,/g, '')));
+  const had = await onHand();
+  await page.getByRole('button', { name: 'นับรายการนี้' }).click();
+  await waitFor(page, () => !!document.querySelector('.sheet .count-grid'));
+  await page.locator('.sheet .step-btn[aria-label="เพิ่ม"]').click();
+  await page.getByRole('button', { name: /^บันทึกยอดนับ/ }).click();
+  check(await waitFor(page, () => !!document.querySelector('.count-sure')) && (await onHand()) === had, 'count: asked once more, nothing saved yet');
+  await sleep(400);
+  await shot(page, 'm23_count_confirm');
+  await page.getByRole('button', { name: 'ยืนยัน บันทึกเลย' }).click();
+  await waitFor(page, () => !document.querySelector('.sheet-wrap'));
+  await sleep(700);
+  check((await onHand()) === had + 1, 'count: confirmed, the balance changed at once');
+  await sleep(500);
   await go(page, 'scan?mode=place', 500);
   check(await waitFor(page, () => !!document.querySelector('.arc.tap'), 15000), 'slot: labels of the shelf can be chosen');
   await page.click('.arc.tap');
@@ -133,6 +154,7 @@ async function waitFor(page, fn, ms = 12000) {
   await shot(page, 'm2_queue');
   await page.click('.queue-card');
   check(await waitFor(page, () => !!document.querySelector('.sheet .stepper')), 'production: record sheet opens with a stepper');
+  check(await waitFor(page, () => !!document.querySelector('.sheet .part-tabs canvas, .sheet .part-tabs img'), 15000), 'production: the picture of the part is open');
   await sleep(500);
   await shot(page, 'm3_record');
   await page.keyboard.press('Escape');
@@ -140,6 +162,10 @@ async function waitFor(page, fn, ms = 12000) {
   await go(page, 'prod/job/SO6910-016');
   check(await waitFor(page, () => document.querySelectorAll('.part-card').length > 0), 'job: parts with their steps');
   await shot(page, 'm4_job');
+  await page.click('.part-card');
+  check(await waitFor(page, () => { const p = document.querySelector('.part-tabs canvas, .part-tabs img'); return p && p.getBoundingClientRect().bottom < innerHeight; }, 15000), 'part of a job: its picture is open at the top');
+  await sleep(800);
+  await shot(page, 'm22_part');
   await go(page, 'stock/item/RRS-T-022-L-84', 2500);
   check(await waitFor(page, () => !!document.querySelector('.view3d canvas') && document.querySelectorAll('.six-cell').length === 6),
     'item: 3D model and the six numbers');
@@ -164,6 +190,19 @@ async function waitFor(page, fn, ms = 12000) {
   await go(page, 'stock/item/RRS-A-127', 1500);
   check(await waitFor(page, () => !!document.querySelector('.real-photo .part-img img'), 12000) && (await tabs()) === 'แบบ 2D|โมเดล 3D|รูปจริง*', 'item with a picture in the standard Part List: opens on it');
   check(!(await page.$('.sim-photo')) && !(await page.$('.sim-label')), 'a part with a real picture gets no simulated one');
+  // a new real photo, although there is a picture already: shoot, look, take again, save
+  await page.getByRole('button', { name: 'ถ่ายรูปจริงใหม่' }).click();
+  await page.click('.shutter:not([disabled])', { timeout: 15000 });
+  await page.getByRole('button', { name: 'ถ่ายใหม่' }).click();
+  await page.waitForSelector('.shutter:not([disabled])', { timeout: 15000 });
+  await sleep(500);
+  await shot(page, 'm24_camera');
+  await page.click('.shutter');
+  await page.waitForSelector('.cam-view img');
+  await page.getByRole('button', { name: 'บันทึกรูปนี้' }).click();
+  check(await waitFor(page, () => !document.querySelector('.cam') && !!document.querySelector('.real-photo .part-img img') && /ถ่ายโดย/.test(document.querySelector('.real-photo').innerText)),
+    'real photo: taken in the app and shown at once');
+  check(await page.getByRole('button', { name: 'ถ่ายรูปใหม่ (แทนรูปเดิม)' }).count() === 1, 'real photo: can be taken again');
   await go(page, 'pick/job/SO6910-015');
   check(await waitFor(page, () => document.querySelectorAll('.pick-row').length > 0), 'picking: lines in shelf order');
   await shot(page, 'm6_picklist');

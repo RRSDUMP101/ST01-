@@ -84,7 +84,7 @@ def test_a_new_slot_asks_first_and_a_product_code_is_no_slot(demo):
     assert s.item("RRS-A-033")["location"] == "Z-NEW-01"  # one unknown code: nothing was changed
 
 
-@pytest.mark.parametrize("role, ok", [("store", True), ("planner", True), ("station", False), ("viewer", False)])
+@pytest.mark.parametrize("role, ok", [("store", True), ("planner", True), ("station", True), ("viewer", False)])
 def test_who_may_set_a_location(demo, role, ok):
     _state, s = demo
     device = pair(s, role=role)
@@ -155,6 +155,61 @@ def test_two_lines_of_one_item_are_added_up(demo):
     s._submission(sub["id"]).lines.append({**sub["lines"][0], "qty": 4})  # as two lines of a pick can be
     assert [(r["now"], r["after"], r["short"]) for r in s.inbox_item(device, sub["id"])["items"]] == [
         (6, 2, False), (2, -2, True)]
+
+
+# ---- นับรายการนี้ -----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("role", ["station", "store", "planner"])
+def test_a_count_confirmed_on_the_phone_changes_the_balance_at_once(demo, role):
+    state, s = demo
+    device, told = pair(s, role=role), []
+    s.on_event = lambda kind, payload: told.append(kind)
+    ans = s.count_now(device, "rrs-a-033", 38, seen=40, method="ar")
+    assert ans["posted"] and (ans["before"], ans["after"], ans["diff"]) == (40, 38, -2)
+    assert item(state, "RRS-A-033").on_hand == 38 == s.item("RRS-A-033")["on_hand"]
+    doc = state.ledger.find(ans["doc_no"])
+    assert doc.doc_type == "AJ" and [(ln.code, ln.qty) for ln in doc.lines] == [("RRS-A-033", -2)]
+    assert not s.pending() and told == ["confirmed", "counted"]  # nobody is asked to confirm it
+    assert not can(phone_actor(device), Perm.DOC_POST_AJ)  # the right was for this count only
+    same = s.count_now(device, "RRS-A-033", 38, seen=38)
+    assert same["posted"] and not same["doc_no"] and same["diff"] == 0
+
+
+def test_a_count_is_not_saved_on_a_balance_nobody_saw(demo):
+    state, s = demo
+    device = pair(s)
+    before = len(state.ledger.docs)
+    for kw, status in (({"code": "RRS-A-033", "counted": 38, "seen": 41}, 409), ({"code": "NOPE", "counted": 1}, 404),
+                       ({"code": "RRS-A-033", "counted": -1}, 400), ({"code": "RRS-A-033", "counted": "x"}, 400)):
+        with pytest.raises(MobileError) as e:
+            s.count_now(device, **kw)
+        assert e.value.status == status
+    with pytest.raises(MobileError):
+        s.count_now(pair(s, "เจ้านาย", "viewer"), "RRS-A-033", 38)
+    assert item(state, "RRS-A-033").on_hand == 40 and len(state.ledger.docs) == before and not s.pending()
+
+
+def test_a_new_count_replaces_the_one_that_still_waits(demo):
+    state, s = demo
+    one, two = pair(s), pair(s, "บี")
+    old = s.submit_count(one, [{"code": "RRS-A-033", "counted": 30}, {"code": "RRS-T-022-L-84", "counted": 5}])
+    alone = s.submit_count(two, [{"code": "RRS-A-033", "counted": 31}])
+    s.count_now(two, "RRS-A-033", 38, seen=40)
+    assert not s._submission(alone["id"]).is_open and s._submission(old["id"]).is_open
+    s.confirm(old["id"])  # the other line of the older list still counts, this one no more
+    assert item(state, "RRS-A-033").on_hand == 38 and item(state, "RRS-T-022-L-84").on_hand == 5
+
+
+def test_counts_wait_for_the_pc_when_that_is_set(demo):
+    state, s = demo
+    s.data.options["count_direct"] = False
+    device = pair(s)
+    assert s.hello(device)["count_direct"] is False
+    ans = s.count_now(device, "RRS-A-033", 38, seen=40)
+    ans = s.count_now(device, "RRS-A-033", 37, seen=40)  # counted again before anybody looked
+    assert not ans["posted"] and [x.id for x in s.pending()] == [ans["id"]]
+    assert item(state, "RRS-A-033").on_hand == 40
+    s.confirm(ans["id"])
+    assert item(state, "RRS-A-033").on_hand == 37
 
 
 def test_a_count_and_an_unknown_code_stay_for_the_pc(demo):

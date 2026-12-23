@@ -208,6 +208,12 @@ class MobilePage(QWidget):
         self.autostart.setChecked(bool(self.hub.option("autostart")))
         self.autostart.toggled.connect(self._autostart_toggled)
         form.addRow("", self.autostart)
+        self.count_direct = QCheckBox("ให้มือถือบันทึกยอดนับได้เลย เมื่อกดยืนยันบนมือถือ")
+        self.count_direct.setToolTip("หน้า นับรายการนี้ ของมือถือ: ยอดเปลี่ยนทันทีและทำใบปรับยอด (AJ) พร้อมชื่อเครื่อง\n"
+                                     "ปิด = ยอดนับรออยู่ที่ งานจากมือถือ ให้คนที่คอมยืนยันก่อน")
+        self.count_direct.setChecked(bool(self.hub.option("count_direct")))
+        self.count_direct.clicked.connect(self._count_direct_clicked)
+        form.addRow("", self.count_direct)
         opts.body.addLayout(form)
         apply_btn = button("ใช้พอร์ตใหม่", tooltip="บันทึกพอร์ต แล้วเปิดการเชื่อมต่อใหม่")
         apply_btn.clicked.connect(self.apply_ports)
@@ -715,6 +721,15 @@ class MobilePage(QWidget):
     def _autostart_toggled(self, on: bool) -> None:
         self.hub.set_options(autostart=bool(on))
 
+    def _count_direct_clicked(self, on: bool) -> None:
+        # turning it on gives phones a right of accounting: only a person who has it may
+        if not self._allowed(Perm.DEVICE_ADMIN) or (on and not self._allowed(Perm.DOC_POST_AJ)):
+            self.count_direct.setChecked(not on)
+            return
+        self.state.log("phone.count_direct", "option", "count_direct", {"on": not on}, {"on": on})
+        self.hub.set_options(count_direct=bool(on))
+        self.hub.service.bump("device")  # the phones read it again
+
     def _allowed(self, perm) -> bool:
         if self.state.can(perm):
             return True
@@ -868,6 +883,10 @@ class MobilePage(QWidget):
             self.state.notify(f"⚠ แจ้งปัญหาจากมือถือ ({payload.by}): {payload.summary()}")
         elif kind in ("count", "pick", "doc") and payload is not None:
             self.state.notify(f"มือถือส่ง{KIND_NAMES[kind]}มา ({payload.by}) – ยืนยันที่หน้า งานวันนี้ หรือ มือถือ & AR")
+        elif kind == "counted" and payload is not None and payload.lines:
+            ln = payload.lines[0]
+            self.state.notify(f"มือถือบันทึกยอดนับ ({payload.by}): {ln['code']} {ln['system']:g} → {ln['counted']:g}"
+                              + (f" · {payload.doc_no}" if payload.doc_no else " · ตรงกับระบบ"))
         elif kind == "count_sample" and payload is not None:
             self.state.notify(f"มือถือส่งรูปนับอัตโนมัติมาตรวจ ({payload.get('by')}: ระบบนับ {payload.get('found')} · จริง "
                               f"{payload.get('real')}) – เก็บที่ {self.hub.folder / 'count_samples' / payload.get('file', '')}")

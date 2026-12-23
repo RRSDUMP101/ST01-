@@ -94,6 +94,10 @@ export const api = {
 
   // pictures need the token: fetched once and kept as object URLs
   blobs: new Map(),
+  forgetImages() { // a new photo was taken, here or on another phone
+    for (const key of this.blobs.keys()) if (key.startsWith('image?')) this.blobs.delete(key);
+    store.set({ photosAt: Date.now() });
+  },
   async blobUrl(path) {
     if (this.blobs.has(path)) return this.blobs.get(path);
     const res = await fetch(`api/${path}`, { headers: { Authorization: `Bearer ${auth.token}` } });
@@ -118,6 +122,7 @@ export function startEvents() {
         if (ans && ans.version !== since) {
           const first = since === 0;
           since = ans.version;
+          if (!first && (ans.kinds || []).includes('photo')) api.forgetImages();
           if (!first) store.set({ version: ans.version, kinds: ans.kinds });
           if (!first && (ans.kinds || []).includes('device')) { // the role or a right of this phone may have changed on the PC
             const hello = await call('GET', 'hello');

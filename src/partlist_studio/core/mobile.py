@@ -82,7 +82,9 @@ PROBLEM_TOPICS = ["เครื่องเสีย", "วัสดุไม่
 DEFAULT_OPTIONS = {"port": 8443, "http_port": 8080, "autostart": False, "pair_minutes": 15,
                    # ใช้จากนอกโรงงาน (core/tunnel.py): the way, its token / link, open with the app, pair from outside
                    "online_mode": "quick", "online_token": "", "online_url": "", "online_auto": False,
-                   "remote_pair": False, "online_short": True}
+                   "remote_pair": False, "online_short": True,
+                   # นับรายการนี้: a count confirmed on the phone changes the balance at once (off: it waits in the inbox)
+                   "count_direct": True}
 KEEP_CLOSED = 400  # closed inbox entries kept
 
 
@@ -937,7 +939,7 @@ class MobileService(StoreWork):
                 "groups": [{"key": g, "name": GROUP_NAMES[g]} for g in GROUP_ORDER],
                 "scrap_reasons": SCRAP_REASONS, "problem_topics": PROBLEM_TOPICS, "events": self.version,
                 "online_url": self.online_url, "online_short": self.online_short, "doc_types": PHONE_DOCS,
-                "reject_reasons": REJECT_REASONS}
+                "reject_reasons": REJECT_REASONS, "count_direct": bool(self.data.option("count_direct"))}
 
     def dashboard(self, device: Device | None = None) -> dict:
         jobs = [j for j in self.state.jobs if j.status not in CLOSED]
@@ -1231,6 +1233,12 @@ class MobileService(StoreWork):
 
     # ---- counts ----------------------------------------------------------------------------------------
     def submit_count(self, device: Device, lines: list[dict], note: str = "") -> dict:
+        sub = self._new_count(device, lines, note)
+        self._event("count", sub)
+        return sub.to_json()
+
+    def _new_count(self, device: Device, lines: list[dict], note: str = "") -> Submission:
+        """The lines a phone counted, in the inbox (nobody told yet)."""
         self._need(device)
         find = self._find()
         out, seen = [], set()
@@ -1256,8 +1264,7 @@ class MobileService(StoreWork):
                          text=" ".join((note or "").split())[:200])
         self.data.inbox.append(sub)
         self.save()
-        self._event("count", sub)
-        return sub.to_json()
+        return sub
 
     # ---- picking -------------------------------------------------------------------------------------------
     def _pick_lines(self, job: Job) -> list[dict]:

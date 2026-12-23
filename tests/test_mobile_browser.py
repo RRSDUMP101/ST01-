@@ -44,7 +44,7 @@ def test_mobile_app_and_ar_in_a_browser(tmp_path):
                              capture_output=True, text=True, timeout=600, cwd=ROOT, check=False)
         assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
         assert "all passed" in run.stdout
-        assert state.catalog.location_of("RRS-A-127") == "P-FIX-05"  # what the phone did is in the program
+        assert state.catalog.location_of("RRS-A-127") == "Z-NEW-09"  # what the phone did is in the program
         assert any(d.doc_type == "PD" and d.status == "บันทึกแล้ว" for d in state.ledger.docs)
     finally:
         server.stop()

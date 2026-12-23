@@ -453,6 +453,7 @@ class _Handler(_Base):
             "items": lambda: s.search(q.get("q", ""), q.get("group", ""), q.get("only", ""), int(q.get("limit") or 60)),
             "item": lambda: s.item(q.get("code", "")),
             "outline": lambda: s.outline(q.get("code", "")),
+            "model3d": lambda: s.model3d(q.get("code", "")),
             "picklists": s.picklists,
             "picklist": lambda: s.picklist(q.get("job", "")),
             "map": s.store_map,

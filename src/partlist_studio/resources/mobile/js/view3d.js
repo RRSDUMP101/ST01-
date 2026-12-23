@@ -2,6 +2,7 @@
 // Drawn on a 2D canvas (faces sorted back to front), turned by dragging, zoomed by pinching.
 import { api } from './api.js';
 import { Icon } from './icons.js';
+import { ModelStill } from './sim3d.js';
 import { html, num, useEffect, useRef, useState } from './lib.js';
 
 function signedArea(loop) {
@@ -241,24 +242,33 @@ export function Part3D({ code, height = 220, auto = true, compact = false, flat 
   </div>`;
 }
 
-export function PartImage({ code, height = 200, version = '' }) {
+// near: the real picture of the nearest other part, for a code that has none itself
+export function PartImage({ code, height = 200, version = '', near = false }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     let live = true;
     setUrl('');
     const v = version ? `&v=${encodeURIComponent(version)}` : '';  // a new photo: not the picture kept before
-    api.blobUrl(`image?code=${encodeURIComponent(code)}${v}`).then((u) => live && setUrl(u)).catch(() => {});
+    api.blobUrl(`image?code=${encodeURIComponent(code)}${v}${near ? '&near=1' : ''}`).then((u) => live && setUrl(u)).catch(() => {});
     return () => { live = false; };
-  }, [code, version]);
+  }, [code, version, near]);
   return url ? html`<div class="part-img" style=${`height:${height}px`}><img src=${url} alt="รูปชิ้นงาน" /></div>`
     : html`<div class="part-img loading" style=${`height:${height}px`}><span class="spinner"></span></div>`;
 }
 
-// the 3D model when the drawing has a flat pattern, else the picture of the Parts List file
-export function PartVisual({ item, height = 220, compact }) {
+// the 3D plate when the drawing has a flat pattern, else the real picture, else the simulated one with its mark
+export function hasVisual(item) {
+  return !!(item && (item.has_outline || item.has_image || (item.sim && item.sim.has)));
+}
+
+export function PartVisual({ item, height = 220, compact, width = 0 }) {
   if (!item) return null;
   const code = item.outline_code || item.code;
   if (item.has_outline) return html`<${Part3D} code=${code} height=${height} compact=${compact} />`;
   if (item.has_image) return html`<${PartImage} code=${item.code} height=${height} />`;
+  if (item.sim && item.sim.has) {
+    return html`<div class=${`sim-card ${width ? 'tiny' : ''}`}><${ModelStill} code=${item.code} version=${item.sim.version} height=${height} width=${width} />
+      <span class="sim-label">${width ? 'ภาพจำลอง' : 'ภาพจำลองเสมือนจริง – ไม่ใช่รูปถ่าย'}</span></div>`;
+  }
   return null;
 }

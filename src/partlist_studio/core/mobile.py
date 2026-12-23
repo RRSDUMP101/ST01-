@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import math
 import re
 import secrets
@@ -51,10 +52,14 @@ from .catalog import (
 from .models import Part
 from .movements import DocLine, StockDoc, lines_from_parts
 from .part_picture import PhotoHashes, PictureFinder, sign_of
+from .part_sim import Model as SimModel
+from .part_sim import analyse
 from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_document
 from .qr import parse_payload
 from .stock import _key
 from .store_map import StoreMap, direction, parse_location
+
+log = logging.getLogger(__name__)
 
 ROLES = {
     "station": "หน้างานผลิต",
@@ -290,6 +295,8 @@ class MobileService:
         self._cond = threading.Condition()
         self._version = 1
         self._kinds: list[tuple[int, str]] = []
+        self._sims: dict = {"sign": None, "known": {}, "numbers": {}}  # code -> its 3D model, decided
+        self._models3d: OrderedDict[tuple, dict] = OrderedDict()  # the last models that were built
         self._requests: OrderedDict[str, dict] = OrderedDict()  # X-Request-Id -> answer (a phone sends again)
         self._cache: dict = {}
         self._seen_saved = datetime.now()
@@ -724,6 +731,92 @@ class MobileService:
                 "version": taken.get("when", "") if info["kind"] == "taken" else "",
                 "near": {k: v for k, v in near.items() if k != "path"} if near else None}
 
+    # ---- โมเดล 3D: worked out by core/part_sim.py until the real drawing is imported --------------------------------
+    def _sim(self, code: str, name: str = "", flat=None, spec: str = "", material: str = "", thickness: float = 0
+             ) -> SimModel | None:
+        """The model of a code, decided once until the drawings, the stock or the Part Lists change (no body is built)."""
+        from .part_match import split_code
+
+        base = self._alias_base()
+        flats = getattr(self.state.flats, "flats", {})
+        sign = (id(base), hash(tuple((k, f.saved, f.revision, f.name, len(f.outline)) for k, f in flats.items())))
+        if self._sims["sign"] != sign:
+            self._sims = {"sign": sign, "known": {}, "numbers": {}}
+        key = (_key(code), name, spec, material, thickness, flat.code if flat else "")
+        known = self._sims["known"]
+        if key not in known:
+            if len(known) > 4000:
+                known.clear()
+            if flat is None:
+                flat = self._flat(code)
+            numbers = self._sims["numbers"]
+            if not numbers:
+                for f in flats.values():
+                    if part := split_code(f.code):
+                        numbers.setdefault(part.number, []).append(f)
+            part = split_code(code)
+            known[key] = analyse(code, name, flat=flat, flats=numbers.get(part.number, []) if part else [], spec=spec,
+                                 material=material, thickness=thickness)
+        return known[key]
+
+    def sim_json(self, code: str, name: str = "", **known) -> dict | None:
+        """{has, kind, confirmed, title, version} of the model, None when the part cannot be worked out."""
+        model = self._sim(code, name, **known)
+        return model.flag() if model else None
+
+    def _relative_name(self, code: str) -> str:
+        """The name of the stock item nearest to a code that is not in the stock: same part number, same side, most
+        of the code the same."""
+        from .part_match import split_code
+
+        part = split_code(code)
+        if part is None:
+            return ""
+        best = ("", 0.0)
+        for item in self.state.stock.items:
+            other = split_code(item.code)
+            if other is None or other.number != part.number or not item.name:
+                continue
+            mine, theirs = {part.brand, *part.rest}, {other.brand, *other.rest}
+            share = 1 + len(mine & theirs) - 0.1 * len(mine ^ theirs) - (3 if {"L", "R"} & (mine ^ theirs) else 0)
+            if not best[0] or share > best[1]:
+                best = (item.name, share)
+        # the sizes are those of the code that was scanned: RRS-A-099-L-72 is 72 high, not 40 as its nearest relative
+        sized = any(re.match(r"\d{2,3}", x) for x in part.rest)
+        return re.sub(r"(?<![\d.])\d{2,3}(\.\d+)?(?!\d)", "", best[0]).strip() if sized else best[0]
+
+    def model3d(self, code: str) -> dict:
+        """The bodies of the model of a code for the phone (js/sim3d.js)."""
+        code = (code or "").strip()
+        item = self._find()(code)
+        name, borrowed = self._name_of(code), ""
+        real = item.code if item else code
+        model = self._sim(real, name, spec=item.spec if item else "", material=item.material if item else "")
+        if model is None:  # a part of a job that is not kept in the stock, or has a better name there
+            p = next((p for j in self.state.jobs for p in j.parts if _key(p.code) == _key(code)), None)
+            if p is not None:
+                name = p.name
+                model = self._sim(real, name, spec=p.spec, material=p.material, thickness=p.thickness)
+        if model is None and not name:
+            borrowed = self._relative_name(code)
+            model = self._sim(real, borrowed)
+        if model is None:
+            raise MobileError("ยังสร้างโมเดล 3D ของรหัสนี้ไม่ได้ – ชื่อชิ้นงานไม่บอกรูปทรง และยังไม่มีแบบ DWG", 404)
+        key = (real, model.version)
+        if key not in self._models3d:
+            try:
+                made = model.to_json()
+            except Exception as exc:  # noqa: BLE001 - a drawing the bending cannot read
+                log.warning("model of %s: %s", code, exc)
+                raise MobileError("สร้างโมเดล 3D ของรหัสนี้ไม่สำเร็จ", 404) from None
+            if borrowed:
+                made["assumed"].insert(0, f"ไม่พบรหัสนี้ในสต็อก – แสดงทรงของเลขชิ้นส่วนเดียวกัน ({borrowed})")
+            self._models3d[key] = made
+            while len(self._models3d) > 24:
+                self._models3d.popitem(last=False)
+        self._models3d.move_to_end(key)
+        return self._models3d[key]
+
     def _location(self, code: str, item=None) -> str:
         return self.state.catalog.location_of(code, item)
 
@@ -755,6 +848,8 @@ class MobileService:
             "size": "", "has_outline": bool(flat and flat.outline), "outline_code": flat.code if flat else "",
         }
         out["photo"] = self.photo_json(real, name)
+        out["sim"] = self.sim_json(real, name, flat=flat, spec=out["spec"], material=item.material if item else ""
+                                   ) if out["found"] else None
         out["has_image"] = out["photo"]["has"]
         out["group_name"] = group_name(out["group"]) if out["group"] else ""
         if flat is not None and flat.outline:
@@ -791,7 +886,7 @@ class MobileService:
             "slot": self._slot(loc) if loc else None, "material": p.material or (flat.material if flat else ""),
             "thickness": _n(p.thickness or (flat.thickness if flat else 0)), "spec": p.spec, "remark": p.remark,
             "has_outline": bool(flat and flat.outline), "outline_code": flat.code if flat else "",
-            "photo": self.photo_json(p.code, p.name),
+            "photo": self.photo_json(p.code, p.name), "sim": self.sim_json(p.code, p.name, flat=flat),
         }
         out["has_image"] = out["photo"]["has"]
         return out
@@ -1031,7 +1126,9 @@ class MobileService:
             {v for v in self.state.catalog.locations.values()}
         if scan.kind == "text" and _key(code) in {_key(x) for x in locations if x}:
             return self._location_json(base, code)
-        return {**base, "found": False, "code": code, "message": f"ไม่พบ {code} ในสต็อก"}
+        borrowed = self._relative_name(code)
+        return {**base, "found": False, "code": code, "message": f"ไม่พบ {code} ในสต็อก", "near_name": borrowed,
+                "sim": self.sim_json(code, borrowed) if borrowed or self._flat(code) else None}
 
     def _location_json(self, base: dict, location: str) -> dict:
         slot = self._slot(location)
@@ -1170,7 +1267,7 @@ class MobileService:
                           "side": side_of(p.code, p.name), "thickness": _n(p.thickness or (flat.thickness if flat else 0)),
                           "material": p.material or (flat.material if flat else ""),
                           "has_outline": bool(flat and flat.outline), "has_image": bool(self.image_path(p.code)),
-                          "outline_code": flat.code if flat else "",
+                          "outline_code": flat.code if flat else "", "sim": self.sim_json(p.code, p.name, flat=flat),
                           "_order": (not now > 0, not loc, rack.aisle if rack else 99, rack.order if rack else 99,
                                      rack.side if rack else "", slot.rack_code, slot.level, slot.column, loc, i)})
         lines.sort(key=lambda ln: ln.pop("_order"))

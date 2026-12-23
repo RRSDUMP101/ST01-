@@ -1197,6 +1197,13 @@ def test_mobile_page_pairs_a_phone_and_confirms_its_work(window, app, monkeypatc
     page.toggle()
     assert hub.running and "เปิดอยู่" in page.status.text() and not page.qr.pixmap().isNull()
     assert len(page.code.text().replace(" ", "")) == 8
+    from PySide6.QtTest import QTest
+
+    for _ in range(100):  # the pictures of the Part Lists are read between the events of the program, then it rests
+        if not hub._warming.isActive():
+            break
+        QTest.qWait(30)
+    assert not hub._warming.isActive()
     ctx = ssl.create_default_context(cafile=str(hub.folder / "certs" / "ca.pem"))
     result = {}
 

@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from partlist_studio.core import dwg_io  # noqa: E402
 from partlist_studio.core.catalog import Catalog  # noqa: E402
+from partlist_studio.core.company_files import ModelBOM, ModelRow  # noqa: E402
 from partlist_studio.core.laser import FlatLibrary, FlatPattern  # noqa: E402
 from partlist_studio.core.mobile import MobileService  # noqa: E402
 from partlist_studio.core.mobile_server import MobileServer  # noqa: E402
@@ -72,6 +73,20 @@ def _post(length: float, width: float, mirror: bool) -> list:
     return loops
 
 
+def _picture(path: Path) -> str:
+    """The real picture of a part in the standard Part List, made up: a plate on a floor."""
+    from PIL import Image, ImageDraw
+
+    im = Image.new("RGB", (480, 320), "#8b857c")
+    d = ImageDraw.Draw(im)
+    d.polygon([(70, 210), (330, 70), (430, 120), (170, 280)], fill="#4d565e", outline="#c9d1d8")
+    for x, y in ((150, 215), (240, 165), (330, 118)):
+        d.ellipse((x - 9, y - 6, x + 9, y + 6), fill="#8b857c")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(path)
+    return str(path)
+
+
 def build_demo(data_dir: Path) -> tuple[DemoState, MobileService]:
     state = DemoState()
     items = [
@@ -98,6 +113,9 @@ def build_demo(data_dir: Path) -> tuple[DemoState, MobileService]:
         state.flats.flats[code.replace("-", "")] = FlatPattern(code=code, name=name, material="SS400", thickness=3,
                                                                outline=_post(840, 140, mirror),
                                                                bend_lines=[[(0, 50), (840, 50)]])
+    state.models = [ModelBOM("กระบะคอกสูง3ราว", rows=[
+        ModelRow(item_no="1", codes=["RRS-A-127"], raw_code="RRS-A-127", name="ปะกับ", qty=2,
+                 image=_picture(data_dir / "demo_pictures" / "clamp.png"))])]
     today = date.today()
     posts = [Part(item_no="1", part_no="RRS-T-022-L-84", name="เสาหลัง(ซ้าย) 84", qty=1, unit="ต้น"),
              Part(item_no="2", part_no="RRS-T-022-R-84", name="เสาหลัง(ขวา) 84", qty=1, unit="ต้น"),

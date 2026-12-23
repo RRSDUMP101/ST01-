@@ -533,7 +533,26 @@ textarea.input { resize: vertical; }
   .quick { max-width: 640px; }
 }
 
-/* รูปชิ้นส่วน: แบบ 2D / รูปประกอบจริง */
+/* รูปชิ้นส่วน: แบบ 2D / โมเดล 3D / รูปจริง */
+.sim-tab, .sim-facts { display: grid; gap: 8px; }
+.sim-tab .view3d, .sim-photo .view3d { margin: 0; }
+.sim-facts p { margin: 0; font-size: 14px; }
+.sim-facts summary { cursor: pointer; font-weight: 700; color: var(--sub); font-size: 13.5px; padding: 4px 0; }
+.sim-facts ul { margin: 2px 0 0; padding-left: 20px; color: var(--sub); font-size: 13.5px; }
+.sim-badge { justify-self: start; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 750;
+  background: var(--warn-bg); color: var(--warn); }
+.sim-badge.real { background: var(--ok-bg); color: var(--ok); }
+.sim-photo, .sim-card { position: relative; }
+.sim-label { position: absolute; left: 8px; top: 8px; z-index: 2; max-width: calc(100% - 16px); padding: 4px 10px; border-radius: 8px; font-size: 12px; font-weight: 750;
+  line-height: 1.35; background: rgba(15, 34, 56, .78); color: #FFD9A0; pointer-events: none; }
+.sim-card { display: grid; place-items: center; }
+.sim-card.tiny .sim-label { left: 0; right: 0; top: auto; bottom: 0; max-width: none; border-radius: 0; padding: 1px 4px; font-size: 10.5px; text-align: center; }
+.near-pic { display: grid; gap: 8px; }
+.near-pic .link { text-align: left; font-size: 13.5px; padding: 6px 0; }
+@media (prefers-color-scheme: dark) { .near-pic .link { color: #8EBBFF; } }
+.near-box { position: relative; }
+.near-box .part-img { margin: 0; }
+.near-not { position: absolute; left: 8px; top: 8px; z-index: 2; padding: 4px 10px; border-radius: 8px; font-size: 12px; font-weight: 750; background: var(--bad-bg); color: var(--bad); }
 .part-tabs { display: grid; gap: 10px; margin: 8px 0; }
 .real-photo { display: grid; gap: 8px; }
 .real-photo .part-img img { object-fit: contain; }

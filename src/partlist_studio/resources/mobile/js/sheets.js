@@ -50,7 +50,7 @@ function RecordSheet({ part, close, onDone }) {
         <div class="rec-sub">${part.job_no}${part.job_title ? ` · ${part.job_title}` : ''}</div></div>
       <${StatusChip} status=${part.status} />
     </div>
-    <details class="part-pics"><summary>รูปชิ้นส่วน (แบบ 2D · รูปประกอบจริง)</summary>
+    <details class="part-pics"><summary>รูปชิ้นส่วน (แบบ 2D · โมเดล 3D · รูปจริง)</summary>
       <${PartTabsLive} code=${part.code} first=${part} height=${160} /></details>
     <${Steps} route=${route} current=${step} />
     <div class="label-sm">ขั้นที่บันทึก</div>

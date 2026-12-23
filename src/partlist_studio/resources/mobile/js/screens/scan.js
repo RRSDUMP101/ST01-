@@ -11,8 +11,8 @@ import { Icon } from '../icons.js';
 import { countSession, lookAlike, pickSession } from '../sessions.js';
 import { openCount, openRecord } from '../sheets.js';
 import { Button, Chip, Seg, Stepper } from '../ui.js';
-import { PartTabsLive } from '../photos.js';
-import { loadOutline, PartVisual } from '../view3d.js';
+import { PartTabs, PartTabsLive } from '../photos.js';
+import { hasVisual, loadOutline, PartVisual } from '../view3d.js';
 import { codeFromText } from './pair.js';
 import { StoreMap } from './pick.js';
 import {
@@ -227,8 +227,9 @@ export function ScanScreen({ route }) {
   const onTap = (track) => {
     unlockAudio();
     const res = resolved.current.get(track.text);
-    if (!res || !res.found) return;
     const m = modeRef.current;
+    if (res && !res.found && m === 'info' && res.sim) openSheet(() => html`<${UnknownSheet} res=${res} />`, { title: res.code });
+    if (!res || !res.found) return;
     if (m === 'pick' || m === 'find') {
       const j = judge(res);
       if (j && j.kind === 'target') confirmPick(true);
@@ -376,7 +377,7 @@ export function ScanScreen({ route }) {
       ${t ? html`
         ${progress ? html`<div class="pp-progress"><span>รายการที่ ${progress.pos}/${progress.total} · หยิบแล้ว ${progress.done}</span><div class="bar thin t-ok"><span style=${`width:${(progress.done / Math.max(1, progress.total)) * 100}%`}></span></div></div>` : null}
         <div class="pp-main">
-          <div class="pp-visual">${t.has_outline || t.has_image ? html`<${PartVisual} item=${t} height=${72} compact />` : html`<${Icon} name="box" size=${32} stroke=${1.4} />`}</div>
+          <div class="pp-visual">${hasVisual(t) ? html`<${PartVisual} item=${t} height=${72} width=${92} compact />` : html`<${Icon} name="box" size=${32} stroke=${1.4} />`}</div>
           <div class="pp-text"><b class="pp-code">${t.code}</b><span>${t.name}</span>
             <div class="chips-row tight">${t.side ? html`<${Chip} tone=${t.side === 'ซ้าย' ? 'info' : 'violet'}>${t.side}</${Chip}>` : null}
               <${Chip} icon="tag" tone=${t.location ? 'navy' : 'muted'}>${t.location || 'ไม่มีตำแหน่ง'}</${Chip}></div></div>
@@ -402,7 +403,7 @@ export function ScanScreen({ route }) {
     ${mode === 'info' && seen.length ? html`<div class="ar-panel">
       <div class="seen-strip">${seen.slice(0, 8).map((r) => html`<button class="seen" onClick=${() => onTap({ text: r.text })}>
         <b>${r.kind === 'job' ? `${r.job.job_no}` : r.kind === 'location' ? `📍 ${r.location}` : r.code || 'QR'}</b>
-        <small>${r.found ? (r.kind === 'job' ? r.part.status_text : r.name || '') : 'ไม่รู้จัก'}</small></button>`)}</div></div>` : null}
+        <small>${r.found ? (r.kind === 'job' ? r.part.status_text : r.name || '') : r.sim ? 'ไม่มีในสต็อก · ดูโมเดล 3D' : 'ไม่รู้จัก'}</small></button>`)}</div></div>` : null}
 
     ${still ? html`<${TapCount} shot=${still} onClose=${() => setStill(null)} />` : null}
   </section>`;
@@ -423,6 +424,15 @@ function InfoSheet({ res }) {
       <${Button} kind="secondary" icon="count" onClick=${() => openCount(it, { location: res.location, method: 'ar' })}>นับรายการนี้</${Button}>
       <${Button} icon="info" onClick=${() => go(`stock/item/${encodeURIComponent(it.code)}`)}>ดูรายละเอียด</${Button}>
     </div></div>`;
+}
+
+// a part code that is not in the stock: the shape of its part number
+function UnknownSheet({ res }) {
+  return html`<div class="rec">
+    <div class="rec-head"><div><div class="rec-name">ไม่พบรหัสนี้ในสต็อก</div>
+      <div class="rec-sub">${res.near_name ? `เลขชิ้นส่วนเดียวกับ ${res.near_name}` : 'มีแบบของรหัสนี้ในโปรแกรม'}</div></div></div>
+    <${PartTabs} item=${{ code: res.code, sim: res.sim, photo: {} }} height=${190} />
+  </div>`;
 }
 
 function LocationSheet({ res }) {

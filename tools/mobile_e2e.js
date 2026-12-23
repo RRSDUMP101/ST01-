@@ -68,6 +68,26 @@ async function waitFor(page, fn, ms = 12000) {
   check(await waitFor(page, () => !!document.querySelector('.view3d canvas') && document.querySelectorAll('.six-cell').length === 6),
     'item: 3D model and the six numbers');
   await shot(page, 'm5_item3d');
+  // three tabs: the drawing, the 3D model, the real picture - a simulated one only when there is none, with its label
+  const tabs = () => page.$$eval('.part-tabs .seg-btn', (els) => els.map((e) => `${e.innerText.trim()}${e.className.includes('on') ? '*' : ''}`).join('|'));
+  const tab = (name) => page.getByRole('tab', { name }).click();
+  check((await tabs()) === 'แบบ 2D*|โมเดล 3D|รูปจริง', 'item with a drawing: opens on แบบ 2D');
+  await tab('โมเดล 3D');
+  check(await waitFor(page, () => (document.querySelector('.sim-facts p') || {}).innerText && !!document.querySelector('.sim-tab canvas'), 20000), '3D model of the drawing with what it is from');
+  check(/ชั่วคราว/.test(await page.innerText('.sim-badge')), '3D model: bends are assumed, so it is marked temporary');
+  await go(page, 'stock/item/RRS-T-023-L-84', 1500);
+  check(await waitFor(page, () => !!document.querySelector('.sim-tab canvas') && !!document.querySelector('.sim-facts p'), 20000), 'item without a drawing or a picture: opens on the 3D model');
+  check((await tabs()) === 'แบบ 2D|โมเดล 3D*|รูปจริง', 'tabs of an item without a drawing');
+  await sleep(1500);
+  await shot(page, 'm14_model3d');
+  await tab('รูปจริง');
+  check(await waitFor(page, () => !!document.querySelector('.sim-photo canvas'), 20000), 'no real picture: a simulated one');
+  check((await page.innerText('.sim-photo .sim-label')).includes('ไม่ใช่รูปถ่าย'), 'the simulated picture says that it is not a photo');
+  await sleep(6000);
+  await shot(page, 'm15_simulated');
+  await go(page, 'stock/item/RRS-A-127', 1500);
+  check(await waitFor(page, () => !!document.querySelector('.real-photo .part-img img'), 12000) && (await tabs()) === 'แบบ 2D|โมเดล 3D|รูปจริง*', 'item with a picture in the standard Part List: opens on it');
+  check(!(await page.$('.sim-photo')) && !(await page.$('.sim-label')), 'a part with a real picture gets no simulated one');
   await go(page, 'pick/job/SO6910-015');
   check(await waitFor(page, () => document.querySelectorAll('.pick-row').length > 0), 'picking: lines in shelf order');
   await shot(page, 'm6_picklist');

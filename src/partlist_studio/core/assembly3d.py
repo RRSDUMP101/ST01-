@@ -141,6 +141,8 @@ class Step:
     no_parts: bool = False  # a step of work or checking that fits no new part (it is not a mistake that it is empty)
     phase: str = ""  # the part of the work the step belongs to: 'งานบนจิ๊ก' · 'ยกขึ้นรถ' · 'งานบนรถ'
     items: list = field(default_factory=list)  # bought-in items with no CAD shape: [{'name': …, 'qty': 2 or ''}]
+    without: str = ""  # a phase whose parts are somewhere else during this step (the body still on its jig): not shown
+    brings: str = ""  # a phase whose parts come with this step in one piece (the body lowered onto the sub-frame)
     media: list = field(default_factory=list)  # videos / photos of the real work of this step: paths, kept where they are
 
     @classmethod
@@ -178,6 +180,9 @@ class AssemblyModel:
 
     def part(self, part_id: str) -> Part3D | None:
         return next((p for p in self.parts if p.id == part_id), None)
+
+    def phase_of(self, part: Part3D) -> str:
+        return self.steps[part.step - 1].phase if 0 < part.step <= len(self.steps) else ""
 
     def parts_of_step(self, n: int) -> list[Part3D]:
         return [p for p in self.parts if p.step == n]
@@ -492,6 +497,8 @@ TRAY_SPELLING = [
     ("duratray ตะแกรงห้นา1", "ตะแกรงหน้า (กันหัว)"),
     ("ตะแกรงห้นา", "ตะแกรงหน้า"),
     ("รองขาเต่า", "รองขาเต้า"),
+    ("เสาหหลัง", "เสาหลัง"),
+    ("บานพันฝา", "บานพับฝา"),
     ("เต่าที่1", "ขาเต้า"),
     ("ขาเต่า", "ขาเต้า"),
     ("ขาเตา", "ขาเต้า"),  # the dump body's file writes it without the tone mark
@@ -902,13 +909,17 @@ DUMP_PHASES = ("จิ๊ก – ตัวกระบะ", "จิ๊ก – �
 DUMP_NAMED = [
     ("โครงล่าง (ซับเฟรม)", 5, ("ลูกยางกันกระแทก ตัวล่าง",)),
     ("โครงบน (คานกระบะ)", 1, ("ลูกยางกันกระแทก", "ลูกกลิ้งใต้กระบะ", "กระดูกข้าง")),
-    ("ขายึดแชสซี", 5, ("ford 1-3", "ขาเต้า", "ขาเตา", "ขาเต่า")),  # 'ขาเตา 4' in the file: the 4th chassis bracket
+    # "ford cran": a body behind a crane – the front of its sub-frame, with legs down to the chassis, carries the crane
+    ("แก๊ปหน้า", 3, ("ราว เครน", "ราวเครน", "หน้าโปร")),
+    ("ฐานเครน", 5, ("ขาเครน", "เครน", "crane")),
+    ("ขายึดแชสซี", 5, ("ford 1-3", "ขาเต้า", "ขาเตา", "ขาเต่า", "ขา ที่")),  # 'ขาเตา 4' in the file: the 4th chassis bracket
     ("บานพับหัวอัดจารบี", 11, ("บานพับ", "hinge")),
     ("จุดหมุนบานสวิง", 11, ("จุดหมุนบานสวิง", "ประกับบานสวิง", "หูบน", "หูใน")),
-    ("บานสวิง", 11, ("บานสวิง", "กล่องท้าย")),  # 'กล่องท้าย คอกสูง' in the file
+    ("บานสวิง", 11, ("บานสวิง", "กล่องท้าย", "กล่องหลัง")),  # 'กล่องท้าย คอกสูง' in the file
     ("คันกลอน", 11, ("กลอน", "หูข้าง")),  # 'หูข้าง ฝา': the hook the latch lever locks into
     ("ราวล่าง", 12, ("ราวล่าง", "หน้าแปรน ราวข้าง", "หน้าแปลน ราวข้าง")),
-    ("กรอบไฟท้าย", 4, ("กรอบไฟ",)),
+    ("กรอบไฟท้าย", 4, ("กรอบไฟ", "ขาไฟ")),
+    ("ตะขอผ้าใบ", 4, ("ตะขอ",)),
     ("กรอบฝาถังน้ำมัน", 4, ("กรอบฝาถัง",)),
     ("แก๊ปหน้า", 3, ("แก๊ปหน้า", "บังอาย", "ราวบนด้านหน้า", "ท่อราวหน้า", "กันหัว")),
     ("จุดหมุนท้าย", 10, ("หูช้าง",)),
@@ -919,8 +930,8 @@ DUMP_NAMED = [
     ("บังโคลน", 12, ("บังโคลน", "บังโครน", "fender")),  # 'ขายึดบังโคลน' too: it is fitted with the mudguard
     ("คอเติมน้ำมัน", 13, ("ฝาถัง", "ฝาทัง", "คอเติม", "น้ำมัน", "fuel")),
     ("ราวบน (ตะแกรงคอกสูง)", 11, ("ตะแกง", "ตะแกรง", "ราวบน", "กล่อง ราว")),  # before ฝาท้าย: 'ฝาท้าย ตะแกง'
-    ("ฝาข้าง ฝาท้าย", 11, ("ฝาข้าง", "ฝาท้าย", "ปลายฝา")),
-    ("ราวล่าง", 12, ("ราวข้าง",)),  # the tube under the side, before and behind the wheel
+    ("ฝาข้าง ฝาท้าย", 11, ("ฝาข้าง", "ฝาท้าย", "ปลายฝา", "ฉากข้าง")),
+    ("ราวล่าง", 12, ("ราวข้าง", "ราวหน้า")),  # the tube under the side, before and behind the wheel
     ("เสาหัว–ท้าย", 3, ("เสา", "กล่องหัว")),
     ("พื้น กระดูกพื้น", 2, ("กระดูกพื้น", "พื้น", "พิ้น", "floor")),
     ("โครงล่าง (ซับเฟรม)", 5, ("แผ่นปิด",)),
@@ -994,6 +1005,9 @@ DUMP_KNOWN = (
     Known("ราวข้าง", (48.6, 379.0, 960.1), "ราวล่างหน้าล้อ", "ราวล่าง", 12),
     Known("part006", (48.5, 320.0, 953.3), "ราวล่างหลังล้อ", "ราวล่าง", 12),
     Known("หน้าแปรน ราวข้าง หัว-ท้าย หลัง1", (30.0, 52.0, 90.0), "หน้าแปลนราวล่าง", "ราวล่าง", 12),
+    Known("part002", (109.0, 131.0, 168.0), "เท้าขาเครน", "ฐานเครน", 5),
+    Known("part004", (33.0, 44.7, 394.0), "กระดูกพื้น หน้า", "พื้น กระดูกพื้น", 2),
+    Known("part005", (33.0, 45.6, 542.0), "กระดูกพื้น หลัง", "พื้น กระดูกพื้น", 2),
     Known("ฝาทังนำ้ม้น 2", (2.0, 118.0, 164.2), "ฝาถังน้ำมัน", "คอเติมน้ำมัน", 13),
 )
 # The names RRS got back in the STEP: a product of several bodies has one name there, its bodies are told by size.
@@ -1005,6 +1019,9 @@ DUMP_UNITS = {
 DUMP_SORTING = Sorting(DUMP_NAMED, DUMP_RULES, DUMP_OTHER, {7: "สลักแท่นยึด", 8: "สลักชุดยก", 10: "สลักจุดหมุน"}, None,
                        DUMP_KNOWN, DUMP_UNITS)
 DUMP_WORDS = ("กระบอก", "มือเสือ", "หูช้าง", "ดั้มพ์", "ดัมพ์", "hoist", "tipper")  # only a dump body has these
+
+
+BRING = 600.0  # mm: how far above its place a whole body waits that a step brings (Step.brings)
 
 
 def dump_sequence(job=None) -> list[Step]:
@@ -1032,31 +1049,31 @@ def dump_sequence(job=None) -> list[Step]:
              "เชื่อมโครงล่างยาวต่อเนื่องเต็มความยาว พร้อมขายึดแชสซีให้ตรงแท่นยึดของ Ford ทุกคู่ "
              "และจุดรับชุดยก ปั๊ม มอเตอร์ ถังน้ำมัน และจุดหมุนท้าย",
              check=f"ขายึด {pairs} คู่ ห่าง {spacing} มม. ตรงแท่นยึด {cab.name} (Ford) · โครงล่างยาวถึงหลังเก๋ง",
-             tools="จิ๊ก ตลับเมตร เครื่องเชื่อม", ref="5.1.7 / 5.1.4", phase=sub),
+             tools="จิ๊ก ตลับเมตร เครื่องเชื่อม", ref="5.1.7 / 5.1.4", phase=sub, without=body),
         Step("วางโครงล่างบนแท่นยึดแชสซี",
              "ทำความสะอาดหน้าแท่นยึดทุกจุด ตรวจแนวท่อ DEF และสายไฟใต้รางแชสซี ยกโครงล่างวางให้ขายึดนั่งเต็มหน้าแท่นทุกจุด "
              "โดยไม่ต้องงัด ปลายหน้าเว้นระยะจากหลังแชสซี",
              check=f"ช่องห่างหลังเก๋งอย่างน้อย 28 มม. (Ford){gap} · ใช้แท่นยึดครบทุกจุด", tools="เครน/รอก ตลับเมตร",
              ref="5.1.7 / 5.1.4 / 3.2.1", warning="ห้ามเจาะหรือเชื่อมแชสซีเพิ่ม เว้นแต่ตามคู่มือ Ford ข้อ 5.6.4",
-             phase=lift, no_parts=True),
+             phase=lift, without=body, no_parts=True),
         Step("ขันสลักยึดกับแท่นยึด",
              "ใส่สลักพร้อมแหวนหนาและน็อตล็อกทุกแท่น ขันมือให้ครบก่อน แล้วขันแรงบิดไล่จากกลางออกหัว–ท้าย ทำเครื่องหมายสี",
              torque=torque, check="ตามคู่มือ Ford: ขั้นต่ำ M12 เกรด 10.9 · แหวน Ø50×5 · ขันครบทุกตัว",
              tools="ประแจวัดแรงบิด บล็อก ปากกาเคมี", ref="5.1.4 / 1.12",
-             warning="ผิวสัมผัสระหว่างแท่นยึดกับขายึดห้ามเป็นสีฝุ่น", phase=lift),
+             warning="ผิวสัมผัสระหว่างแท่นยึดกับขายึดห้ามเป็นสีฝุ่น", phase=lift, without=body),
         Step("ติดตั้งชุดยกไฮดรอลิก", "ยึดชุดยก (กระบอกไฮดรอลิก แขนกรรไกร เพลา) บนโครงล่าง ทาจาระบีทุกเพลา ใส่ปิ้นล็อก",
              check="ชุดยกยึดบนโครงล่าง ไม่ยึดบนแชสซี · เพลาหมุนคล่อง ปิ้นล็อกครบ", tools="ประแจ ปืนอัดจาระบี เครน/รอก",
-             ref="5.1.7", phase=lift),
+             ref="5.1.7", phase=lift, without=body),
         Step("ชุดต้นกำลัง: มอเตอร์ ปั๊ม ถังน้ำมัน และท่อ",
              "ยึดชุดต้นกำลังไฮดรอลิกบนโครงล่าง ต่อท่อไฮดรอลิกถึงกระบอก ท่อไม่เสียดสี ไม่ใกล้ท่อไอเสีย",
              check="ข้อต่อแน่น ไม่รั่ว · ท่อมีระยะยืดพอตลอดช่วงยก", tools="ประแจ ประแจปากตาย",
-             ref="5.1.7 / 5.1.4", phase=lift, no_parts=True,
+             ref="5.1.7 / 5.1.4", phase=lift, without=body, no_parts=True,
              items=[{"name": "ชุดต้นกำลังไฮดรอลิก 12 V (มอเตอร์ + ปั๊ม + ถังน้ำมัน)", "qty": 1},
                     {"name": "ท่อไฮดรอลิก + ข้อต่อ", "qty": ""}, {"name": "น้ำมันไฮดรอลิก", "qty": ""}]),
         Step("วางตัวกระบะลงบนจุดหมุนท้าย",
              "ยกตัวกระบะวางบนโครงล่าง สอดเพลาจุดหมุนท้ายทั้งสองข้าง ต่อหัวกระบอกเข้ากับตัวกระบะ",
              check="จุดหมุนสองข้างอยู่แนวเดียวกัน · ตัวกระบะนั่งบนโครงล่างเต็มแนว", tools="เครน/รอก ประแจ ปืนอัดจาระบี",
-             ref="5.1.7", warning=stand, phase=lift),
+             ref="5.1.7", warning=stand, phase=lift, brings=body),
         Step("แขวนบานสวิง ฝาข้าง ฝาท้าย และราวบน",
              "แขวนกรอบบานสวิงที่หัวเสาท้ายด้วยสลักและประกับ ยึดบานพับหัวอัดจารบีใต้ฝาทุกจุด แขวนฝาข้างซ้าย–ขวาและฝาท้าย "
              "ใส่ราวบน (ตะแกรงคอกสูง) ติดคันกลอน ปรับกลอน เปิด–ปิดทดสอบ แล้วอัดจาระบีบานพับ",
@@ -1122,10 +1139,13 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
         if explode:
             auto_explode(model)
             back = rear or 1.0
-            lift = {1: 700.0, 2: 850.0, 3: 1000.0, 4: 700.0, 5: 300.0, 8: 250.0, 10: 600.0}
+            lift = {1: 700.0, 2: 850.0, 3: 1000.0, 5: 300.0, 8: 250.0, 10: BRING}
             for p in real:
                 c = p.centre()
-                if p.step in lift:
+                if p.step == 4:  # it hangs under the floor: from outside or from below, never down through the floor
+                    across = (c[1] - mid[1]) / half[1]
+                    p.explode = [0.0, 450.0 if across > 0 else -450.0, 0.0] if abs(across) > 0.7 else [0.0, 0.0, -450.0]
+                elif p.step in lift:
                     p.explode = [0.0, 0.0, lift[p.step]]
                 elif p.step in (11, 12):  # sides and mudguards out to their side; the tailgate out to the rear
                     along, across = (c[0] - mid[0]) / half[0], (c[1] - mid[1]) / half[1]
@@ -1133,7 +1153,9 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
                         p.explode = [back * 600.0, 0.0, 0.0]
                     else:
                         p.explode = [0.0, 550.0 if across >= 0 else -550.0, 0.0]
-                elif p.step in (13, 14):
+                elif p.step == 13:  # the filler is in the side
+                    p.explode = [0.0, 400.0 if c[1] >= mid[1] else -400.0, 0.0]
+                elif p.step == 14:
                     p.explode = [back * 500.0, 0.0, 0.0]
     if tidy:
         sorted_parts = [p for p in model.parts if p.id in found]

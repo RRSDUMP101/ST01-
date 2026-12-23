@@ -245,24 +245,95 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
-def test_a_floor_on_its_beam_is_drawn_after_it(app):
+def _boxes(*rows):
+    """(name, x, y, z, length, width, height, colour, step) as closed imported meshes."""
+    parts = []
+    for name, *at, lx, ly, lz, colour, step in rows:
+        faces = a3.Part3D("b", "b", "b", "box", [lx, ly, lz], pos=at).faces()
+        tris = [[list(f[0]), list(f[j]), list(f[j + 1])] for f, _e in faces for j in range(1, len(f) - 1)]
+        parts.append(a3.Part3D(name, name, name, "mesh", mesh=tris, color=colour, step=step, cull=True))
+    return a3.AssemblyModel("กล่อง", parts, [a3.Step("งาน")], source="file")
+
+
+def test_what_is_under_the_floor_never_shows_through_it(app):
+    """The hoist and the beams of a dump body stand inside the folded edge of its floor, so the box round the floor
+    runs through theirs: sorted part by part they were painted over the floor (video of RRS, 23 Dec 2026)."""
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    floor = _boxes(("sheet", 0, 0, 80, 2000, 1800, 3, "#A0C8E0", 1), ("edge", 1990, 0, 0, 10, 1800, 80, "#A0C8E0", 1))
+    tris = floor.parts[0].mesh + floor.parts[1].mesh  # one part: a sheet with its rear edge folded down
+    model = _boxes(("hoist", 300, 700, 10, 900, 200, 69, "#FFD000", 1), ("beam", 1500, 100, 20, 60, 1600, 59, "#D04040", 1))
+    model.parts.append(a3.Part3D("floor", "พื้น", "พื้น", "mesh", mesh=tris, color="#A0C8E0", step=1, cull=True))
+    view = Assembly3DView()
+    view.resize(600, 420)
+    view.set_model(model)
+    for yaw in range(0, 360, 45):
+        for pitch in (15, 35, 60, 89):
+            view.yaw, view.pitch = float(yaw), float(pitch)
+            view.fit()
+            image = view.render_image(600, 420)
+            r, u, _d = view._basis()
+            # over the sheet itself nothing but the floor
+            for x in range(100, 1950, 150):
+                for y in range(50, 1800, 150):
+                    c = (x, y, 83.0) - view.target
+                    px, py = float(c @ r) * view.zoom + 300, 210 - float(c @ u) * view.zoom
+                    assert view.pick(px, py) == "floor", (yaw, pitch, x, y)
+                    if px > 120 or py < 320:  # not under the three axes in the corner
+                        red, _g, blue = image.pixelColor(int(px), int(py)).getRgb()[:3]
+                        assert blue > red, (yaw, pitch, x, y)  # its colour too: not yellow, not red
+    view.pitch = -40.0  # from below they are there
+    view.fit()
+    view.render_image(600, 420)
+    assert {"hoist", "beam"} <= {view.pick(x, y) for x in range(0, 600, 10) for y in range(0, 420, 10)}
+
+
+def test_parts_that_run_through_one_another_are_cut_where_they_meet(app):
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    model = _boxes(("post", 450, 450, 0, 100, 100, 1000, "#D04040", 1), ("plate", 0, 0, 490, 1000, 1000, 20, "#4060D0", 1))
+    view = Assembly3DView()
+    view.resize(500, 500)
+    view.set_model(model)
+    view.set_view("iso")
+    view.render_image(500, 500)
+
+    def spot(x, y, z):
+        r, u, _d = view._basis()
+        c = (x, y, z) - view.target
+        return float(c @ r) * view.zoom + 250, 250 - float(c @ u) * view.zoom
+
+    def at(x, y, z):
+        return view.pick(*spot(x, y, z))
+
+    assert at(550, 500, 800) == "post" and at(550, 500, 560) == "post" and at(900, 500, 510) == "plate"
+    assert at(550, 500, 400) == "plate"  # the foot of the post is under the plate
+    model.parts[1].step = 0  # see-through, as the vehicle: the post is still there behind it
+    view.set_model(model)
+    view.set_view("iso")
+    red, _g, blue = view.render_image(500, 500).pixelColor(*(int(v) for v in spot(550, 500, 400))).getRgb()[:3]
+    assert red > 100 and blue > 100
+
+
+def test_the_depth_buffer_fills_every_pixel_once(app):
     import numpy as np
 
-    from partlist_studio.ui.assembly_view import Assembly3DView, draw_order
+    from partlist_studio.ui import zbuffer
 
-    # a beam under the near edge of a big floor: its middle is nearer to the camera than the middle of the floor
-    lo = np.array([[0, 0, 100], [0, 900, 0]], dtype=float)  # floor, beam
-    hi = np.array([[2600, 1000, 104], [2600, 950, 100]], dtype=float)
-    view = Assembly3DView()
-    view.yaw, view.pitch = 90.0, 30.0  # from the +y side, from above
-    r, u, d = view._basis()
-    assert ((lo + hi) / 2 @ d)[1] < ((lo + hi) / 2 @ d)[0]  # by distance alone the beam would cover the floor
-    assert draw_order(lo, hi, d, r, u) == [1, 0]
-    view.pitch = -30.0  # from below: the beam is in front
-    r, u, d = view._basis()
-    assert draw_order(lo, hi, d, r, u) == [0, 1]
-    far = np.array([[0, 0, 0], [5000, 5000, 0]], dtype=float)  # two that do not meet in the picture: by distance
-    assert sorted(draw_order(far, far + 10, d, r, u)) == [0, 1]
+    # a square of two triangles: their common edge leaves no gap; the nearer one wins whatever the order
+    near = np.array([[[10, 10, 5], [90, 12, 5], [88, 90, 5]], [[10, 10, 5], [88, 90, 5], [12, 88, 5]]], dtype=float)
+    far = near + (0, 0, 40)
+    for tris, wins in ((np.concatenate([near, far]), {0, 1}), (np.concatenate([far, near]), {2, 3})):
+        buffer = zbuffer.new_buffer(100, 100)
+        zbuffer.fill(buffer, 100, 100, tris)
+        square = buffer.reshape(100, 100)[14:86, 14:86]
+        assert (square != zbuffer.EMPTY).all() and set((square & zbuffer.INDEX_MASK).ravel().tolist()) == wins
+        assert np.abs(zbuffer.depth_of(square) - 5).max() < 0.05
+    clipped = zbuffer.new_buffer(100, 100)  # much bigger than the picture
+    zbuffer.fill(clipped, 100, 100, np.array([[[-1e5, -1e5, 1], [1e5, -1e5, 1], [0, 2e5, 1]]], dtype=float))
+    assert (clipped != zbuffer.EMPTY).all()
+    pixels, depth, line = zbuffer.line_pixels(np.array([[[-1e6, 50, 7], [1e6, 50, 7]], [[-50, -9, 0], [-60, -9, 0]]], dtype=float), 100, 100)
+    assert set(line.tolist()) == {0} and len(set(pixels.tolist())) == 100 and (depth == 7).all()
 
 
 def test_view_steps_and_picking(app):
@@ -383,18 +454,10 @@ def test_assembly_tab(window, tmp_path):
 
 
 def test_imported_mesh_is_filled_and_picked(app):
-    """A thin plate seen from above: its top and bottom triangles overlap on the screen and turn opposite ways. Drawn
-    as one path they must not cancel each other (the floor of the real tray once showed as a hole)."""
-    import numpy as np
+    """A thin plate seen from above: its top and bottom triangles overlap on the screen and turn opposite ways. The
+    floor of the real tray once showed as a hole."""
+    from partlist_studio.ui.assembly_view import Assembly3DView
 
-    from partlist_studio.ui.assembly_view import Assembly3DView, triangles_path
-
-    from PySide6.QtCore import QPointF
-
-    twice = triangles_path(np.array([[[0, 0], [10, 0], [0, 10]], [[0, 0], [10, 0], [0, 10]]], dtype=float))
-    assert twice.elementCount() == 8 and twice.contains(QPointF(2, 2))  # one over the other: still filled
-    opposite = triangles_path(np.array([[[0, 0], [10, 0], [0, 10]], [[0, 0], [0, 10], [10, 0]]], dtype=float))
-    assert not opposite.contains(QPointF(2, 2))  # why the view turns them all the same way first
     top = [[0, 0, 2], [1000, 0, 2], [1000, 800, 2]], [[0, 0, 2], [1000, 800, 2], [0, 800, 2]]
     bottom = [[0, 0, 0], [1000, 800, 0], [1000, 0, 0]], [[0, 0, 0], [0, 800, 0], [1000, 800, 0]]
     quad = [[0, 0, 0], [1000, 0, 0], [1000, 0, 2], [0, 0, 2]]  # a face with 4 corners: drawn as 2 triangles
@@ -1245,6 +1308,50 @@ def test_a_dump_body_gets_its_own_15_steps():
     hoist = next(p for p in model.parts if p.name == "มือเสือ 01")
     assert hoist.explode[2] > 0 and model.problems() == []
     assert "891" not in a3.dump_sequence(_job(product="dump_body", cab="double"))[4].check  # the double cab: 890 / 506
+
+
+def test_the_body_is_not_in_the_way_while_the_sub_frame_is_made(app):
+    """Steps 5-9 are work on the sub-frame, with the body still on its jig: the frame and the hoist must not come down
+    through a floor that is not there yet. Step 10 lowers the body in one piece."""
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    model = _dump_body()
+    a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
+    assert [s.without for s in model.steps] == [""] * 4 + [a3.DUMP_PHASES[0]] * 5 + [""] * 6 and model.steps[9].brings == a3.DUMP_PHASES[0]
+    view = Assembly3DView()
+    view.set_model(model)
+    floor = next(p for p in model.parts if p.name == "พื้น ขวา")
+    seen = {}
+    for n in range(1, 16):
+        view.set_step(n, animate=False)
+        seen[n] = view._state(floor)
+    assert seen == {1: "", 2: "current", 3: "done", 4: "done", **dict.fromkeys(range(5, 10), ""), **dict.fromkeys(range(10, 16), "done")}
+    view.ghost_later = True
+    view.set_step(8, animate=False)
+    assert view._state(floor) == "ghost"
+    view.set_step(10)
+    assert view._state(floor) == "brought" and list(view._offset(floor, "brought")) == [0, 0, a3.BRING]
+    view.render_image(400, 300)
+    view.finish_animation()
+    assert view._state(floor) == "done"
+    again = a3.AssemblyModel.from_dict(model.to_dict())  # kept in the file
+    assert again.steps[7].without == a3.DUMP_PHASES[0]
+    # what hangs under the floor comes from outside or from below, the filler from its side
+    assert all(p.explode[2] <= 0 for p in model.parts if p.step in (4, 13))
+    assert all(p.explode[1] < 0 for p in model.parts if p.step == 13)
+
+
+def test_a_dump_body_behind_a_crane_is_sorted_too():
+    """"ford cran": the names of that drawing, with the places from the file."""
+    rows = [("ขาเครน 01", 5), ("ราว เครน 01", 3), ("เสริมเครนหน้า", 5), ("ประกบขาเครน1", 5), ("ปิดหัวเครน", 5), ("ขา ที่ 3", 5),
+            ("กล่องหลัง", 11), ("หน้าโปร40", 3), ("ฉากข้าง", 11), ("ราวหน้า 01", 12), ("ราวข้าง 01", 12), ("ขาไฟ", 4), ("ตะขอผ้าใบ 01", 4),
+            ("ขาบังโครน", 12), ("หูช้าง 01", 10), ("ข้างกระบอกดั้มพ์ 04", 8), ("โครงล่าง ชิ้นที่ 7 100x50 5 มิล", 5)]
+    model = a3.AssemblyModel("ford cran", [_solid(n, name, name, 0, n * 50, 0, 40, 40, 40) for n, (name, _s) in enumerate(rows, 1)])
+    model.parts += [_solid(90, "Part002_1_Mirror", "Part002_1_Mirror", 243, 484, 555, 131, 109, 168),
+                    _solid(91, "Part004", "Part004", 1704, -21, 1046, 394, 45, 33), _solid(92, "Part005", "Part005", 2094, -22, 1045, 542, 45.6, 33)]
+    found = a3.tray_steps(model, sorting=a3.DUMP_SORTING)
+    assert [(p.name, found[p.id][0]) for p in model.parts[:len(rows)]] == rows and a3.dump_unsorted(model) == []
+    assert [found[p.id][:2] for p in model.parts[-3:]] == [(5, "ฐานเครน"), (2, "พื้น กระดูกพื้น"), (2, "พื้น กระดูกพื้น")]
 
 
 def test_the_names_given_to_a_dump_body_say_the_same_step_by_themselves():

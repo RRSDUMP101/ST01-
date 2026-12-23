@@ -1,7 +1,7 @@
 """ภาพ 3 มิติของงานประกอบ: หมุน (ลากซ้าย) · เลื่อน (ลากขวา / Shift+ลาก) · ซูม (ล้อเมาส์) · ดับเบิลคลิกชิ้นเพื่อซูมเข้า.
 
 Drawn with QPainter (no OpenGL, so it works on every office PC and in a remote desktop): the faces are turned to
-the screen with numpy, the hidden ones dropped, and the rest painted from far to near.
+the screen with numpy and a depth buffer (zbuffer.py) keeps, at every pixel, the one nearest to the camera.
 """
 
 from __future__ import annotations
@@ -9,55 +9,61 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6.QtCore import QByteArray, QDataStream, QIODevice, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from ..core.assembly3d import AssemblyModel, Part3D, StepPlan, step_plan
-from . import step_callouts, theme
+from ..core.assembly3d import BRING, AssemblyModel, Part3D, StepPlan, step_plan
+from . import step_callouts, theme, zbuffer
 
 VIEWS = {"iso": (38.0, 26.0), "iso2": (142.0, 26.0), "top": (90.0, 89.9), "front": (180.0, 0.0), "rear": (0.0, 0.0),
          "side": (90.0, 0.0)}
 CURRENT, SELECTED, EDGE = QColor("#5DBB63"), QColor(theme.ACCENT), QColor("#2B3440")
 FAST_FACES = 400000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
-MESH_SHADES = 12  # shades of a colour on an imported mesh (fewer shades: fewer, bigger paths to fill)
-MESH_SLABS = 3  # slabs of distance a mesh is drawn in, far to near
+SMOOTH_FACES = 250000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
 SOLO_STEP = 0.02  # a part played by itself travels for 50 frames (1.5 s) …
 SOLO_HOLD = 45  # … and its place stays marked for so many frames after (1.3 s)
 DETAIL_PIXELS = 8.0  # a part drawn as a box shows its real shape once its longest side is this long on the screen:
 #                       smaller than that a bolt and its box look the same, bigger and the box is a strange cube
-MAX_ORDERED = 1200  # more pieces than this: all faces sorted by distance instead (less exact, still quick)
 
 
 class _Piece:
-    """A convex piece of a part, ready to draw: all corners in one array, a start and a length per face, the normals."""
+    """A convex piece of a part, ready to draw: its faces as triangles in one array, and its outlines."""
 
-    def __init__(self, faces: list, convex: bool = True):
-        pts = [p for f, _e in faces for p in f]
-        self.points = np.array(pts, dtype=float).reshape(-1, 3)
-        self.counts = np.array([len(f) for f, _e in faces], dtype=int)
-        self.starts = np.concatenate(([0], np.cumsum(self.counts)[:-1])).astype(int) if len(faces) else np.zeros(0, int)
-        self.edges = [e for _f, e in faces]
-        normals = np.zeros((len(faces), 3))
-        for i, (f, _e) in enumerate(faces):  # Newell: right for any flat face
+    is_mesh = False
+    cull = True  # a closed skin: the faces turned away are never seen
+
+    def __init__(self, faces: list):
+        tri, normals, edges, edge_normals = [], [], [], []
+        for f, e in faces:
             a = np.array(f, dtype=float)
             b = np.roll(a, -1, axis=0)
-            normals[i] = (((a[:, 1] - b[:, 1]) * (a[:, 2] + b[:, 2])).sum(), ((a[:, 2] - b[:, 2]) * (a[:, 0] + b[:, 0])).sum(),
-                          ((a[:, 0] - b[:, 0]) * (a[:, 1] + b[:, 1])).sum())
-        length = np.linalg.norm(normals, axis=1)
-        length[length == 0] = 1
-        self.normals = normals / length[:, None]
-        self.convex = convex
-        self.tri = None
-        self.cull = False
-        self.lo, self.hi = (self.points.min(axis=0), self.points.max(axis=0)) if len(pts) else (np.zeros(3), np.ones(3))
+            # Newell: right for any flat face
+            nx = np.array((((a[:, 1] - b[:, 1]) * (a[:, 2] + b[:, 2])).sum(), ((a[:, 2] - b[:, 2]) * (a[:, 0] + b[:, 0])).sum(),
+                           ((a[:, 0] - b[:, 0]) * (a[:, 1] + b[:, 1])).sum()))
+            nx = nx / (np.linalg.norm(nx) or 1.0)
+            for k in range(1, len(a) - 1):
+                tri.append((a[0], a[k], a[k + 1]))
+                normals.append(nx)
+            for j, shown in enumerate(e):
+                if shown:
+                    edges.append((a[j], b[j]))
+                    edge_normals.append(nx)
+        self.tri = np.array(tri, dtype=float).reshape(-1, 3, 3)
+        self.normals = np.array(normals, dtype=float).reshape(-1, 3)
+        self.edges = np.array(edges, dtype=float).reshape(-1, 2, 3)
+        self.edge_normals = np.array(edge_normals, dtype=float).reshape(-1, 3)
+        self.count = len(faces)
+        flat = self.tri.reshape(-1, 3)
+        self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
 
 
 class _MeshPiece:
-    """An imported mesh: all its faces as triangles in one array (T, 3, 3). It is not convex - its faces can hide one
-    another - and unless it is a closed skin wound outwards (Part3D.cull) both sides of a face can be seen."""
+    """An imported mesh: all its faces as triangles in one array (T, 3, 3). Unless it is a closed skin wound outwards
+    (Part3D.cull) both sides of a face can be seen."""
 
-    convex = False
+    is_mesh = True
+    edges = edge_normals = np.zeros((0, 2, 3))
 
     def __init__(self, mesh: list, cull: bool):
         try:
@@ -73,9 +79,113 @@ class _MeshPiece:
         length[length == 0] = 1
         self.normals = normals / length[:, None]
         self.cull = cull
-        self.counts = np.full(len(tri), 3)
+        self.count = len(tri)
         flat = tri.reshape(-1, 3)
         self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
+
+
+class _Item:
+    """One piece as it is to be drawn now."""
+
+    __slots__ = ("piece", "off", "rgb", "part_id", "lines", "chosen")
+
+    def __init__(self, piece, off, base: QColor, part_id: str, lines: bool, chosen: bool):
+        self.piece, self.off, self.rgb, self.part_id = piece, off, (base.red(), base.green(), base.blue()), part_id
+        self.lines, self.chosen = lines, chosen
+
+    def same(self, other: _Item) -> bool:
+        return (self.piece is other.piece and self.rgb == other.rgb and self.chosen == other.chosen and self.lines == other.lines
+                and self.part_id == other.part_id and np.array_equal(self.off, other.off))
+
+
+class _Camera:
+    """The camera of one picture, in pixels of the image that is drawn."""
+
+    def __init__(self, r, u, d, light, target, zoom: float, width: int, height: int, scale: float):
+        self.r, self.u, self.d, self.light, self.target = r, u, d, light, target
+        self.zoom, self.scale, self.width, self.height = zoom * scale, scale, width, height
+        self.key = (*r, *u, *target, self.zoom, width, height)
+        self.cx = self.cy = 0.0
+
+    def at(self, points: np.ndarray) -> np.ndarray:
+        """Points of the model → x and y in the image, and the distance along the view."""
+        q = points - self.target
+        return np.stack(((q @ self.r) * self.zoom + self.cx, self.cy - (q @ self.u) * self.zoom, q @ self.d), axis=-1)
+
+
+class _Layer:
+    """Some items in a depth buffer: the number of the triangle seen at each pixel, with its colour and its part."""
+
+    def __init__(self, items: list[_Item], camera: _Camera, under: _Layer | None = None):
+        self.items, self.key = items, camera.key
+        w, h = camera.width, camera.height
+        self.buffer = under.buffer.copy() if under else zbuffer.new_buffer(w, h)
+        self.items_all = (under.items_all if under else []) + items
+        first, n_first = (len(under.colours), len(under.items_all)) if under else (0, 0)
+        tris, colours, owners, bias, self.faces = [], [], [], [], []
+        for n, item in enumerate(items, n_first):
+            piece = item.piece
+            lit = -(piece.normals @ camera.light)
+            if piece.cull:
+                seen = np.nonzero((piece.normals @ camera.d) < -1e-6)[0]
+                tri, lit = piece.tri[seen], lit[seen]
+            else:
+                tri, lit = piece.tri, np.abs(lit)
+            if not len(tri):
+                continue
+            xyz = camera.at(tri + item.off)
+            f = 0.52 + 0.48 * np.clip(lit, 0, 1)
+            tris.append(xyz)
+            colours.append((f[:, None] * np.array(item.rgb, dtype=float)).astype(np.uint32))
+            owners.append(np.full(len(tri), n, dtype=np.int32))
+            # two parts in exactly the same place (a plate drawn twice) must not flicker into one another: one wins
+            bias.append(np.full(len(tri), -0.5 if item.chosen else (n % 8) * 0.05))
+            self.faces.append((xyz, item.part_id))
+        rgb = np.concatenate(colours) if colours else np.zeros((0, 3), np.uint32)
+        mine = np.uint32(0xFF000000) | (rgb[:, 0] << np.uint32(16)) | (rgb[:, 1] << np.uint32(8)) | rgb[:, 2]
+        own = np.concatenate(owners) if owners else np.zeros(0, np.int32)
+        self.colours = np.concatenate([under.colours, mine]) if under else mine
+        self.owners = np.concatenate([under.owners, own]) if under else own
+        if tris:
+            zbuffer.fill(self.buffer, w, h, np.concatenate(tris), first, np.concatenate(bias))
+
+    def fits(self, items: list[_Item], camera: _Camera) -> bool:
+        return self.key == camera.key and len(items) == len(self.items) and all(a.same(b) for a, b in zip(items, self.items))
+
+    def owner_at(self, pixels) -> np.ndarray:
+        """The item seen at each pixel (−1: none)."""
+        found = self.buffer[pixels]
+        number = (found & zbuffer.INDEX_MASK).astype(np.int64)
+        if not len(self.owners):
+            return np.full(np.shape(number), -1)
+        return np.where(found == zbuffer.EMPTY, -1, self.owners[np.minimum(number, len(self.owners) - 1)])
+
+    def picture(self, camera: _Camera, thick: float, behind: _Layer | None = None) -> QImage:
+        """The layer as an image; what is `behind` another layer is left out."""
+        shown = self.buffer != zbuffer.EMPTY
+        if behind is not None:
+            shown &= self.buffer < behind.buffer
+        argb = np.zeros(len(self.buffer), dtype=np.uint32)
+        argb[shown] = self.colours[(self.buffer[shown] & zbuffer.INDEX_MASK).astype(np.int64)]
+        for chosen in (False, True):  # the outlines, those of the selected part last and thicker
+            ends, whose = [], []
+            for n, item in enumerate(self.items_all):
+                if item.lines and item.chosen == chosen and len(item.piece.edges):
+                    e = item.piece.edges[(item.piece.edge_normals @ camera.d) < -1e-6]
+                    ends.append(e + item.off)
+                    whose.append(np.full(len(e), n))
+            if not ends:
+                continue
+            whose = np.concatenate(whose)
+            pixels, z, line = zbuffer.line_pixels(camera.at(np.concatenate(ends)), camera.width, camera.height,
+                                                  max(1, round((2.4 if chosen else 1.0) * thick)))
+            # seen where its own piece is seen (its edge lies in that face), or where nothing nearer is
+            seen = (self.owner_at(pixels) == whose[line]) | (z < zbuffer.depth_of(self.buffer[pixels]))
+            if behind is not None:
+                seen &= z < zbuffer.depth_of(behind.buffer[pixels])
+            argb[pixels[seen]] = 0xFF000000 | ((SELECTED if chosen else EDGE).rgb() & 0xFFFFFF)
+        image = QImage(argb.tobytes(), camera.width, camera.height, camera.width * 4, QImage.Format_ARGB32_Premultiplied)
+        return image.copy()  # its own memory: the bytes above are gone after this line
 
 
 class _Mesh:
@@ -87,67 +197,7 @@ class _Mesh:
         self.lo = np.min([c.lo for c in self.pieces], axis=0)
         self.hi = np.max([c.hi for c in self.pieces], axis=0)
         self.centre = (self.lo + self.hi) / 2
-        self.faces = int(sum(len(c.counts) for c in self.pieces))
-
-
-def triangles_path(xy: np.ndarray) -> QPainterPath:
-    """Triangles (n, 3, 2) as one path of n closed outlines, made without a Python loop: the bytes are written
-    as QDataStream would write a path and read back. One fill of such a path replaces n calls of drawPolygon."""
-    n = len(xy)
-    rec = np.empty(n * 4, dtype=[("kind", ">i4"), ("x", ">f8"), ("y", ">f8")])
-    rec["kind"] = 1  # line to
-    rec["kind"][0::4] = 0  # move to: the first corner of each triangle
-    pts = np.concatenate([xy, xy[:, :1]], axis=1).reshape(-1, 2)
-    rec["x"], rec["y"] = pts[:, 0], pts[:, 1]
-    tail = np.array([0, 1], dtype=">i4")  # where the last outline starts (unused), then the fill rule: 1 = winding,
-    # so triangles that overlap all stay filled (they must turn the same way - see _paint_mesh)
-    data = QByteArray(np.array([n * 4], dtype=">i4").tobytes() + rec.tobytes() + tail.tobytes())
-    path = QPainterPath()
-    stream = QDataStream(data, QIODevice.ReadOnly)
-    stream >> path
-    path.setFillRule(Qt.WindingFill)
-    return path
-
-
-def draw_order(lo: np.ndarray, hi: np.ndarray, d: np.ndarray, r: np.ndarray | None = None, u: np.ndarray | None = None,
-               tol: float = 0.5) -> list[int]:
-    """Far to near, for boxes that do not run through one another: a box on the camera's side of a plane that
-    separates it from another is drawn after it (so a floor lying on its beams always covers them). Boxes that
-    overlap have no rule between them: the one whose middle is farther goes first."""
-    n = len(lo)
-    depth = ((lo + hi) / 2) @ d
-    front = np.zeros((n, n), dtype=bool)  # front[a, b]: a is on the camera's side of a plane between a and b
-    for i in range(3):
-        if d[i] < -1e-6:  # the camera is on the + side of this axis
-            front |= lo[:, None, i] >= hi[None, :, i] - tol
-        elif d[i] > 1e-6:
-            front |= hi[:, None, i] <= lo[None, :, i] + tol
-    after = front & ~front.T  # a must be drawn after b; among the pieces that are free, the farthest goes first
-    if r is not None and u is not None:
-        # only where the two really meet in the picture, or long pieces make false rings (a before b before c
-        # before a). A box seen from any side is a six-cornered shape made of the same three directions for
-        # every box, so the three lines across those directions tell exactly whether two of them overlap.
-        mid, half = (lo + hi) / 2, (hi - lo) / 2
-        gen = np.stack([r, u], axis=1)  # (3, 2): where each axis of the model points in the picture
-        for i in range(3):
-            normal = np.array([-gen[i, 1], gen[i, 0]])
-            if np.linalg.norm(normal) < 1e-9:
-                continue
-            c = (mid @ r) * normal[0] + (mid @ u) * normal[1]
-            e = half @ np.abs(gen @ normal)
-            after &= np.abs(c[:, None] - c[None, :]) < e[:, None] + e[None, :] - 1e-6
-    waiting = after.sum(axis=1)
-    done = np.zeros(n, dtype=bool)
-    order: list[int] = []
-    for _ in range(n):
-        free = np.nonzero((waiting == 0) & ~done)[0]
-        if not len(free):  # a ring of pieces each in front of the next: the farthest goes first
-            free = np.nonzero(~done)[0]
-        pick = int(free[np.argmax(depth[free])])
-        order.append(pick)
-        done[pick] = True
-        waiting = waiting - after[:, pick]
-    return order
+        self.faces = int(sum(c.count for c in self.pieces))
 
 
 class Assembly3DView(QWidget):
@@ -189,7 +239,10 @@ class Assembly3DView(QWidget):
         self._details: dict[str, _Mesh] = {}  # the real shape of a part drawn as a box, made when it is first shown
         self.detailed: set[str] = set()  # the parts the last picture drew with that shape
         self.way = None  # (part id, where it waits, its place, where it is) of the part played by itself, on the screen
-        self._drawn: list[tuple] = []  # (corners of a face, or the triangles of a mesh as an array; part id)
+        self._drawn: list[tuple] = []  # what the last picture showed: (triangles on the screen, part id)
+        self._layers: dict[str, _Layer] = {}  # the last picture: only what has changed since is drawn again
+        self._picture_kept: tuple | None = None
+        self._picture: tuple | None = None  # … (the camera, the layers with their opacity, the images)
         self._drag = None
         self._double = False
         self._moving = False
@@ -211,6 +264,7 @@ class Assembly3DView(QWidget):
         self.model = model
         self._meshes = {p.id: _Mesh(p) for p in model.parts} if model else {}
         self._details = {}
+        self._layers, self._picture, self._picture_kept = {}, None, None
         self.focus, self.picked_line, self._kept, self._sig, self._hidden = set(), 0, {}, None, {}
         self.stop_part()
         self.selected = ""
@@ -385,7 +439,7 @@ class Assembly3DView(QWidget):
         self.update()
 
     def _state(self, p: Part3D) -> str:
-        """'' hidden · ref · done · current · ghost · normal"""
+        """'' hidden · ref · done · brought · current · ghost · normal"""
         if p.id == self._solo:
             return "solo"  # played by itself: shown whatever the step and the filters say
         if p.group in self.hidden_groups or p.id in self.hidden_parts:
@@ -395,10 +449,20 @@ class Assembly3DView(QWidget):
         if self.step is None:
             return "normal"
         if p.step < self.step:
+            now = self._now()
+            if now is not None and now.without and self.model.phase_of(p) == now.without:
+                return "ghost" if self.ghost_later else ""  # not here yet: the body is still on its jig
+            if now is not None and now.brings and self._anim and self.model.phase_of(p) == now.brings:
+                return "brought"
             return "done"
         if p.step == self.step:
             return "current"
         return "ghost" if self.ghost_later else ""
+
+    def _now(self):
+        """The step that is shown."""
+        steps = self.model.steps if self.model else []
+        return steps[self.step - 1] if self.step and self.step <= len(steps) else None
 
     def _visible_parts(self) -> list[Part3D]:
         return [p for p in (self.model.parts if self.model else []) if self._state(p)]
@@ -410,6 +474,9 @@ class Assembly3DView(QWidget):
             t = self._solo_anim
             return self.travel_of(p) * max(self.explode, t * t * (3 - 2 * t))
         f = self.explode
+        if state == "brought":  # it comes down in one piece, at the pace of the parts of the step
+            t = self._anim
+            return np.array(p.explode, dtype=float) * f + np.array([0.0, 0.0, BRING]) * (t * t * (3 - 2 * t))
         if state == "current":
             t = self._anim
             f = max(f, t * t * (3 - 2 * t))  # ease in and out
@@ -445,6 +512,7 @@ class Assembly3DView(QWidget):
         grad.setColorAt(1, QColor("#C9D1DB"))
         painter.fillRect(QRectF(0, 0, w, h), grad)
         self._drawn = []
+        self._picture = None
         self._hits = []
         self.detailed = set()
         if not self.model or not self.model.parts:
@@ -457,8 +525,10 @@ class Assembly3DView(QWidget):
         light = light / np.linalg.norm(light)
         cx, cy, zoom = w / 2, h / 2, self.zoom
         fast = self._moving and self.face_total() > FAST_FACES
-        # ---- what to draw: (piece, offset, colour, alpha, part id, lines?)
-        todo: list[tuple] = []
+        still: list[_Item] = []  # in place …
+        flying: list[_Item] = []  # … on their way to it (drawn over the others, which need not be done again)
+        faint: dict[str, list[_Item]] = {"ref": [], "ghost": []}  # see-through
+        boxes: list[tuple] = []
         labels: list[tuple[float, float, Part3D, np.ndarray, np.ndarray]] = []
         plan = self.plan()  # a crowded step: its groups in colour and a callout each (step_callouts)
         marks: list[dict] = []
@@ -478,12 +548,15 @@ class Assembly3DView(QWidget):
                 base = step_callouts.part_colour(self, p, plan)
             if state == "solo":
                 base = QColor(SELECTED)  # the part that is played stands out from all the others
-            if (p.id == self.selected or p.id in self.marked) and mesh.pieces[0].tri is not None:  # a mesh has no outline to make thicker
+            if (p.id == self.selected or p.id in self.marked) and mesh.pieces[0].is_mesh:  # a mesh has no outline to make thicker
                 base = QColor((base.red() + 2 * SELECTED.red()) // 3, (base.green() + 2 * SELECTED.green()) // 3,
                               (base.blue() + 2 * SELECTED.blue()) // 3)
-            alpha = 70 if state == "ghost" else 120 if state == "ref" else 255
+            into = faint[state] if state in faint else flying if state in ("solo", "brought") or (state == "current" and self._anim) else still
             for piece in mesh.pieces:
-                todo.append((piece, off, base, alpha, p.id, state != "ghost", fast and mesh.faces > 400))
+                if fast and mesh.faces > 400 and piece.is_mesh:
+                    boxes.append((piece, off, base))
+                else:
+                    into.append(_Item(piece, off, base, p.id, state != "ghost", p.id == self.selected or p.id in self.marked))
             if plan is not None:
                 if state == "current" or p.id == self.selected:
                     c = step_callouts.surface_point(mesh) - self.target
@@ -495,47 +568,9 @@ class Assembly3DView(QWidget):
             elif state == "current" or p.id == self.selected:
                 c = mesh.centre - self.target
                 labels.append((float((c + off) @ r) * zoom + cx, cy - float((c + off) @ u) * zoom, p, c, off))
-        if todo:  # far to near, piece by piece
-            lo = np.array([piece.lo + off for piece, off, *_rest in todo])
-            hi = np.array([piece.hi + off for piece, off, *_rest in todo])
-            order = draw_order(lo, hi, d, r, u) if len(todo) <= MAX_ORDERED else np.argsort(-(((lo + hi) / 2) @ d)).tolist()
-            todo = [todo[i] for i in order]
-        edge_pen = QPen(EDGE, 1.0)
-        sel_pen = QPen(SELECTED, 2.4)
-        smooth = True
-        for piece, off, base, alpha, part_id, lines, as_box in todo:
-            if piece.tri is not None:
-                if smooth:  # triangles side by side: without antialiasing no background shows between them
-                    painter.setRenderHint(QPainter.Antialiasing, False)
-                    smooth = False
-                if as_box:
-                    self._paint_box(painter, piece.lo + off - self.target, piece.hi + off - self.target, r, u, cx, cy, zoom,
-                                    base, part_id)
-                else:
-                    self._paint_mesh(painter, piece, off, base, alpha, part_id, r, u, d, light, cx, cy, zoom)
-                continue
-            if not smooth:
-                painter.setRenderHint(QPainter.Antialiasing, True)
-                smooth = True
-            pts = piece.points + off - self.target
-            xs = ((pts @ r) * zoom + cx).tolist()
-            ys = (cy - (pts @ u) * zoom).tolist()
-            buckets = (np.clip(-(piece.normals @ light), 0, 1) * 15).astype(int).tolist()
-            for i in np.nonzero((piece.normals @ d) < -1e-6)[0].tolist():
-                s0, n = int(piece.starts[i]), int(piece.counts[i])
-                f = 0.52 + 0.48 * buckets[i] / 15
-                color = QColor(int(base.red() * f), int(base.green() * f), int(base.blue() * f), alpha)
-                corners = [(xs[j], ys[j]) for j in range(s0, s0 + n)]
-                painter.setPen(QPen(color, 0.6))
-                painter.setBrush(color)
-                painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in corners]))
-                if lines:
-                    painter.setPen(sel_pen if (part_id == self.selected or part_id in self.marked) else edge_pen)
-                    edges = piece.edges[i]
-                    for j in range(n):
-                        if edges[j]:
-                            painter.drawLine(QPointF(*corners[j]), QPointF(*corners[(j + 1) % n]))
-                self._drawn.append((corners, part_id))
+        self._paint_parts(painter, still, flying, faint, r, u, d, light, w, h)
+        for piece, off, base in boxes:
+            self._paint_box(painter, piece.lo + off - self.target, piece.hi + off - self.target, r, u, cx, cy, zoom, base)
         painter.setRenderHint(QPainter.Antialiasing, True)
         if self._solo:  # one part is played: only its way and its place are marked, no numbers over them
             self._paint_way(painter, r, u, cx, cy, zoom, w)
@@ -555,39 +590,43 @@ class Assembly3DView(QWidget):
         x, y = float(c @ r) * zoom + cx, cy - float(c @ u) * zoom
         return -DETAIL_PIXELS <= x <= w + DETAIL_PIXELS and -DETAIL_PIXELS <= y <= h + DETAIL_PIXELS
 
-    def _paint_mesh(self, painter, piece, off, base, alpha, part_id, r, u, d, light, cx, cy, zoom) -> None:
-        """The triangles that face the camera, far ones first, in a few slabs of distance; in a slab all triangles
-        of one shade are one path. (Same shade over same shade looks the same in any order, so only triangles of
-        different shades in one slab can be drawn in the wrong order - a small price for 5 to 10 times the speed.)"""
-        lit = -(piece.normals @ light)
-        if piece.cull:
-            seen = np.nonzero((piece.normals @ d) < -1e-6)[0]
-        else:
-            lit = np.abs(lit)
-            seen = np.arange(len(lit))
-        if not len(seen):
-            return
-        tri = piece.tri[seen] + (off - self.target)
-        seen = seen[np.argsort(-(tri @ d).mean(axis=1))]
-        tri = piece.tri[seen] + (off - self.target)
-        xy = np.stack(((tri @ r) * zoom + cx, cy - (tri @ u) * zoom), axis=2)
-        # all turned the same way on the screen: in one path, a triangle over one turned the other way (the top and
-        # the bottom of a thin plate) would cancel it and leave a hole
-        e1, e2 = xy[:, 1] - xy[:, 0], xy[:, 2] - xy[:, 0]
-        back = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) < 0
-        xy[back] = xy[back][:, ::-1]
-        shades = MESH_SHADES // 2 if self._moving else MESH_SHADES  # while the mouse turns the model: fewer paths
-        shade = (np.clip(lit[seen], 0, 1) * (shades - 1) + 0.5).astype(int)
-        painter.setPen(Qt.NoPen)
-        slabs = 1 if (len(seen) < 80 or self._moving) else MESH_SLABS
-        for part in np.array_split(np.arange(len(seen)), slabs):
-            for k in np.unique(shade[part]).tolist():
-                f = 0.52 + 0.48 * k / (shades - 1)
-                color = QColor(int(base.red() * f), int(base.green() * f), int(base.blue() * f), alpha)
-                painter.fillPath(triangles_path(xy[part[shade[part] == k]]), color)
-        self._drawn.append((xy, part_id))
+    def _paint_parts(self, painter, still, flying, faint, r, u, d, light, w: int, h: int) -> None:
+        """All parts through the depth buffer, as one image (and one more for each kind of see-through part)."""
+        dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0  # a screen at 125 %: its real pixels
+        busy = self._moving or bool(flying)
+        smooth = 2 if not busy and dpr < 2 and self.face_total() <= SMOOTH_FACES else 1
+        scale = dpr * smooth
+        width, height = math.ceil(w * dpr) * smooth, math.ceil(h * dpr) * smooth
+        camera = _Camera(r, u, d, light, self.target.copy(), self.zoom, width, height, scale)
+        camera.cx, camera.cy = w * scale / 2, h * scale / 2
 
-    def _paint_box(self, painter, lo, hi, r, u, cx, cy, zoom, base, part_id) -> None:
+        def layer(name: str, items: list[_Item]) -> _Layer:
+            old = self._layers.get(name)
+            if old is None or not old.fits(items, camera):
+                old = self._layers[name] = _Layer(items, camera)
+            return old
+
+        solid = layer("still", still)
+        if flying:
+            solid = _Layer(flying, camera, solid)
+        shown = [(solid, 1.0)] + [(layer(name, items), alpha) for (name, items), alpha in zip(faint.items(), (0.47, 0.30)) if items]
+        old = self._picture_kept if not flying else None
+        if old and old[0] == camera.key and len(old[1]) == len(shown) and all(a[0] is b[0] for a, b in zip(old[1], shown)):
+            images = old[2]  # nothing but a label has changed
+        else:
+            images = [one.picture(camera, scale, None if one is solid else solid) for one, _alpha in shown]
+        self._picture_kept = (camera.key, shown, images)
+        self._picture = (scale, width, height, shown)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        area = QRectF(0, 0, width / scale, height / scale)
+        for image, (one, alpha) in zip(images, shown):
+            painter.setOpacity(alpha)
+            painter.drawImage(area, image)
+        painter.setOpacity(1.0)
+        layers = [self._layers["still"], *([solid] if flying else []), *(one for one, _a in shown[1:])]
+        self._drawn = [(xyz, part_id, scale) for one in layers for xyz, part_id in one.faces]
+
+    def _paint_box(self, painter, lo, hi, r, u, cx, cy, zoom, base) -> None:
         """A part as its box, see-through: what a very big model shows while the mouse turns it."""
         c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         sx, sy = ((c @ r) * zoom + cx).tolist(), (cy - (c @ u) * zoom).tolist()
@@ -596,7 +635,6 @@ class Assembly3DView(QWidget):
         for quad in ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)):
             corners = [(sx[i], sy[i]) for i in quad]
             painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in corners]))
-            self._drawn.append((corners, part_id))
 
     def _paint_labels(self, painter: QPainter, labels, r, u, cx, cy, zoom) -> None:
         if not labels:
@@ -706,34 +744,24 @@ class Assembly3DView(QWidget):
 
     # ---- mouse ------------------------------------------------------------
     def drawn_faces(self) -> list[tuple[list, str]]:
-        """Every face of the last picture as (corners on the screen, part id), in the order drawn."""
-        out: list[tuple[list, str]] = []
-        for pts, part_id in self._drawn:
-            if isinstance(pts, np.ndarray):
-                out += [([tuple(c) for c in tri], part_id) for tri in pts.tolist()]
-            else:
-                out.append((pts, part_id))
-        return out
+        """Every triangle of the last picture that faces the camera as (corners on the screen, part id)."""
+        return [([(x / scale, y / scale) for x, y, _z in tri], part_id)
+                for xyz, part_id, scale in self._drawn for tri in xyz.tolist()]
 
     def pick(self, x: float, y: float) -> str:
-        """The part drawn last under the point (what is drawn last is in front)."""
-        for pts, part_id in reversed(self._drawn):
-            if isinstance(pts, np.ndarray):  # the triangles of a mesh, all at once
-                a, b, c = pts[:, 0], pts[:, 1], pts[:, 2]
-                d1 = (x - b[:, 0]) * (a[:, 1] - b[:, 1]) - (a[:, 0] - b[:, 0]) * (y - b[:, 1])
-                d2 = (x - c[:, 0]) * (b[:, 1] - c[:, 1]) - (b[:, 0] - c[:, 0]) * (y - c[:, 1])
-                d3 = (x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (y - a[:, 1])
-                if np.any(~(((d1 < 0) | (d2 < 0) | (d3 < 0)) & ((d1 > 0) | (d2 > 0) | (d3 > 0)))):
-                    return part_id
-                continue
-            inside, n = False, len(pts)
-            for i in range(n):
-                (x1, y1), (x2, y2) = pts[i], pts[(i + 1) % n]
-                if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
-                    inside = not inside
-            if inside:
-                return part_id
-        return ""
+        """The part seen at a point of the last picture."""
+        if not self._picture:
+            return ""
+        scale, width, height, layers = self._picture
+        px, py = math.floor(x * scale), math.floor(y * scale)
+        if not (0 <= px < width and 0 <= py < height):
+            return ""
+        at = py * width + px
+        best, found = zbuffer.EMPTY, ""
+        for layer, _alpha in layers:
+            if layer.buffer[at] < best:
+                best, found = layer.buffer[at], layer.items_all[int(layer.owner_at(at))].part_id
+        return found
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self._drag = (event.position(), event.button(), bool(event.modifiers() & Qt.ShiftModifier), False)

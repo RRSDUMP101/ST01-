@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
 
 from ..core import tunnel as tunnels
 from ..core.mobile import MobileService
@@ -77,10 +77,24 @@ class MobileHub(QObject):
         for signal in (state.jobs_changed, state.stock_changed, state.ledger_changed, state.catalog_changed,
                        state.laser_changed, state.models_changed):
             signal.connect(self._pc_changed)
+        self._warming = QTimer(self)  # the pictures of the Part Lists are looked at little by little
+        self._warming.setInterval(120)
+        self._warming.timeout.connect(self._warm)
+        state.models_changed.connect(self._warm_soon)
 
     @Slot()
     def _pc_changed(self) -> None:
         self.service.bump("pc")
+
+    @Slot()
+    def _warm_soon(self) -> None:
+        if self.running:
+            self._warming.start()
+
+    @Slot()
+    def _warm(self) -> None:
+        if not self.running or self.service.warm_pictures():
+            self._warming.stop()
 
     def _on_event(self, kind: str, payload) -> None:
         self.event.emit(kind, payload)
@@ -114,6 +128,7 @@ class MobileHub(QObject):
         self.server = server
         if not self.service.pairing_open:
             self.service.new_pair_code()
+        self._warm_soon()
         self.changed.emit()
         return True
 

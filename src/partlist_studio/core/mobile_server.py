@@ -426,7 +426,8 @@ class _Handler(_Base):
             self.send_json(200, s.wait_version(since, timeout=20.0))
             return
         if name == "image":
-            path = call(s.image_path, q.get("code", ""))
+            # near=1: the real picture of the nearest other part (of a code that has none itself)
+            path = call(s.near_path if q.get("near") == "1" else s.image_path, q.get("code", ""))
             if not path:
                 raise MobileError("ไม่มีรูป", 404)
             file = Path(path)

@@ -474,6 +474,11 @@ def models_to_rows(models: list[ModelBOM]) -> list[list]:
 def models_from_rows(rows: list[list], images_from: list[ModelBOM] | None = None) -> list[ModelBOM]:
     """Inverse of models_to_rows. Pictures are kept from the models already in the program."""
     pictures = {(m.name, _clean(r.item_no), r.name): r.image for m in images_from or [] for r in m.rows if r.image}
+    by_code: dict[tuple, set[str]] = {}  # the name was corrected in the sheet: the same line with the same code
+    for m in images_from or []:
+        for r in m.rows:
+            if r.image and r.codes:
+                by_code.setdefault((m.name, _clean(r.item_no), tuple(r.codes)), set()).add(r.image)
     header_idx = next((i for i, r in enumerate(rows[:10]) if "แบบ" in [_clean(c) for c in r]), 0)
     header = [_clean(c) for c in rows[header_idx]]
     col = {h: i for i, h in enumerate(header)}
@@ -487,8 +492,11 @@ def models_from_rows(rows: list[list], images_from: list[ModelBOM] | None = None
         qty, qty_text = parse_qty(cells[col.get("จำนวนที่ใช้", 6)])
         code = cells[col.get("รหัส", 3)]
         item_no, part_name = cells[col.get("ลำดับ", 2)], cells[col.get("รายการ", 4)]
-        model.rows.append(ModelRow(item_no=item_no, raw_code=code, codes=split_codes(code), name=part_name,
+        codes = split_codes(code)
+        same_line = by_code.get((name, item_no, tuple(codes)), set())
+        image = pictures.get((name, item_no, part_name), "") or (min(same_line) if len(same_line) == 1 else "")
+        model.rows.append(ModelRow(item_no=item_no, raw_code=code, codes=codes, name=part_name,
                                    size=cells[col.get("ขนาด", 5)], qty_text=qty_text, qty=qty,
                                    remark=cells[col.get("หมายเหตุ", 7)],
-                                   image=pictures.get((name, item_no, part_name), "")))
+                                   image=image))
     return list(models.values())

@@ -20,7 +20,6 @@ thread.
 from __future__ import annotations
 
 import base64
-import difflib
 import hashlib
 import json
 import math
@@ -51,6 +50,7 @@ from .catalog import (
 )
 from .models import Part
 from .movements import DocLine, StockDoc, lines_from_parts
+from .part_picture import PhotoHashes, PictureFinder, sign_of
 from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_document
 from .qr import parse_payload
 from .stock import _key
@@ -294,6 +294,8 @@ class MobileService:
         self._cache: dict = {}
         self._seen_saved = datetime.now()
         self._alias_cache: tuple | None = None
+        self._finder: PictureFinder | None = None  # the real pictures of the parts (core/part_picture.py)
+        self._hashes = PhotoHashes(self.data_dir / "photo_hashes.json")  # what those pictures show
         self.online_url = ""  # the link from outside the factory while the tunnel is on (core/tunnel.py)
         self.online_short = ""  # the same, shortened (is.gd) to send by LINE
 
@@ -613,19 +615,17 @@ class MobileService:
         return self.photo(code)["path"]
 
     def photo(self, code: str, name: str = "") -> dict:
-        """{path, kind ('taken' / 'standard' / ''), source, note}: the photo a phone took of this code, else a
-        picture of the standard Part List (แบบกระบะ) checked to be of this part - same code, the same side, a name
-        like it, and a picture of one part only. A picture that fails the check is not shown (note says why)."""
+        """{path, kind ('taken' / 'standard' / ''), source, note}: the photo a phone took of this code, else the
+        picture of this very part in the standard Part List (แบบกระบะ) or in the Part List of a job, checked by
+        core/part_picture.py. A picture that is not surely of it is not shown (note says why)."""
         key = _key(code)
         taken = self.data.photos.get(key)
         if taken and (self.data_dir / "photos" / taken["file"]).is_file():
             return {"path": str(self.data_dir / "photos" / taken["file"]), "kind": "taken",
                     "source": f"ถ่ายโดย {taken.get('by', '')} · {_short_when(taken.get('when', ''))}", "note": ""}
-        name = name or self._name_of(code)
         found = self.standard_picture(code, name)
-        if found["path"]:
-            return {**found, "kind": "standard"}
-        return {"path": "", "kind": "", "source": "", "note": found["note"]}
+        return {"path": found["path"], "kind": "standard" if found["path"] else "", "source": found["source"],
+                "note": found["note"]}
 
     def _name_of(self, code: str) -> str:
         item = self._find()(code)
@@ -635,36 +635,30 @@ class MobileService:
         return row.name if row else ""
 
     def standard_picture(self, code: str, name: str = "") -> dict:
-        """The picture of the code in the standard Part List models (and the Part Lists of the jobs made from them),
-        when the analysis says it is this part."""
-        key = _key(code)
-        keys = {key} | self._aliases_of(code)  # the same part under its drawing / Part List code
-        rows = []  # (image, codes, name, where, the part it is: its first code / the code it was drawn as)
-        for model in getattr(self.state, "models", []):
-            for row in model.rows:
-                if row.image and row.codes:
-                    rows.append((row.image, row.codes, row.name, f"Part List มาตรฐาน {model.name} ลำดับ {row.item_no}",
-                                 row.codes[0]))
-        for job in self.state.jobs:
-            for p in job.parts:
-                if p.image:
-                    rows.append((p.image, [p.code, p.drawing_code], p.name, f"Part List ของงาน {job.job_no}",
-                                 p.drawing_code or p.code))
-        users: dict[str, set[str]] = {}  # a picture -> the parts it is used for (one part per picture is expected)
-        for image, _codes, _name, _where, part in rows:
-            users.setdefault(image, set()).add(_part_key(part))
-        note = ""
-        for image, codes, row_name, where, _part in rows:
-            if not keys & {_key(c) for c in codes if c}:
-                continue
-            why = _not_this_part(code, name, codes, row_name, users.get(image, set()))
-            if why:
-                note = note or f"รูปใน{where} ไม่ใช่ชิ้นนี้ ({why}) – ไม่แสดง"
-                continue
-            if not Path(image).is_file():
-                continue
-            return {"path": image, "source": where, "note": ""}
-        return {"path": "", "source": "", "note": note}
+        """{path, source, note, near}: the picture of this part in the standard Part Lists (and the Part Lists of the
+        jobs), and when there is none the real picture of the nearest other part (near)."""
+        found = self._pictures().find(code, name or self._name_of(code))
+        return {"path": found.path, "source": found.source, "note": found.note, "near": found.near}
+
+    def near_path(self, code: str) -> str:
+        """The picture of the nearest other part, of a code without a real picture of its own ('' = none)."""
+        near = None if self.photo(code)["path"] else self.standard_picture(code)["near"]
+        return near["path"] if near else ""
+
+    def _pictures(self) -> PictureFinder:
+        """The finder of the real pictures, built again when a Part List, a job or the stock changes."""
+        state = self.state
+        models = getattr(state, "models", [])
+        sign = sign_of(models, state.jobs, state.stock)
+        if self._finder is None or self._finder.sign != sign:
+            self._finder = PictureFinder(models, state.jobs, state.stock, self._aliases_of, self._hashes)
+            self._finder.sign = sign
+        return self._finder
+
+    def warm_pictures(self, seconds: float = 0.03) -> bool:
+        """Look at new pictures of the Part Lists for a moment (called again until True): the first scan of a phone
+        then does not wait for all of them."""
+        return self._pictures().warm(seconds)
 
     def save_photo(self, device: Device, code: str, data: str) -> dict:
         """ถ่ายรูปประกอบจริง: a JPEG / PNG from the phone (base64) becomes the photo of the code (the one before it is
@@ -725,8 +719,10 @@ class MobileService:
     def photo_json(self, code: str, name: str = "") -> dict:
         info = self.photo(code, name)
         taken = self.data.photos.get(_key(code)) or {}
+        near = None if info["path"] else self.standard_picture(code, name)["near"]
         return {"has": bool(info["path"]), "kind": info["kind"], "source": info["source"], "note": info["note"],
-                "version": taken.get("when", "") if info["kind"] == "taken" else ""}
+                "version": taken.get("when", "") if info["kind"] == "taken" else "",
+                "near": {k: v for k, v in near.items() if k != "path"} if near else None}
 
     def _location(self, code: str, item=None) -> str:
         return self.state.catalog.location_of(code, item)
@@ -1422,28 +1418,3 @@ def _short_when(when: str) -> str:
     except ValueError:
         return when
     return f"{d.day}/{d.month}/{(d.year + 543) % 100:02d} {d.hour:02d}:{d.minute:02d}"
-
-
-def _part_key(code: str) -> str:
-    """A code without its side: RRS-T-022-L-84 and RRS-T-022-R-84 are one part drawn twice."""
-    return re.sub(r"-(L|R)(?=-|$)", "", _key(code))
-
-
-def _name_core(name: str) -> str:
-    text = re.sub(r"\((ซ้าย|ขวา)\)|ซ้าย|ขวา|\d+(\.\d+)?", "", name or "")
-    return re.sub(r"[\s()\[\].,:;\-_/]+", "", text).lower()
-
-
-def _not_this_part(code: str, name: str, codes: list[str], row_name: str, users: set[str]) -> str:
-    """Why a picture of the standard Part List is not of this part ('' = it is)."""
-    side, row_side = side_of(code, name), side_of(next((c for c in codes if c and _key(c) == _key(code)), ""), row_name)
-    if side and row_side and side != row_side:
-        return f"รูปเป็นข้าง{row_side} ชิ้นนี้ข้าง{side}"
-    a, b = _name_core(name), _name_core(row_name)
-    # Thai names share endings ('เสาหลัง' / 'กันชนหลัง'): one name in the other, or most of it alike
-    if a and b and a not in b and b not in a and difflib.SequenceMatcher(None, a, b).ratio() < 0.65:
-        return f"ชื่อไม่ตรงกัน: {row_name}"
-    if len(users) > 1:
-        return f"รูปเดียวใช้กับ {len(users)} ชิ้นส่วน – เป็นรูปรวม ไม่ใช่รูปของชิ้นนี้"
-    return ""
-

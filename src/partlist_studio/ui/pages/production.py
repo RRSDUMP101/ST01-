@@ -16,6 +16,7 @@ from ...core.catalog import (KIT_HEADERS, READINESS_HEADERS, export_kitting, job
 from ...core.production import (DONE, FROM_STOCK, JOB_CANCELLED, JOB_STATUSES, STEPS, LogEntry, export_status,
                                 job_documents, job_from_parts, wip_from_stock)
 from ...core.qr import parse_payload
+from ...core.smart_search import find as find_rows
 from ..state import AppState
 from ..widgets import BarDelegate, PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
 
@@ -533,8 +534,7 @@ class ProductionPage(QWidget):
             job = self._job()
             if job is None:
                 return
-            needle = scan.code.lower()
-            rows = [i for i, p in enumerate(job.parts) if needle in f"{p.code} {p.name}".lower()]
+            rows = [i for i, _s in find_rows(scan.code, [(p.code, p.name) for p in job.parts])] if scan.code else []
         self.tabs.setCurrentIndex(0)
         self.parts.clearSelection()
         selection = self.parts.selectionModel()

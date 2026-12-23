@@ -1,5 +1,6 @@
 // App shell: start, pairing, routes, the tab bar (phone) / the side rail (tablet, iPad).
 import { api, auth, startEvents } from './api.js';
+import { Coach } from './assistant.js';
 import { Icon } from './icons.js';
 import { CountScreen } from './screens/count.js';
 import { HomeScreen } from './screens/home.js';
@@ -10,6 +11,7 @@ import { DocScreen, DocsScreen } from './screens/docs.js';
 import { ScanScreen } from './screens/scan.js';
 import { SettingsScreen } from './screens/settings.js';
 import { ItemScreen, StockScreen } from './screens/stock.js';
+import { TodayScreen } from './screens/today.js';
 import { countSession, pickSession } from './sessions.js';
 import { SheetHost, Spinner, ToastHost } from './ui.js';
 import {
@@ -32,8 +34,9 @@ function screenFor(route) {
     case 'docs': return b ? html`<${DocScreen} route=${route} key=${route.path} />` : html`<${DocsScreen} route=${route} />`;
     case 'stock': return b === 'item' ? html`<${ItemScreen} route=${route} />` : html`<${StockScreen} route=${route} />`;
     case 'pick': return b === 'job' ? html`<${PickJobScreen} route=${route} />` : html`<${PickListsScreen} route=${route} />`;
+    case 'today': return html`<${TodayScreen} route=${route} />`;
     case 'count': return html`<${CountScreen} />`;
-    case 'scan': return html`<${ScanScreen} route=${route} key=${route.params.mode + (route.params.code || '')} />`;
+    case 'scan': return html`<${ScanScreen} route=${route} key=${route.params.mode + (route.params.code || '') + (route.params.loc || '')} />`;
     case 'settings': return html`<${SettingsScreen} />`;
     case 'pair': return html`<${PairScreen} />`;
     default: return a === 'home' || !a ? html`<${HomeScreen} />` : html`<${HomeScreen} />`;
@@ -64,11 +67,11 @@ function App() {
   useEffect(() => { window.scrollTo(0, 0); }, [route.path]);
   if (!booted) return html`<div class="boot"><div class="boot-logo"></div><${Spinner} text="กำลังเชื่อมต่อโปรแกรมบนคอม…" /></div>`;
   const full = route.name === 'scan' || route.name === 'pair';
-  const tab = route.name === 'count' ? 'stock' : route.name;
+  const tab = route.name === 'count' || route.name === 'docs' ? 'stock' : route.name === 'today' ? 'home' : route.name;
   return html`<div class=${cls('app', full && 'app-full')}>
     ${!full ? html`<${TabBar} current=${tab} />` : null}
     <main class="content">${screenFor(route)}</main>
-    <${SheetHost} /><${ToastHost} />
+    <${SheetHost} /><${Coach} /><${ToastHost} />
   </div>`;
 }
 

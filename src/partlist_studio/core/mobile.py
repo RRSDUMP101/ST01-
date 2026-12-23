@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import fileio
+from . import access, fileio
 from .access import Perm
 from .catalog import (
     GROUP_NAMES,
@@ -49,6 +49,7 @@ from .catalog import (
     part_stock,
     side_of,
 )
+from .mobile_store import CONFIRM_ROLES, PLACE_ROLES, REJECT_REASONS, StoreWork
 from .models import Part
 from .movements import DocLine, StockDoc, lines_from_parts
 from .part_picture import PhotoHashes, PictureFinder, sign_of
@@ -57,6 +58,7 @@ from .part_sim import analyse
 from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_document
 from .qr import parse_payload
 from .stock import _key
+from .smart_search import find as find_rows
 from .store_map import StoreMap, direction, parse_location
 
 log = logging.getLogger(__name__)
@@ -125,14 +127,20 @@ class Device:
     last_ip: str = ""
     agent: str = ""
     revoked: bool = False
+    can_confirm: bool = False  # given on the PC: may confirm the เบิก / รับ / หยิบ other phones sent
 
     @property
     def can_change(self) -> bool:
         return self.role != "viewer" and not self.revoked
 
+    @property
+    def may_confirm(self) -> bool:
+        return self.can_confirm and self.role in CONFIRM_ROLES and not self.revoked
+
     def to_json(self) -> dict:
         return {"id": self.id, "name": self.name, "role": self.role, "role_name": ROLES.get(self.role, self.role),
-                "station": self.station, "created": self.created, "last_seen": self.last_seen}
+                "station": self.station, "created": self.created, "last_seen": self.last_seen,
+                "can_confirm": self.may_confirm, "can_place": self.can_change and self.role in PLACE_ROLES}
 
 
 @dataclass
@@ -154,6 +162,7 @@ class Submission:
     doc_no: str = ""  # document made when confirmed
     closed: str = ""
     closed_by: str = ""
+    reason: str = ""  # why it was refused
 
     @property
     def is_open(self) -> bool:
@@ -281,7 +290,7 @@ def simplify(loop: list, tol: float) -> list:
     return out if len(out) >= 3 else pts
 
 
-class MobileService:
+class MobileService(StoreWork):
     def __init__(self, state, data_dir: str | Path, on_event=None):
         self.state = state
         self.data_dir = Path(data_dir)
@@ -479,6 +488,10 @@ class MobileService:
                 device.name = " ".join(str(value).split())[:40]
             elif key == "revoked":
                 device.revoked = bool(value)
+            elif key == "can_confirm":
+                device.can_confirm = bool(value) and device.role in CONFIRM_ROLES
+        if device.role not in CONFIRM_ROLES:
+            device.can_confirm = False  # another role: the right does not come back by itself
         self.save()
         self._event("device", device)
         return device
@@ -923,7 +936,8 @@ class MobileService:
                 "device": device.to_json(), "roles": ROLES, "steps": STEPS,
                 "groups": [{"key": g, "name": GROUP_NAMES[g]} for g in GROUP_ORDER],
                 "scrap_reasons": SCRAP_REASONS, "problem_topics": PROBLEM_TOPICS, "events": self.version,
-                "online_url": self.online_url, "online_short": self.online_short, "doc_types": PHONE_DOCS}
+                "online_url": self.online_url, "online_short": self.online_short, "doc_types": PHONE_DOCS,
+                "reject_reasons": REJECT_REASONS}
 
     def dashboard(self, device: Device | None = None) -> dict:
         jobs = [j for j in self.state.jobs if j.status not in CLOSED]
@@ -1027,7 +1041,6 @@ class MobileService:
 
     def search(self, query: str = "", group: str = "", only: str = "", limit: int = 60) -> list[dict]:
         """Made parts (six numbers) and the other stock items, by code / name / location."""
-        q = (query or "").strip().lower()
         rows: dict[str, dict] = {}
         for key, r in self._parts().items():
             rows[key] = {"key": key, "code": r.code, "name": r.name, "unit": r.unit, "location": r.location,
@@ -1052,11 +1065,10 @@ class MobileService:
                 continue
             if only == "made" and not r["made"]:
                 continue
-            if q and q not in f"{r['code']} {r['name']} {r['location']}".lower():
-                continue
             out.append(r)
         order = {g: i for i, g in enumerate(GROUP_ORDER)}
         out.sort(key=lambda r: (not r["made"], order.get(r["group"], 99), r["code"]))
+        out = [out[i] for i, _s in find_rows(query, [(r["code"], r["name"], r["location"]) for r in out])]
         return out[:max(1, min(int(limit or 60), 300))]
 
     def item(self, code: str) -> dict:
@@ -1118,6 +1130,9 @@ class MobileService:
         item = self.item_json(code, scan.location if scan.kind == "item" else "")
         if item["found"]:
             if scan.kind == "item" and scan.location:
+                now = self._location(item["code"], self._find()(item["code"]))
+                if now and _key(now) != _key(scan.location):
+                    item["moved_to"] = now  # the label is an old one: the item was given another slot since
                 item["location"] = scan.location
                 item["slot"] = self._slot(scan.location)
             return {**base, "kind": "item", "found": True, "key": item["key"], "code": item["code"],
@@ -1134,11 +1149,14 @@ class MobileService:
         slot = self._slot(location)
         key = _key(location)
         items = []
-        for r in self._parts().values():
-            if r.location and _key(r.location) == key:
-                items.append({"key": _key(r.code), "code": r.code, "name": r.name, "on_hand": _n(r.on_hand)})
+        seen = set()
+        for code, name, on_hand, loc in [(r.code, r.name, r.on_hand, r.location) for r in self._parts().values()] + \
+                [(i.code, i.name, i.on_hand, self._location(i.code, i)) for i in self.state.stock.items]:
+            if loc and _key(loc) == key and _key(code) not in seen:
+                seen.add(_key(code))
+                items.append({"key": _key(code), "code": code, "name": name, "on_hand": _n(on_hand)})
         return {**base, "kind": "location", "found": True, "key": "", "code": "", "name": slot.get("rack_name", ""),
-                "location": slot["location"], "slot": slot, "items": items[:12]}
+                "location": slot["location"], "slot": slot, "items": items[:12], "count": len(items)}
 
     def store_map(self) -> dict:
         racks = self.data.store_map.racks
@@ -1450,7 +1468,7 @@ class MobileService:
         if not sub.is_open or sub.kind == "problem":
             raise MobileError("รายการนี้ปิดแล้ว" if not sub.is_open else "ใช้ แก้แล้ว กับการแจ้งปัญหา")
         doc = self.document_for(sub)
-        can = getattr(self.state, "can", None)
+        can = (lambda perm: access.can(actor, perm)) if actor is not None else getattr(self.state, "can", None)
         if post and doc.doc_type == "AJ" and can is not None and not can(Perm.DOC_POST_AJ):
             post = False  # a count adjustment is saved by accounting: it waits as a draft
         if doc.lines:
@@ -1474,8 +1492,9 @@ class MobileService:
         self._event("confirmed", sub)
         return doc if doc.lines else None
 
-    def reject(self, sub_id: str, by: str = "คอม") -> None:
+    def reject(self, sub_id: str, by: str = "คอม", reason: str = "") -> None:
         sub = self._submission(sub_id)
+        sub.reason = reason
         sub.status, sub.closed, sub.closed_by = REJECTED, _now(), by
         self.save()
         self._event("rejected", sub)

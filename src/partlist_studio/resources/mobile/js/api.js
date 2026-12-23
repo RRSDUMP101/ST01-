@@ -119,6 +119,11 @@ export function startEvents() {
           const first = since === 0;
           since = ans.version;
           if (!first) store.set({ version: ans.version, kinds: ans.kinds });
+          if (!first && (ans.kinds || []).includes('device')) { // the role or a right of this phone may have changed on the PC
+            const hello = await call('GET', 'hello');
+            local.set('hello', hello);
+            store.set({ hello, device: hello.device });
+          }
         }
         if (local.get('outbox', []).length) await api.flush();
       } catch (e) {

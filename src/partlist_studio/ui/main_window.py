@@ -13,10 +13,12 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineE
 
 from .. import APP_NAME, __version__
 from ..core import access
+from ..core import assistant as brain
 from ..core.access import AccessDenied, Perm
 from ..core.movements import DOC_TYPES
 from . import theme
 from .actions import Actions
+from .assistant import AssistantPanel
 from .palette import Command, CommandPalette
 from .pages.dashboard import DashboardPage
 from .pages.drawings import DrawingsPage
@@ -31,6 +33,7 @@ from .pages.partlist import PartListPage
 from .pages.production import ProductionPage
 from .pages.settings import SettingsPage
 from .pages.stock import StockPage
+from .pages.today import TodayPage
 from .state import AppState
 from .widgets import StepBar, fit_to_screen
 from .work_dialogs import CompareDialog
@@ -38,7 +41,7 @@ from .workflow import STEP_PAGES, next_action, workflow_steps
 
 # The sidebar in the order of the work: start, the 6 steps from the drawing to the store, then the master data
 NAV_GROUPS = [
-    ("", [("dashboard", "▦   ภาพรวม / เริ่มงาน")]),
+    ("", [("dashboard", "▦   ภาพรวม / เริ่มงาน"), ("today", "☑   งานวันนี้ของสโตร์")]),
     ("ขั้นตอนงาน", [
         ("drawings", "①   แบบ 2D (DWG/DXF)"),
         ("parts", "②   Part List"),
@@ -77,7 +80,8 @@ HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
 <tr><td><b>Ctrl+1 … Ctrl+6</b></td><td>ขั้นตอนงาน ① – ⑥</td></tr>
 <tr><td><b>Ctrl+Enter</b></td><td>ทำขั้นต่อไป</td></tr>
 <tr><td><b>Ctrl+N / Ctrl+O / Ctrl+S</b></td><td>งานใหม่ / เปิด / บันทึก</td></tr>
-<tr><td><b>F1</b></td><td>หน้านี้</td></tr>
+<tr><td><b>F1</b></td><td>ผู้ช่วย – พิมพ์ถามวิธีใช้ หรือให้พาทำทีละขั้น</td></tr>
+<tr><td><b>Shift+F1</b></td><td>หน้านี้</td></tr>
 </table>
 <p>ในตาราง: คลิก / Shift / Ctrl เลือกหลายแถว · ดับเบิลคลิกเพื่อแก้ · เอาเมาส์ชี้ปุ่มเพื่อดูคำอธิบาย</p>"""
 
@@ -90,6 +94,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(QSize(760, 480))  # pages scroll when the window is smaller than they want
         fit_to_screen(self, 1360, 840)
         self.setAcceptDrops(True)
+        self._greet = False
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -115,6 +120,12 @@ class MainWindow(QMainWindow):
         self.palette_btn.setToolTip("พิมพ์ชื่อหน้า แท็บ หรือปุ่มที่ต้องการ แล้วกด Enter – ไม่ต้องจำว่าอยู่เมนูไหน")
         self.palette_btn.clicked.connect(self.open_palette)
         sl.addWidget(self.palette_btn)
+        self.help_btn = QPushButton("?   ผู้ช่วย · สอนใช้งาน        F1")
+        self.help_btn.setObjectName("HelpButton")
+        self.help_btn.setCursor(Qt.PointingHandCursor)
+        self.help_btn.setToolTip("ถามวิธีใช้เป็นภาษาไทย หรือให้พาทำทีละขั้น")
+        self.help_btn.clicked.connect(lambda: self.assistant.toggle())
+        sl.addWidget(self.help_btn)
         self.nav = QListWidget()
         self.nav.setObjectName("NavList")
         self.nav.setCursor(Qt.PointingHandCursor)
@@ -132,7 +143,7 @@ class MainWindow(QMainWindow):
             for key, label in entries:
                 item = QListWidgetItem(label)
                 item.setData(Qt.UserRole, key)
-                item.setSizeHint(QSize(200, 35))  # all 12 fit a 1366 x 768 screen without scrolling
+                item.setSizeHint(QSize(200, 32))  # all 13 fit a 1366 x 768 screen without scrolling
                 if key in STEP_KEYS:
                     item.setToolTip(f"{label.split('   ', 1)[-1]}  (Ctrl+{STEP_KEYS.index(key)})")
                 self.nav.addItem(item)
@@ -167,6 +178,7 @@ class MainWindow(QMainWindow):
         self.pages["express"] = ExpressPage(self.state, self.actions, self.pages["stock"], self.pages["sheets"])
         self.mobile_hub = MobileHub(self.state)
         self.pages["mobile"] = MobilePage(self.state, self.actions, self.mobile_hub)
+        self.pages["today"] = TodayPage(self.state, self.actions, self.mobile_hub, self.pages)
         self.pages["settings"] = SettingsPage(self.state)
         # each page in a scroll area: a page taller or wider than the window (a laptop at 125-150 %) scrolls,
         # instead of making the window bigger than the screen and its bottom buttons unreachable
@@ -184,7 +196,7 @@ class MainWindow(QMainWindow):
 
         self._build_menu()
         self._build_shortcuts()
-        self.statusBar().showMessage("พร้อมใช้งาน · Ctrl+K ค้นหาคำสั่ง · F1 วิธีใช้และปุ่มลัด")
+        self.statusBar().showMessage("พร้อมใช้งาน · Ctrl+K ค้นหาคำสั่ง · F1 ผู้ช่วย ถามวิธีใช้ได้")
         self.state.message.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.state.partlist_changed.connect(self._update_title)
         self._update_title()
@@ -193,7 +205,9 @@ class MainWindow(QMainWindow):
                        self.state.ledger_changed, self.state.stock_changed):
             signal.connect(self._steps_changed)
         self.refresh_steps()
-        self.pages["mobile"].refresh()  # the badge of the inbox in the sidebar
+        self.pages["mobile"].refresh()  # the badges in the sidebar
+        self.pages["today"].refresh()
+        self.assistant = AssistantPanel(self)
         self._setup_users()
         if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto"):
             QTimer.singleShot(800, self._start_mobile)
@@ -206,6 +220,7 @@ class MainWindow(QMainWindow):
         self.user_btn.clicked.connect(self.lock)
         self.statusBar().addPermanentWidget(self.user_btn)
         self.state.actor_changed.connect(self._show_user)
+        self.state.actor_changed.connect(lambda *_a: QTimer.singleShot(400, self.assistant.welcome) if self._greet else None)
         self._show_user()
         self._last_input = time.monotonic()
         self._last_cursor = QCursor.pos()
@@ -220,6 +235,11 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, lambda: QMessageBox.warning(self, "ข้อมูลของโปรแกรม", "\n\n".join(problems)))
         if self.state.signin_on:
             QTimer.singleShot(200, self.lock)
+
+    def welcome(self) -> None:
+        """Called once the window is up: greets a person who has not used the program before (also when they sign in later)."""
+        self._greet = True
+        self.assistant.welcome()
 
     def _show_user(self) -> None:
         a = self.state.actor
@@ -366,8 +386,12 @@ class MainWindow(QMainWindow):
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
         help_menu = self.menuBar().addMenu("ช่วยเหลือ")
-        act = QAction("วิธีใช้ย่อ และปุ่มลัด", self)
+        act = QAction("ผู้ช่วย · สอนใช้งานทีละขั้น", self)
         act.setShortcut(QKeySequence("F1"))
+        act.triggered.connect(lambda: self.assistant.toggle())
+        help_menu.addAction(act)
+        act = QAction("วิธีใช้ย่อ และปุ่มลัด", self)
+        act.setShortcut(QKeySequence("Shift+F1"))
         act.triggered.connect(self.show_help)
         help_menu.addAction(act)
         act = QAction("ค้นหาคำสั่ง…", self)
@@ -416,7 +440,7 @@ class MainWindow(QMainWindow):
                                        lambda k=key, t=tabs, i=i: (self.go(k), t.setCurrentIndex(i))))
             for btn in page.findChildren(QPushButton):
                 text = btn.text().replace("&&", "&").strip()
-                if not text or btn.objectName() in ("Step", "Stepper") or text.startswith("ไป ›") or len(text) < 3:
+                if not text or btn.objectName() in ("Step", "Stepper", "TodayTile", "HelpButton") or text.startswith("ไป ›") or len(text) < 3:
                     continue
                 tab = next((i for i in range(tabs.count()) if tabs.widget(i).isAncestorOf(btn)), -1) if tabs else -1
                 where = f"หน้า {titles[key]}" + (f" › {tabs.tabText(tab).replace('&&', '&')}" if tab >= 0 else "")
@@ -434,6 +458,8 @@ class MainWindow(QMainWindow):
                 seen.add((title, where))
                 out.append(Command(title, where, lambda k=key, t=tabs, i=tab, b=btn: self._run_button(k, t, i, b),
                                    detail=tip))
+        out += [Command(f"สอนวิธี: {t.title}", "ผู้ช่วย พาทำทีละขั้น", lambda k=t.key: self.assistant.lead(brain.topic(k)))
+                for t in brain.TOPICS]
         return out
 
     def _run_button(self, key: str, tabs, index: int, target) -> None:

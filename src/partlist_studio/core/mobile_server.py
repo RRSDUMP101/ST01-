@@ -461,6 +461,10 @@ class _Handler(_Base):
             "mine": lambda: s.my_submissions(device),
             "docs": lambda: s.docs(int(q.get("limit") or 40)),
             "doc": lambda: s.doc(q.get("no", "")),
+            "locations": lambda: s.locations(q.get("q", ""), int(q.get("limit") or 40)),
+            "today": s.today,
+            "assistant": lambda: s.assistant(device, q.get("q", ""), q.get("topic", ""), q.get("page", "")),
+            "inbox": lambda: s.inbox_item(device, q.get("id", "")),
             "part": lambda: s.part_track(q.get("job", ""), q.get("index")),
         }
         posts = {
@@ -477,6 +481,9 @@ class _Handler(_Base):
             "profile": lambda: s.update_profile(device, b.get("name", ""), b.get("station")),
             "photo": lambda: s.save_photo(device, b.get("code", ""), b.get("data", "")),
             "countsample": lambda: s.save_count_sample(device, b.get("data", ""), b.get("info") or {}),
+            "location": lambda: s.set_location(device, b.get("location", ""), b.get("codes") or [], b.get("new_ok") is True),
+            "confirm": lambda: s.confirm_from_phone(device, b.get("id", ""), b.get("short_ok") is True),
+            "reject": lambda: s.reject_from_phone(device, b.get("id", ""), b.get("reason", "")),
             "stockdoc": lambda: s.submit_doc(device, b.get("doc_type", ""), b.get("lines") or [], b.get("job_no", ""),
                                              b.get("note", "")),
         }

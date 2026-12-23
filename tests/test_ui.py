@@ -1713,3 +1713,67 @@ def test_windows_fit_a_small_screen(window, app):
         window.go(key)
         app.processEvents()
         assert window.width() <= 1000 and window.height() <= 600, key  # the page scrolls, the window stays
+
+
+def test_store_today_page_does_what_it_shows(window, app, monkeypatch):
+    """งานวันนี้ของสโตร์: every tile opens its rows, the button goes to the right place, the badge counts the work."""
+    from partlist_studio.core.models import Part
+    from partlist_studio.core.production import job_from_parts
+    from partlist_studio.core.stock import StockItem, StockList
+    from partlist_studio.ui.pages import mobile as mobile_mod
+    from partlist_studio.ui.pages import today as today_mod
+
+    state = window.state
+    state.add_stock_source("ไฟล์นับสต๊อค", StockList(items=[
+        StockItem(code="Q-1", name="เสา (ซ้าย)", unit="ต้น", on_hand=4), StockItem(code="Q-2", name="ปะกับ", unit="ชิ้น", on_hand=9)],
+        has_quantities=True))
+    job = job_from_parts("SO-T1", [Part(item_no="1", part_no="Q-1", name="เสา (ซ้าย)", qty=1),
+                                   Part(item_no="2", part_no="Q-3", name="คาน", qty=1)], 2, state.stock, True)
+    state.jobs = [job]
+    make = next(p for p in job.parts if p.code == "Q-3")
+    for step in make.route:
+        job.record(make, step, make.to_make)
+    state.save_jobs()
+    window.go("today")
+    page = window.pages["today"]
+    page.refresh()
+    s = window.mobile_hub.service
+    phone, _t = s.pair(s.new_pair_code(role="store"), "แอน")
+    sub = s.submit_doc(phone, "PD", [{"code": "Q-1", "qty": 1}])
+    page.refresh()
+    assert {k: d["count"] for k, d in page.data.items() if d["count"]}.keys() >= {"confirm", "pick", "receive", "place"}
+    assert any("งานวันนี้ของสโตร์  (" in window.nav.item(r).text() for r in range(window.nav.count()))
+    page.show_section("confirm")
+    page.run()
+    mobile = window.pages["mobile"]
+    assert window.current_page() == "mobile" and mobile._selected_sub().id == sub["id"]
+    # the right to confirm on that phone: asked, kept, shown
+    monkeypatch.setattr(mobile_mod.QMessageBox, "question", lambda *a, **k: mobile_mod.QMessageBox.Yes)
+    mobile.devices.selectRow(0)
+    mobile.toggle_confirm()
+    assert s.data.devices[0].may_confirm and mobile.devices.item(0, 6).text() == "ได้"
+    s.confirm_from_phone(s.data.devices[0], sub["id"])
+    assert next(i for i in state.stock.items if i.code == "Q-1").on_hand == 3
+    assert {"device.confirm_right", "phone.confirm"} <= {r["action"] for r in state.audit.records()}
+    page.show_section("receive")
+    page.run()
+    doc = window.pages["movements"].doc
+    assert window.current_page() == "movements" and doc.doc_type == "FR" and doc.job == "SO-T1"
+    page.refresh()
+    assert page.data["receive"]["rows"][0]["waiting"] and page.data["draft"]["count"] == 1
+    page.show_section("receive")
+    page.run()  # again: the same draft, not a second one
+    assert sum(d.doc_type == "FR" for d in state.ledger.docs) == 1
+    page.show_section("pick")
+    page.run()
+    assert window.current_page() == "production" and window.pages["production"]._job().job_no == "SO-T1"
+    window.go("today")
+    page.show_section("place")
+    n = page.data["place"]["count"]
+    page.table.selectAll()
+    monkeypatch.setattr(today_mod.QInputDialog, "getItem", lambda *a, **k: ("p-post-01", True))
+    page.run()
+    page.refresh()
+    assert n and page.data["place"]["count"] == 0 and state.catalog.location_of("Q-1") == "P-POST-01"
+    page.show_section("low")
+    assert page.table.rowCount() == page.data["low"]["count"]

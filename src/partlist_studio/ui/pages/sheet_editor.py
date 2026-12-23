@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import laser, nesting
+from ...core.smart_search import find as find_rows
 from ..widgets import button, fit_to_screen, table
 
 PIECE = QColor("#F28C28")
@@ -485,8 +486,8 @@ class SheetEditor(QDialog):
 
     # ---- adding pieces ------------------------------------------------------------------------------------------
     def _fill_flats(self, *_args) -> None:
-        text = self.search.text().strip().lower()
-        self._shown_flats = [f for f in self.flats if not text or text in f"{f.code} {f.name}".lower()]
+        found = find_rows(self.search.text(), [(f.code, f.name) for f in self.flats])
+        self._shown_flats = [self.flats[i] for i, _s in found]
         self._filling = True
         self.flat_table.setRowCount(len(self._shown_flats))
         for r, f in enumerate(self._shown_flats):

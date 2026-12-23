@@ -131,12 +131,49 @@ QMainWindow, QDialog, #Content {{ background: {BG}; }}
 QPushButton#PaletteButton {{ background: {NAVY_DARK}; color: #9FB3CC; border: 1px solid #22344C; border-radius: 8px;
     padding: 6px 12px; margin: 0 10px 8px 10px; text-align: left; font-size: 12px; }}
 QPushButton#PaletteButton:hover {{ color: white; border-color: #3A5A80; }}
+QPushButton#HelpButton {{ background: {ACCENT}; color: white; border: none; border-radius: 8px; font-weight: 600;
+    padding: 7px 12px; margin: 0 10px 8px 10px; text-align: left; font-size: 12px; }}
+QPushButton#HelpButton:hover {{ background: #D9771A; color: white; }}
+#AssistantPanel {{ background: {CARD}; border: none; border-left: 1px solid #C6D0DD; }}
+#AssistantHead {{ background: {NAVY}; }}
+#AssistantTitle {{ color: white; font-size: 16px; font-weight: 700; }}
+QPushButton#AssistantHeadBtn {{ background: transparent; border: none; color: #DCE7F3; padding: 5px 9px; }}
+QPushButton#AssistantHeadBtn:hover {{ color: white; background: {NAVY_DARK}; }}
+#AssistantScroll, #AssistantBody {{ background: {CARD}; }}
+#AssistantBig {{ font-size: 18px; font-weight: 700; color: {NAVY_DEEP}; }}
+#AssistantSay {{ font-size: 13px; }}
+#AssistantStep {{ font-size: 13px; padding: 3px 0; }}
+#AssistantSmall {{ color: {MUTED}; font-size: 11px; }}
+#AssistantHeading {{ font-weight: 700; color: {NAVY}; padding-top: 8px; }}
+#AssistantAsked {{ background: #E7EEF7; border-radius: 10px; padding: 8px 12px; }}
+QPushButton#AssistantChoice, QPushButton#AssistantDone {{ text-align: left; padding: 9px 12px; font-size: 13px; }}
+QPushButton#AssistantChoice:hover {{ background: #F1F6FC; }}
+QPushButton#AssistantDone {{ color: #20794A; background: #F0FAF4; border-color: #CFEBDA; }}
+QPushButton#AssistantMain {{ background: {ACCENT}; color: white; border: none; font-weight: 700; padding: 10px 14px; font-size: 14px; }}
+QPushButton#AssistantMain:hover {{ background: #D9771A; color: white; }}
+QPushButton#AssistantLink {{ background: transparent; border: none; color: {NAVY}; text-align: left; padding: 4px 0; }}
+QPushButton#AssistantLink:hover {{ color: {ACCENT}; }}
+QProgressBar#AssistantBar {{ background: #E6EBF2; border: none; border-radius: 3px; }}
+QProgressBar#AssistantBar::chunk {{ background: #2E9E5B; border-radius: 3px; }}
+#GuideBubble {{ background: {CARD}; border: 2px solid {ACCENT}; border-radius: 12px; }}
+#GuideCount {{ color: {MUTED}; font-size: 11px; }}
+#GuideText {{ font-size: 14px; font-weight: 600; color: {NAVY_DEEP}; }}
+#GuideNote {{ color: #B4610F; font-size: 12px; }}
+QPushButton#GuideClose {{ border: none; background: transparent; color: {MUTED}; padding: 2px 8px; }}
 #StepBar {{ background: white; border-bottom: 1px solid #DDE3EC; }}
 QPushButton#Step {{ background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 4px 12px;
     color: {MUTED}; text-align: left; font-size: 12px; }}
 QPushButton#Step:hover {{ background: #EEF2F7; }}
 QPushButton#Step[step="wait"] {{ color: #B4610F; border: 1px solid #F3C99B; background: #FFF7EE; }}
 QPushButton#Step[step="current"] {{ color: white; background: {NAVY}; border: 1px solid {NAVY}; font-weight: 600; }}
+QPushButton#TodayTile {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 10px; padding: 10px 14px; text-align: left;
+    font-size: 13px; font-weight: 600; min-width: 128px; color: {MUTED}; }}
+QPushButton#TodayTile[tone="warn"] {{ color: #B4610F; background: #FFF7EE; }}
+QPushButton#TodayTile[tone="bad"] {{ color: #C23030; background: #FDF1F1; }}
+QPushButton#TodayTile[tone="info"], QPushButton#TodayTile[tone="muted"] {{ color: {NAVY}; }}
+QPushButton#TodayTile[tone="ok"] {{ color: #20794A; background: #F0FAF4; }}
+QPushButton#TodayTile:hover {{ border-color: {NAVY}; }}
+QPushButton#TodayTile:checked {{ border: 2px solid {NAVY}; padding: 9px 13px; }}
 #StepArrow {{ color: #B0B8C4; font-size: 16px; padding: 0 2px; }}
 
 #PageTitle {{ font-size: 20px; font-weight: 700; color: {NAVY_DEEP}; }}

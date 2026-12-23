@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from ...core import steel
 from ...core.movements import DocLine
 from ...core.stock import _key
+from ...core.smart_search import find as find_rows
 from ..state import AppState
 from ..widgets import StatusChipRow, button, empty_hint, fill, fit_to_screen, selected_rows, table
 
@@ -117,7 +118,6 @@ class SteelTab(QWidget):
     def _show(self) -> None:
         kind = KINDS.get(self.kind.currentText())
         family = self.family.currentData()
-        words = self.search.text().strip().lower().split()
         shown = []
         for s in self.lines:
             if kind == "need" and s.status not in NEED:
@@ -126,11 +126,9 @@ class SteelTab(QWidget):
                 continue
             if family and s.family != family:
                 continue
-            text = f"{s.item.code} {s.item.name} {s.thickness:g} มม. t{s.thickness:g}".lower()
-            if words and not all(w in text for w in words):
-                continue
             shown.append(s)
-        self._shown = shown
+        found = find_rows(self.search.text(), [(s.item.code, s.item.name, f"{s.thickness:g} มม. t{s.thickness:g}") for s in shown])
+        self._shown = shown = [shown[i] for i in sorted(i for i, _s in found)]
         fill(self.table, steel.rows(shown), status_col=steel.HEADERS.index("สถานะ"))
         counts: dict[str, int] = {}
         for s in self.lines:

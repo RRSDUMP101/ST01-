@@ -1,8 +1,9 @@
-// เบิก / รับ สต็อก: ask for an issue (PD / OU) or a receipt (RR / FR) from the phone - the store confirms it on the PC,
-// which posts the document (or keeps it as a draft). The documents of the PC can be looked at too.
+// เบิก / รับ สต็อก: ask for an issue (PD / OU) or a receipt (RR / FR) from the phone - the store confirms it on the PC, or
+// on a phone that was given the right, which posts the document (or keeps it as a draft). The documents of the PC can be looked at too.
 import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { Button, Card, Chip, Empty, KV, Loader, Page, Section, Seg, StatusChip, Stepper } from '../ui.js';
+import { openConfirm } from './today.js';
 import { feedback, go, html, local, num, store, timeAgo, toast, useEffect, useState } from '../lib.js';
 
 const OUT = ['PD', 'OU'];
@@ -12,7 +13,7 @@ function draftOf() { return { ...EMPTY, ...(local.get('docDraft', null) || {}) }
 
 export function DocsScreen({ route }) {
   const [tab, setTab] = useState(route.params.tab || 'new');
-  return html`<${Page} title="เบิก / รับ สต็อก" sub="ส่งให้สโตร์ยืนยันที่คอม แล้วบันทึกเอกสาร" backTo="stock">
+  return html`<${Page} title="เบิก / รับ สต็อก" sub="ส่งให้สโตร์ยืนยัน แล้วระบบบันทึกเอกสาร" backTo="stock">
     <${Seg} options=${[['new', 'สร้างใบเบิก / รับ'], ['mine', 'ที่ส่งแล้ว'], ['docs', 'เอกสารในคอม']]} value=${tab} onChange=${setTab} />
     ${tab === 'new' ? html`<${NewDoc} route=${route} onSent=${() => setTab('mine')} />`
       : tab === 'mine' ? html`<${Mine} />` : html`<${PcDocs} />`}
@@ -59,7 +60,7 @@ function NewDoc({ route, onSent }) {
       const ans = await api.change('stockdoc', { doc_type: draft.type, job_no: draft.job, note: draft.note,
         lines: draft.lines.map((l) => ({ code: l.code, qty: l.qty, note: l.note || '' })) }, `${types[draft.type]} ${draft.lines.length} รายการ`);
       feedback.ok();
-      toast(ans.queued ? 'ยังส่งไม่ได้ – เก็บไว้ส่งเองเมื่อเชื่อมต่อได้' : 'ส่งให้สโตร์แล้ว – รอยืนยันที่คอม', 'ok', 3200);
+      toast(ans.queued ? 'ยังส่งไม่ได้ – เก็บไว้ส่งเองเมื่อเชื่อมต่อได้' : 'ส่งให้สโตร์แล้ว – รอยืนยัน', 'ok', 3200);
       setDraft({ ...EMPTY, type: draft.type });
       onSent();
     } catch (e) {
@@ -100,7 +101,7 @@ function NewDoc({ route, onSent }) {
     <input class="input" placeholder="หมายเหตุ (ถ้ามี)" value=${draft.note} onInput=${(e) => setDraft({ ...draft, note: e.target.value })} />
     <${Button} size="xl" block icon="send" disabled=${busy || !draft.lines.length || (store.state.device || {}).role === 'viewer'} onClick=${send}>
       ส่ง${(types[draft.type] || '').replace(/\s*\(.*\)$/, '')} ${draft.lines.length} รายการ</${Button}>
-    <p class="muted small">สโตร์ยืนยันที่คอม (หน้า มือถือ & AR → งานจากมือถือ) แล้วระบบบันทึกเอกสาร ${draft.type} ให้ – ยอดสต็อกเปลี่ยนเมื่อยืนยันแล้ว</p>
+    <p class="muted small">สโตร์ยืนยันที่คอม หรือบนมือถือเครื่องที่ได้รับสิทธิ์ แล้วระบบบันทึกเอกสาร ${draft.type} ให้ – ยอดสต็อกเปลี่ยนเมื่อยืนยันแล้ว</p>
   </div>`;
 }
 
@@ -110,9 +111,10 @@ function Mine() {
     const docs = rows.filter((s) => s.kind === 'doc');
     return docs.length ? docs.map((s) => html`<${Card}>
       <div class="row-between"><b>${s.summary}</b><${StatusChip} status=${s.status} /></div>
-      <div class="muted small">${timeAgo(s.created)}${s.doc_no ? ` · เอกสาร ${s.doc_no}` : ''}${s.text ? ` · ${s.text}` : ''}</div>
+      <div class="muted small">${timeAgo(s.created)}${s.doc_no ? ` · เอกสาร ${s.doc_no}` : ''}${s.text ? ` · ${s.text}` : ''}${s.reason ? ` · เหตุผล: ${s.reason}` : ''}</div>
       <div class="chips-row tight">${s.lines.slice(0, 6).map((l) => html`<${Chip}>${l.code} × ${num(l.qty)}</${Chip}>`)}</div>
       ${s.doc_no ? html`<button class="link" onClick=${() => go(`docs/${encodeURIComponent(s.doc_no)}`)}>ดูเอกสาร</button>` : null}
+      ${s.is_open && (store.state.device || {}).can_confirm ? html`<${Button} size="sm" kind="secondary" icon="check" onClick=${() => openConfirm(s.id, state.reload)}>ตรวจและยืนยัน</${Button}>` : null}
     </${Card}>`) : html`<${Empty} icon="send" title="ยังไม่ได้ส่งใบเบิก / รับ" />`;
   }}</${Loader}>`;
 }

@@ -50,8 +50,84 @@ async function waitFor(page, fn, ms = 12000) {
   const { ctx, page } = await open();
   await page.goto(`${info.app}#/home`);
   check(await waitFor(page, () => document.querySelectorAll('.stat').length === 4), 'home: four numbers of today');
+  // ผู้ช่วย: greets once, answers a question, leads through the real buttons
+  check(await waitFor(page, () => !!document.querySelector('.first-time')), 'assistant: greets a phone used for the first time');
+  await page.click('.first-row .link');
   await sleep(800);
   await shot(page, 'm1_home');
+  await page.click('.avatar.ask');
+  check(await waitFor(page, () => document.querySelectorAll('.assist-row').length >= 3), 'assistant: what this phone does most');
+  await page.fill('.assist-ask input', 'เบิกของยังไง');
+  await page.keyboard.press('Enter');
+  check(await waitFor(page, () => document.querySelectorAll('.assist-body ol li').length === 3), 'assistant: a question in Thai → steps');
+  await sleep(400);
+  await shot(page, 'm20_assistant');
+  await page.getByRole('button', { name: 'พาทำทีละขั้น' }).click();
+  check(await waitFor(page, () => location.hash.startsWith('#/docs') && !!document.querySelector('.coach-ring')), 'assistant: frames the button of step 1');
+  await sleep(600);
+  await shot(page, 'm21_coach');
+  await page.getByRole('button', { name: 'เบิกไปผลิต' }).first().click();
+  check(await waitFor(page, () => /ขั้นที่ 2 จาก 3/.test(document.querySelector('.coach').innerText)), 'assistant: pressed → the next step by itself');
+  await page.click('.coach-top button');
+  const lost = await page.evaluate(async () => {
+    const { lead, findTarget } = await import('/js/assistant.js');
+    const { api } = await import('/js/api.js');
+    const out = [];
+    for (const key of ['record', 'scrap', 'find_item', 'issue', 'receive_buy', 'receive_made', 'count', 'pick', 'confirm', 'minmax', 'check', 'problem']) {
+      const topic = await api.get('assistant', { topic: key });
+      const at = topic.steps.findIndex((s) => s.route && s.find);
+      lead({ ...topic, steps: topic.steps.slice(at, at + 1) });
+      let ok = false;
+      for (let i = 0; i < 24 && !ok; i += 1) {
+        await new Promise((r) => setTimeout(r, 250));
+        ok = !!document.querySelector('.coach-ring') && !!findTarget(topic.steps[at].find) && location.hash.startsWith(`#/${topic.steps[at].route.split('?')[0]}`);
+      }
+      if (!ok) out.push(`${key}: ${topic.steps[at].find}`);
+      const x = document.querySelector('.coach-top button');
+      if (x) x.click();
+    }
+    return out;
+  });
+  check(!lost.length, `assistant: every first step is on its screen ${lost.join(' · ')}`);
+  await go(page, 'home');
+  // งานวันนี้ของสโตร์: the card of the home screen, the page, confirming what another phone sent
+  check(await waitFor(page, () => !!document.querySelector('.today-card')), 'home: the card of the store');
+  page.on('dialog', (d) => d.accept());
+  await page.click('.today-card');
+  check(await waitFor(page, () => document.querySelectorAll('.today-sec').length === 7), 'today: seven kinds of work');
+  await sleep(500);
+  await shot(page, 'm16_today');
+  await page.click('#td-confirm .item-row');
+  check(await waitFor(page, () => document.querySelectorAll('.confirm-sheet .item-row').length === 2), 'confirm: the lines with the balance before and after');
+  check(/6 → 4/.test(await page.innerText('.confirm-sheet')), 'confirm: 6 → 4 of the post');
+  await sleep(500);
+  await shot(page, 'm17_confirm');
+  await page.getByRole('button', { name: 'ยืนยัน บันทึกเอกสาร' }).click();
+  check(await waitFor(page, () => document.querySelector('#td-express .item-row') && !document.querySelector('#td-confirm .item-row')), 'confirm: posted, now it waits for Express');
+  // ตำแหน่งเก็บ: a part without the camera, then the slot itself
+  await go(page, 'stock/item/RRS-A-127');
+  await page.getByRole('button', { name: /ตั้งตำแหน่งเก็บ|ย้ายช่อง/ }).click();
+  await page.fill('.place-sheet input', 'fix 5');
+  check(await waitFor(page, () => (document.querySelector('.slot-list .item-row b') || {}).innerText === 'P-FIX-05'), 'slot: found by typing "fix 5"');
+  await sleep(400);
+  await shot(page, 'm18_place');
+  await page.click('.slot-list .item-row');
+  check(await waitFor(page, () => (document.querySelector('.loc-big') || {}).innerText.trim() === 'P-FIX-05'), 'slot: the item page shows its new slot');
+  await sleep(500);
+  await go(page, 'scan?mode=place', 500);
+  check(await waitFor(page, () => !!document.querySelector('.arc.tap'), 15000), 'slot: labels of the shelf can be chosen');
+  await page.click('.arc.tap');
+  check(await waitFor(page, () => /P-POST/.test((document.querySelector('.place-head b') || {}).innerText || '')), 'slot: the slot of the label is chosen');
+  await page.getByRole('button', { name: /เลือกจากรายการ/ }).click();
+  await page.fill('.place-sheet input', 'ตะขอ ฝาท้าย');
+  check(await waitFor(page, () => (document.querySelector('.slot-list .item-row b') || {}).innerText === 'RRS-A-033'), 'slot: a part found by words');
+  await page.click('.slot-list .item-row');
+  check(await waitFor(page, () => !!document.querySelector('.ar-panel .placed .mini-row')), 'slot: the part is in the list of the slot');
+  await page.click('.sheet-head .icon-btn');
+  await sleep(500);
+  await shot(page, 'm19_place_scan');
+  await page.locator('.ar-panel .placed .link').click();
+  check(await waitFor(page, () => !document.querySelector('.ar-panel .placed .mini-row')), 'slot: taken back');
   await go(page, 'prod');
   check(await waitFor(page, () => document.querySelectorAll('.queue-card').length > 0), 'production: queue of the station');
   await shot(page, 'm2_queue');

@@ -14,6 +14,7 @@ from ...core.movements import (DOC_TYPES, HISTORY_HEADERS, ST_CANCELLED, ST_DRAF
 from ...core import express_out
 from ...core.access import AccessDenied, Perm
 from ...core.production import RAW_HEADERS, RawUse, mark_document, suggest_raw_uses
+from ...core.smart_search import find as find_rows
 from ...core.stock import find_by_code
 from ..state import AppState
 from ..widgets import PageHeader, button, empty_hint, fill, selected_rows, table
@@ -189,6 +190,17 @@ class MovementsPage(QWidget):
             self.docs.selectRow(0)
         else:
             self._show_doc(None)
+
+    def open_doc(self, doc_no: str) -> None:
+        """Show one document (from another page), whatever the filter was."""
+        if all(self.docs.item(r, 0).text() != doc_no for r in range(self.docs.rowCount())):
+            self.filter.setCurrentIndex(0)
+            self.refresh()
+        self.tabs.setCurrentIndex(0)
+        for r in range(self.docs.rowCount()):
+            if self.docs.item(r, 0).text() == doc_no:
+                self.docs.selectRow(r)
+                self.docs.scrollToItem(self.docs.item(r, 0))
 
     def _doc_selected(self) -> None:
         rows = selected_rows(self.docs)
@@ -416,16 +428,10 @@ class MovementsPage(QWidget):
             self.state.notify(f"บันทึก {Path(path).name} แล้ว")
 
     def _movements(self):
-        text = self.search.text().strip().lower()
         kind = self.type_filter.currentText()
-        out = []
-        for m in self.state.ledger.movements:
-            if kind != "ทุกประเภท" and m.doc_type != kind:
-                continue
-            if text and not any(text in (v or "").lower() for v in (m.code, m.name, m.doc_no, m.job, m.express_no)):
-                continue
-            out.append(m)
-        return out
+        out = [m for m in self.state.ledger.movements if kind == "ทุกประเภท" or m.doc_type == kind]
+        found = find_rows(self.search.text(), [(m.code, m.name, m.doc_no, m.job, m.express_no) for m in out])
+        return [out[i] for i in sorted(i for i, _s in found)]  # in the order of time
 
     def show_history(self) -> None:
         fill(self.history, history_rows(list(reversed(self._movements()))))

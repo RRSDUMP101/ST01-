@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QComboBox, QStyledItemDelegate
 from ..core.dwg_io import MATERIAL_CHOICES, set_part_material, set_part_thickness
 from ..core.models import (COLUMN_KEYS, COLUMN_LABELS, COMMON_THICKNESS, NUMERIC_COLUMNS, PROCESSES, STATUSES, UNITS,
                            Part, PartList, to_number)
+from ..core.smart_search import Matcher, matcher_for
 from ..core.stock import STOCK_KEYS, STOCK_LABELS, STOCK_NUMERIC, REQUIREMENT_HEADERS, RequirementLine, StockItem, \
     StockList, requirement_row
 from . import theme
@@ -174,12 +175,39 @@ class PartTableModel(QAbstractTableModel):
         self.endResetModel()
 
 
-class PartFilterProxy(QSortFilterProxyModel):
+class SmartFilterProxy(QSortFilterProxyModel):
+    """Rows found with the search of the program (core/smart_search.py): words in any order, without dashes."""
+
+    def __init__(self, parent=None, columns: list[int] | None = None):
+        super().__init__(parent)
+        self.columns = columns  # looked at (None = all)
+        self.query = ""
+        self.matcher = Matcher("")
+
+    def _fields(self, row: int) -> list[str]:
+        model = self.sourceModel()
+        columns = self.columns if self.columns is not None else range(model.columnCount())
+        return [str(model.index(row, c).data(Qt.DisplayRole) or "") for c in columns]
+
+    def set_query(self, text: str) -> None:
+        self.query = (text or "").strip()
+        model = self.sourceModel()
+        rows = (self._fields(r) for r in range(model.rowCount())) if model is not None else ()
+        self.matcher = matcher_for(self.query, rows)
+        self.invalidateFilter()
+
+    def setSourceModel(self, model):  # noqa: N802
+        super().setSourceModel(model)
+        model.modelReset.connect(lambda: self.set_query(self.query) if self.query else None)
+
+    def filterAcceptsRow(self, row, parent):  # noqa: N802
+        return not self.matcher or self.matcher(self._fields(row)) > 0
+
+
+class PartFilterProxy(SmartFilterProxy):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.status = ""
-        self.setFilterCaseSensitivity(Qt.CaseInsensitive)
-        self.setFilterKeyColumn(-1)
 
     def set_status(self, status: str) -> None:
         self.status = status

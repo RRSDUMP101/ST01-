@@ -41,7 +41,7 @@ export function PickJobScreen({ route }) {
       const ans = await api.change('pick', { job_no: s.job_no, lines }, `หยิบของ ${s.job_no}`);
       pickSession.clear();
       feedback.ok();
-      toast(ans.queued ? 'เก็บรายการหยิบไว้ ส่งให้เมื่อเชื่อมต่อได้' : 'ส่งรายการหยิบแล้ว – สโตร์ยืนยันที่คอม แล้วระบบออกใบ PD ให้', 'ok', 4200);
+      toast(ans.queued ? 'เก็บรายการหยิบไว้ ส่งให้เมื่อเชื่อมต่อได้' : 'ส่งรายการหยิบแล้ว – สโตร์ยืนยันแล้วระบบออกใบ PD ให้', 'ok', 4200);
       state.reload();
     } catch (e) {
       feedback.error();

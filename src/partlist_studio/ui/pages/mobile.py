@@ -35,6 +35,7 @@ from ...core import certs
 from ...core import tunnel as tunnels
 from ...core.access import AccessDenied, Perm
 from ...core.mobile import KIND_NAMES, ROLES
+from ...core.mobile_store import CONFIRM_ROLES
 from ...core.production import STEPS
 from ...core.qr import location_payload
 from ...core.store_map import Rack, parse_location, racks_from_locations
@@ -421,6 +422,10 @@ class MobilePage(QWidget):
         self.station_btn = button("ตั้งสถานี…", tooltip="สถานีที่คนนี้ทำงาน (คิวของฉันในหน้าแรกของแอป)")
         self.station_btn.clicked.connect(self.change_station)
         row.addWidget(self.station_btn)
+        self.right_btn = button("ให้ / ถอนสิทธิ์ยืนยัน", tooltip="เครื่องที่มีสิทธิ์ยืนยันใบเบิก / รับ / หยิบ บนมือถือได้ (บทบาทสโตร์ / วางแผน) – "
+                                "ใบปรับยอดจากการนับยังยืนยันที่คอมเท่านั้น")
+        self.right_btn.clicked.connect(self.toggle_confirm)
+        row.addWidget(self.right_btn)
         self.revoke_btn = button("ยกเลิกสิทธิ์ / คืนสิทธิ์", tooltip="เครื่องที่ถูกยกเลิกใช้แอปไม่ได้จนกว่าจะคืนสิทธิ์")
         self.revoke_btn.clicked.connect(self.toggle_revoke)
         row.addWidget(self.revoke_btn)
@@ -429,7 +434,8 @@ class MobilePage(QWidget):
         row.addWidget(self.remove_btn)
         row.addStretch(1)
         lay.addLayout(row)
-        self.devices = table(["ชื่อ", "บทบาท", "สถานี", "ใช้ล่าสุด", "IP", "จับคู่เมื่อ", "สถานะ"], [180, 150, 90, 140, 120, 140])
+        self.devices = table(["ชื่อ", "บทบาท", "สถานี", "ใช้ล่าสุด", "IP", "จับคู่เมื่อ", "ยืนยันบนมือถือ", "สถานะ"],
+                             [150, 125, 70, 130, 105, 130, 110])
         empty_hint(self.devices, "ยังไม่มีมือถือที่จับคู่ – สแกน QR ในแท็บ เชื่อมต่อมือถือ")
         self.devices.itemSelectionChanged.connect(self._device_buttons)
         lay.addWidget(self.devices, 1)
@@ -605,7 +611,7 @@ class MobilePage(QWidget):
 
     def _fill_devices(self) -> None:
         devices = self.hub.service.data.devices
-        rows = [[d.name, ROLES.get(d.role, d.role), d.station or "-", _when(d.last_seen), d.last_ip, _when(d.created),
+        rows = [[d.name, ROLES.get(d.role, d.role), d.station or "-", _when(d.last_seen), d.last_ip, _when(d.created), "ได้" if d.may_confirm else "-",
                  "ยกเลิกสิทธิ์" if d.revoked else "ใช้งาน"] for d in devices]
         selected = {devices[r].id for r in selected_rows(self.devices) if r < len(devices)} if self.devices.rowCount() else set()
         fill(self.devices, rows, data=[d.id for d in devices])
@@ -618,6 +624,8 @@ class MobilePage(QWidget):
         on = bool(selected_rows(self.devices))
         for b in (self.role_btn, self.station_btn, self.revoke_btn, self.remove_btn):
             b.setEnabled(on)
+        d = self._device()
+        self.right_btn.setEnabled(d is not None and d.role in CONFIRM_ROLES and not d.revoked)
 
     def _subs(self) -> list:
         subs = list(reversed(self.hub.service.data.inbox))
@@ -778,6 +786,28 @@ class MobilePage(QWidget):
         if ok:
             self.hub.service.set_device(d.id, station="" if name == options[0] else name)
 
+    def toggle_confirm(self) -> None:
+        """This phone may confirm เบิก / รับ / หยิบ itself - given and taken here only."""
+        d = self._device()
+        if d is None or not self._allowed(Perm.DEVICE_ADMIN):
+            return
+        give = not d.can_confirm
+        if give and QMessageBox.question(self, "ให้สิทธิ์ยืนยัน", f"ให้ {d.name} ยืนยันใบเบิก / รับ / หยิบ บนมือถือได้?\n\nยอดสต็อกเปลี่ยนทันทีที่กดยืนยัน "
+                                         "และทุกครั้งบันทึกชื่อเครื่องไว้ในประวัติ (ใบปรับยอดยังให้บัญชียืนยันที่คอม)") != QMessageBox.Yes:
+            return
+        self.state.log("device.confirm_right", "device", d.id, {"can_confirm": d.can_confirm}, {"can_confirm": give})
+        self.hub.service.set_device(d.id, can_confirm=give)
+
+    def open_submission(self, sub_id: str) -> None:
+        """Show one thing a phone sent (from another page)."""
+        self.tabs.setCurrentIndex(2)
+        if all(s.id != sub_id for s in self._subs()):
+            self.inbox_filter.setCurrentIndex(1)
+        for r, s in enumerate(self._subs()):
+            if s.id == sub_id:
+                self.inbox.selectRow(r)
+                self.inbox.scrollToItem(self.inbox.item(r, 0))
+
     def toggle_revoke(self) -> None:
         if not self._allowed(Perm.DEVICE_ADMIN):
             return
@@ -836,8 +866,8 @@ class MobilePage(QWidget):
         if kind == "problem":
             QApplication.beep()
             self.state.notify(f"⚠ แจ้งปัญหาจากมือถือ ({payload.by}): {payload.summary()}")
-        elif kind in ("count", "pick"):
-            self.state.notify(f"มือถือส่ง{KIND_NAMES[kind]}มา ({payload.by}) – ยืนยันที่หน้า มือถือ & AR")
+        elif kind in ("count", "pick", "doc") and payload is not None:
+            self.state.notify(f"มือถือส่ง{KIND_NAMES[kind]}มา ({payload.by}) – ยืนยันที่หน้า งานวันนี้ หรือ มือถือ & AR")
         elif kind == "count_sample" and payload is not None:
             self.state.notify(f"มือถือส่งรูปนับอัตโนมัติมาตรวจ ({payload.get('by')}: ระบบนับ {payload.get('found')} · จริง "
                               f"{payload.get('real')}) – เก็บที่ {self.hub.folder / 'count_samples' / payload.get('file', '')}")

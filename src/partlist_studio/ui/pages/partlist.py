@@ -104,7 +104,7 @@ class PartListPage(QWidget):
         self.footer.setObjectName("Hint")
         lay.addWidget(self.footer)
 
-        self.search.textChanged.connect(self.proxy.setFilterFixedString)
+        self.search.textChanged.connect(self.proxy.set_query)
         self.status_filter.currentTextChanged.connect(
             lambda s: self.proxy.set_status("" if s == "ทุกสถานะ" else s))
         self.model.dataChanged.connect(self._edited)

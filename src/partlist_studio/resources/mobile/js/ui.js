@@ -2,13 +2,17 @@
 import { Icon } from './icons.js';
 import { back as goBack, closeSheet, cls, html, num, tone, useEffect, useRef, useState, useStore } from './lib.js';
 
+// the assistant puts its door here (assistant.js uses this file, so it cannot be imported)
+export const helper = { open: null };
+
 export function Page({ title, sub, backTo, actions, children, className = '' }) {
   return html`<section class=${cls('page', className)}>
     <header class="page-head">
       ${backTo !== undefined ? html`<button class="icon-btn" aria-label="กลับ" onClick=${() => goBack(backTo)}>
         <${Icon} name="back" /></button>` : null}
       <div class="page-title"><h1>${title}</h1>${sub ? html`<p>${sub}</p>` : null}</div>
-      <div class="page-actions">${actions}</div>
+      <div class="page-actions">${actions}
+        <button class="icon-btn help-btn" aria-label="ผู้ช่วย" onClick=${() => helper.open && helper.open()}>?</button></div>
     </header>
     <div class="page-body">${children}</div>
   </section>`;

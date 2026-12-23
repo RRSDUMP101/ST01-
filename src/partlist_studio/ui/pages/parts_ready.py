@@ -34,6 +34,7 @@ from ...core.catalog import (
     shelf_labels,
 )
 from ...core.qr import PREFIX, parse_payload
+from ...core.smart_search import find as find_rows
 from ..state import AppState
 from ..widgets import StatusChipRow, button, empty_hint, fill, selected_rows, table
 
@@ -154,14 +155,15 @@ class PartsReadyTab(QWidget):
         group = item.data(Qt.UserRole) if item else ALL
         needle, brand = self._needle(), self.brand.currentData()
         rows = []
-        for r in self.rows:
+        found = {i for i, _s in find_rows(needle, [(r.code, r.name, r.location, " ".join(r.jobs)) for r in self.rows])}
+        for i, r in enumerate(self.rows):
+            if i not in found:
+                continue
             if group != ALL and r.group != group:
                 continue
             if brand and r.brand != brand:
                 continue
             if self.only_jobs.isChecked() and not r.need:
-                continue
-            if needle and needle not in " ".join((r.code, r.name, r.location, " ".join(r.jobs))).lower():
                 continue
             rows.append(r)
         self.shown = rows

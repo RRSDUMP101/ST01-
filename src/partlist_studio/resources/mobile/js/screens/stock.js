@@ -1,6 +1,7 @@
 // Stock: search the parts and items, one item with its six numbers, where it is kept and its 3D model.
 import { useData } from '../api.js';
 import { Icon } from '../icons.js';
+import { canPlace, openPlace } from '../place.js';
 import { openCount } from '../sheets.js';
 import { Button, Card, Chip, Empty, IconButton, KV, Loader, Page, Section, Seg, StatusChip } from '../ui.js';
 import { PartTabs } from '../photos.js';
@@ -23,7 +24,7 @@ export function StockScreen({ route }) {
       <${IconButton} icon="count" label="รายการนับ" badge=${countN || ''} onClick=${() => go('count')} />`}>
     <div class="search">
       <${Icon} name="search" size=${20} />
-      <input type="search" placeholder="ค้นหารหัส ชื่อ หรือตำแหน่ง" value=${typed} onInput=${(e) => setTyped(e.target.value)} />
+      <input type="search" placeholder="ค้นหา เช่น เสาหน้า 60 ขวา · rrsa017" value=${typed} onInput=${(e) => setTyped(e.target.value)} />
       <button class="icon-btn solid" aria-label="สแกน" onClick=${() => go('scan?mode=info')}><${Icon} name="scan" /></button>
     </div>
     <${Seg} options=${[['', 'ทั้งหมด'], ['made', 'ชิ้นส่วนผลิต'], ['short', 'ขาด / ต่ำกว่า Min']]} value=${only} onChange=${setOnly} className="small" />
@@ -68,7 +69,8 @@ export function ItemScreen({ route }) {
       <${Section} title="ตำแหน่งเก็บ">
         <${Card} className="loc-card">
           <div class="loc-big"><${Icon} name="tag" size=${22} /><b>${it.location || 'ยังไม่ได้ตั้ง'}</b></div>
-          ${it.slot ? html`<p class="muted">${it.slot.where || `ชั้นวาง ${it.slot.rack}`}${it.slot.level ? ` · ชั้นที่ ${it.slot.level} จากล่าง` : ''}${it.slot.column ? ` · ช่องที่ ${it.slot.column} จากซ้าย` : ''}</p>` : html`<p class="muted small">ตั้งตำแหน่งเก็บได้ที่คอม: สโตร์ → ชิ้นส่วนพร้อมประกอบ → ตั้งตำแหน่งเก็บ</p>`}
+          ${it.slot ? html`<p class="muted">${it.slot.where || `ชั้นวาง ${it.slot.rack}`}${it.slot.level ? ` · ชั้นที่ ${it.slot.level} จากล่าง` : ''}${it.slot.column ? ` · ช่องที่ ${it.slot.column} จากซ้าย` : ''}</p>` : html`<p class="muted small">${canPlace() ? 'สแกนป้ายช่องที่วางของชิ้นนี้ หรือเลือกจากรายการ' : 'ให้สโตร์ตั้งตำแหน่งเก็บจากมือถือ หรือที่คอม'}</p>`}
+          ${canPlace() ? html`<div class="btn-row"><${Button} kind=${it.location ? 'secondary' : 'primary'} icon="tag" onClick=${() => openPlace(it, state.reload)}>${it.location ? 'ย้ายช่อง' : 'ตั้งตำแหน่งเก็บ'}</${Button}></div>` : null}
           <div class="btn-row">
             ${it.location ? html`<${Button} icon="target" onClick=${() => go(`scan?mode=find&code=${encodeURIComponent(it.code)}`)}>นำทางด้วย AR</${Button}>` : null}
             <${Button} kind="secondary" icon="count" onClick=${() => openCount(it, { visual: false })}>นับรายการนี้</${Button}>

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QSortFilterProxyModel, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QSplitter, QTableView, QTabWidget, QVBoxLayout,
@@ -15,11 +15,11 @@ from ...core.company_files import (SHEET_STEEL, export_steel_issue, export_stock
                                    sheet_names)
 from ...core.express import read_express_file
 from ...core.part_match import CLOSE, M_NONE, M_STOCK_CODE, match_parts
-from ...core.stock import (ST_LOW, ST_MISSING, ST_OK, ST_SHORT, StockList, apply_status_to_parts,
-                           check_requirements, export_requirements)
+from ...core.stock import (ST_LOW, ST_MISSING, ST_OK, ST_SHORT, STOCK_KEYS, STOCK_NUMERIC, StockList,
+                           apply_status_to_parts, check_requirements, export_requirements)
 from ..actions import TABLE_FILTER
 from ..state import AppState
-from ..table_models import RequirementModel, StockTableModel
+from ..table_models import RequirementModel, SmartFilterProxy, StockTableModel
 from ..widgets import PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
 from .parts_ready import PartsReadyTab
 from .replenish import ReplenishTab
@@ -105,10 +105,8 @@ class StockPage(QWidget):
         self.stock_model = StockTableModel(state.stock, self)
         self.stock_model.dataChanged.connect(self._stock_edited)
         # search and sort (click a column head) without changing the order of the stock itself
-        self.stock_proxy = QSortFilterProxyModel(self)
+        self.stock_proxy = SmartFilterProxy(self, [i for i, k in enumerate(STOCK_KEYS) if k not in STOCK_NUMERIC])
         self.stock_proxy.setSourceModel(self.stock_model)
-        self.stock_proxy.setFilterKeyColumn(-1)
-        self.stock_proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
         self.stock_proxy.setSortRole(Qt.EditRole)  # numbers sort as numbers
         self.stock_view = _table(self.stock_proxy)
         self.stock_view.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)  # the order of the files …
@@ -309,7 +307,7 @@ class StockPage(QWidget):
         self.state.remove_items([self.state.stock.items[r] for r in sorted(rows) if r < len(self.state.stock.items)])
 
     def _filter_stock(self, text: str = "") -> None:
-        self.stock_proxy.setFilterFixedString(self.stock_search.text().strip())
+        self.stock_proxy.set_query(self.stock_search.text())
         self._count_stock()
 
     def _count_stock(self) -> None:

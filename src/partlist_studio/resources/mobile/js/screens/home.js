@@ -1,7 +1,9 @@
 // Home: today at a glance for the person holding the phone.
 import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
+import { FirstTime, openAssistant } from '../assistant.js';
 import { openProblem, openRecord } from '../sheets.js';
+import { TodayCard } from './today.js';
 import { Bar, Button, Card, Chip, Empty, Loader, Ring, Section, Stat, StatusChip } from '../ui.js';
 import { feedback, go, html, num, pct, store, timeAgo, toast, useStore } from '../lib.js';
 
@@ -19,7 +21,8 @@ export function HomeScreen() {
       <div class="hero-top">
         <div><p class="hero-hi">${hi}</p><h1>${device.name || 'ผู้ใช้'}</h1>
           <span class="hero-role">${device.role_name || ''}${device.station ? ` · สถานี${device.station}` : ''}</span></div>
-        <button class="avatar" aria-label="ตั้งค่า" onClick=${() => go('settings')}><${Icon} name="user" /></button>
+        <div class="hero-btns"><button class="avatar ask" aria-label="ผู้ช่วย" onClick=${() => openAssistant()}>?</button>
+          <button class="avatar" aria-label="ตั้งค่า" onClick=${() => go('settings')}><${Icon} name="user" /></button></div>
       </div>
       <div class=${`conn ${online ? 'on' : 'off'}`}><${Icon} name=${online ? 'wifi' : 'wifioff'} size=${16} />
         ${online ? 'เชื่อมต่อโปรแกรมบนคอมแล้ว' : 'ขาดการเชื่อมต่อ – บันทึกจะส่งเมื่อกลับมา'}${queue ? ` · ค้างส่ง ${queue}` : ''}</div>
@@ -32,6 +35,8 @@ export function HomeScreen() {
       </div>
     </header>
     <div class="page-body">
+      <${FirstTime} device=${device} />
+      ${device.can_place || device.can_confirm ? html`<${TodayCard} />` : null}
       <${Loader} state=${state} rows=${5}>${(d) => html`
         <div class="stats">
           <${Stat} label="งานที่เปิด" value=${d.open_jobs} icon="layers" sub=${d.due_soon ? `ใกล้ส่ง ${d.due_soon} งาน` : 'งานผลิต (SO)'} onClick=${() => go('prod?tab=jobs')} />

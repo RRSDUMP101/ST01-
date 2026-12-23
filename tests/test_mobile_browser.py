@@ -26,18 +26,17 @@ def test_mobile_app_and_ar_in_a_browser(tmp_path):
     node = _playwright()
     if not node:
         pytest.skip("Node.js + Playwright not installed")
-    from mobile_demo import build_demo
+    from mobile_demo import build_demo, demo_phones
     from mobile_fake_camera import write
 
     from partlist_studio.core.mobile_server import MobileServer
 
-    _state, service = build_demo(tmp_path / "mobile")
+    state, service = build_demo(tmp_path / "mobile")
     server = MobileServer(service, tmp_path / "mobile" / "certs", port=0, http_port=0, host="127.0.0.1")
     server.start()
     try:
-        code = service.new_pair_code(minutes=30, role="planner")
-        device, token = service.pair(code, "ทดสอบ AR", "planner", "พับ")
-        service.report_problem(device, "เครื่องพับ 2 ไฮดรอลิกรั่ว", "SO6910-016", 0, "พับ")
+        token = demo_phones(service, service.new_pair_code(minutes=30, role="planner"))
+        code = service.new_pair_code(minutes=30)
         info = tmp_path / "info.json"
         info.write_text(json.dumps({"app": server.app_url("127.0.0.1"), "token": token, "code": code}), encoding="utf-8")
         video = write(tmp_path / "shelf.mjpeg", "portrait")
@@ -45,6 +44,8 @@ def test_mobile_app_and_ar_in_a_browser(tmp_path):
                              capture_output=True, text=True, timeout=600, cwd=ROOT, check=False)
         assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
         assert "all passed" in run.stdout
+        assert state.catalog.location_of("RRS-A-127") == "P-FIX-05"  # what the phone did is in the program
+        assert any(d.doc_type == "PD" and d.status == "บันทึกแล้ว" for d in state.ledger.docs)
     finally:
         server.stop()
 

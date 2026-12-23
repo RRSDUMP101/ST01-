@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ...core import laser, nesting
 from ...core.nesting import Placement
+from ...core.smart_search import find as find_rows
 from ...core.stock import FOOT_MM, feet_size, feet_text, find_by_code, length_mm, material_family, sheet_size_mm
 from .. import theme
 from ..state import AppState
@@ -717,8 +718,7 @@ class FillDialog(QDialog):
         self._fill()
 
     def _fill(self) -> None:
-        text = self.search.text().strip().lower()
-        self._shown = [f for f in self.flats if not text or text in f"{f.code} {f.name}".lower()]
+        self._shown = [self.flats[i] for i, _s in find_rows(self.search.text(), [(f.code, f.name) for f in self.flats])]
         fill(self.list, [[f.code, f.name, "{:.0f} x {:.0f}".format(*f.size), round(f.net_area / 1e6, 4)]
                          for f in self._shown])
         if self._shown:
@@ -1770,9 +1770,8 @@ class NestingPage(QWidget):
     # ---- flat pattern library ------------------------------------------------------------------
     def _refresh_flats(self, *_args) -> None:
         params = self.state.settings.laser
-        text = self.flat_search.text().strip().lower()
-        flats = [f for f in self.state.flats.items()
-                 if not text or text in f.code.lower() or text in (f.name or "").lower()]
+        flats = list(self.state.flats.items())
+        flats = [flats[i] for i, _s in find_rows(self.flat_search.text(), [(f.code, f.name) for f in flats])]
         self._flats = flats
         rows = []
         for f in flats:
@@ -1787,7 +1786,7 @@ class NestingPage(QWidget):
         elif not rows:
             self.flat_view.show_flat(None)
         total = len(self.state.flats.flats)
-        self.flat_summary.setText(f"{total} รหัส" + (f" · แสดง {len(flats)}" if text else ""))
+        self.flat_summary.setText(f"{total} รหัส" + (f" · แสดง {len(flats)}" if self.flat_search.text().strip() else ""))
         self.tabs.setTabText(3, f"คลังรูปคลี่ ({total})")
 
     def _flat_selected(self) -> None:

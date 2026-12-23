@@ -3,12 +3,14 @@
 //   count  นับสต็อก: tap a label to count it, or count the pieces on a still picture
 //   pick   หยิบของ: the slot of the part lights up, arrows from the labels around it, a wrong part sounds the alarm
 //   find   นำทางไปที่ตำแหน่งของรหัสหนึ่ง (from the item page)
+//   place  ตั้งตำแหน่งเก็บ: a slot, then the parts in it one after the other (or one part, then its slot)
 //   pair   reads the pairing QR shown on the PC
 import { api } from '../api.js';
 import { countOnPicture, pick } from '../ar/autocount.js';
 import { ARScanner } from '../ar/engine.js';
 import { Icon } from '../icons.js';
 import { countSession, lookAlike, pickSession } from '../sessions.js';
+import { Added, canPlace, openFill, openPlace, placeItem } from '../place.js';
 import { openCount, openRecord } from '../sheets.js';
 import { Button, Chip, Seg, Stepper } from '../ui.js';
 import { PartTabs, PartTabsLive } from '../photos.js';
@@ -50,6 +52,10 @@ export function ScanScreen({ route }) {
   const verified = useRef(0);
   const warned = useRef(new Map());
   const [, force] = useState(0);
+  const [placeLoc, setPlaceLoc] = useState(route.params.loc || ''); // place: the slot being filled
+  const [placed, setPlaced] = useState([]);
+  const placing = useRef({ loc: '', item: null, busy: false });
+  placing.current.loc = placeLoc;
   modeRef.current = mode;
 
   // ---- what we are looking for -----------------------------------------------------------------------------
@@ -64,6 +70,9 @@ export function ScanScreen({ route }) {
       } catch (e) { toast(e.message, 'bad'); }
     } else {
       target.current = null;
+      if (modeRef.current === 'place' && route.params.code && !placing.current.item) {
+        try { placing.current.item = await api.get('item', { code: route.params.code }); } catch (e) { toast(e.message, 'bad'); }
+      }
     }
     verified.current = 0;
     const t = target.current;
@@ -166,6 +175,12 @@ export function ScanScreen({ route }) {
       const line = res.key ? countSession.find(res.key) : null;
       return { color: line ? (line.counted === line.system ? C.ok : C.warn) : C.info, glow: !!line };
     }
+    if (m === 'place') {
+      const here = placing.current.loc;
+      if (res.location && here && norm(res.location) === norm(here) && res.kind === 'location') return { color: C.ok, glow: true };
+      if (res.kind === 'job') return { color: C.dim, dim: true };
+      return { color: res.kind === 'location' ? C.info : here ? C.navy : C.dim, glow: res.kind === 'location' && !here, dim: res.kind !== 'location' && !here };
+    }
     const st = (res.item || {}).status || (res.part || {}).status || '';
     if (res.kind === 'job') return { color: C.navy };
     if (res.kind === 'location') return { color: C.info, dim: true };
@@ -202,6 +217,18 @@ export function ScanScreen({ route }) {
         className: line ? 'counted' : 'tap',
       };
     }
+    if (m === 'place') {
+      const { loc, item } = placing.current;
+      if (res.kind === 'location') {
+        const on = loc && norm(loc) === norm(res.location);
+        return { html: `<span class="arc-title">📍 ${esc(res.location)}</span><span class="arc-sub">${res.count ? `${res.count} รายการในช่องนี้` : 'ช่องว่าง'}</span>${on ? '' : `<span class="arc-cta">${item ? `แตะเพื่อวาง ${esc(item.code)}` : 'แตะเพื่อเลือกช่องนี้'}</span>`}`, className: on ? 'target' : 'loc tap' };
+      }
+      if (res.kind === 'job') return { html: '<span class="arc-sub">ใบงาน – ไม่ใช่ป้ายช่อง</span>', className: 'dimmed' };
+      const now = (res.item || {}).moved_to || res.location || '';
+      if (!loc || item) return { html: `<span class="arc-title">${esc(res.code)}</span>${now ? `<span class="arc-sub">📍 ${esc(now)}</span><span class="arc-cta">แตะเพื่อใช้ช่องนี้</span>` : '<span class="arc-sub">ป้ายนี้ไม่มีช่อง</span>'}`, className: now ? 'tap' : 'dimmed' };
+      const done = norm(now) === norm(loc) || placedRef.current.has(res.key);
+      return { html: `<span class="arc-title">${esc(res.code)}</span><span class="arc-sub">${esc(res.name)}</span>${done ? '<b class="arc-count same">อยู่ช่องนี้แล้ว ✓</b>' : `<span class="arc-cta">แตะเพื่อใส่ ${esc(loc)}</span>`}`, className: done ? 'counted' : 'tap' };
+    }
     if (res.kind === 'job') {
       const p = res.part || {};
       return {
@@ -223,6 +250,34 @@ export function ScanScreen({ route }) {
     };
   };
 
+  // ---- place: a slot, then the parts -------------------------------------------------------------------------------
+  const placedRef = useRef(new Set());
+  const addPlaced = (x) => {
+    placedRef.current.add(norm(x.code));
+    setPlaced((l) => [x, ...l.filter((y) => y.code !== x.code)]);
+  };
+  const tapPlace = async (res) => {
+    const p = placing.current;
+    if (p.busy || res.kind === 'job') return;
+    const slot = res.kind === 'location' ? res.location : (!p.loc || p.item) ? ((res.item || {}).moved_to || res.location || '') : '';
+    p.busy = true;
+    try {
+      if (p.item) { // one part from its own page: this is its slot
+        if (!slot) return;
+        const done = await placeItem(p.item, slot);
+        if (done) go(`stock/item/${encodeURIComponent(p.item.code)}`, true);
+      } else if (slot) {
+        feedback.found();
+        setPlaceLoc(slot);
+      } else if (res.kind === 'item' && p.loc) {
+        const done = await placeItem({ ...res.item, location: placedRef.current.has(res.key) ? p.loc : (res.item.moved_to || res.location) }, p.loc);
+        if (done) addPlaced(done);
+      }
+    } finally {
+      p.busy = false;
+    }
+  };
+
   // ---- tapping a card -------------------------------------------------------------------------------------------
   const onTap = (track) => {
     unlockAudio();
@@ -230,6 +285,7 @@ export function ScanScreen({ route }) {
     const m = modeRef.current;
     if (res && !res.found && m === 'info' && res.sim) openSheet(() => html`<${UnknownSheet} res=${res} />`, { title: res.code });
     if (!res || !res.found) return;
+    if (m === 'place') { tapPlace(res); return; }
     if (m === 'pick' || m === 'find') {
       const j = judge(res);
       if (j && j.kind === 'target') confirmPick(true);
@@ -353,7 +409,7 @@ export function ScanScreen({ route }) {
     <div ref=${layer} class="ar-layer"></div>
     <div class="ar-top">
       <button class="ar-btn" aria-label="กลับ" onClick=${() => back('home')}><${Icon} name="back" /></button>
-      ${mode === 'pair' || mode === 'find' ? html`<div class="ar-title">${mode === 'pair' ? 'สแกน QR จับคู่บนจอคอม' : 'นำทางไปตำแหน่งเก็บ'}</div>`
+      ${mode === 'pair' || mode === 'find' || mode === 'place' ? html`<div class="ar-title">${{ pair: 'สแกน QR จับคู่บนจอคอม', find: 'นำทางไปตำแหน่งเก็บ', place: 'ตั้งตำแหน่งเก็บ' }[mode]}</div>`
     : html`<${Seg} options=${modes} value=${mode} onChange=${changeMode} className="ar-seg" />`}
       ${engine.current && engine.current.canTorch ? html`<button class=${cls('ar-btn', torch && 'on')} aria-label="ไฟฉาย"
         onClick=${async () => { const ok = await engine.current.setTorch(!torch); if (ok) setTorch(!torch); }}><${Icon} name="torch" /></button>`
@@ -364,7 +420,7 @@ export function ScanScreen({ route }) {
     ${status.paused ? html`<div class="ar-error"><${Icon} name="camera" size=${40} stroke=${1.5} /><h3>หยุดกล้องชั่วคราว</h3>
       <${Button} onClick=${() => setRun((n) => n + 1)}>เปิดกล้องอีกครั้ง</${Button}></div>` : null}
     ${!status.error && !seen.length ? html`<div class="ar-hint"><span class="reticle"></span>
-      <p>${{ info: 'ส่องกล้องไปที่ป้าย QR ชั้นวาง หรือใบงาน', count: 'ส่องป้าย QR ที่ชั้นวาง แล้วแตะการ์ดเพื่อนับ', pick: 'ส่องป้าย QR ที่ชั้นวาง ระบบจะชี้ไปยังช่องที่ต้องหยิบ', find: 'ส่องป้าย QR ที่ชั้นวาง ระบบจะชี้ไปยังช่องนั้น', pair: 'ส่อง QR ที่หน้า มือถือ & AR บนคอม' }[mode]}</p>
+      <p>${{ info: 'ส่องกล้องไปที่ป้าย QR ชั้นวาง หรือใบงาน', count: 'ส่องป้าย QR ที่ชั้นวาง แล้วแตะการ์ดเพื่อนับ', pick: 'ส่องป้าย QR ที่ชั้นวาง ระบบจะชี้ไปยังช่องที่ต้องหยิบ', find: 'ส่องป้าย QR ที่ชั้นวาง ระบบจะชี้ไปยังช่องนั้น', pair: 'ส่อง QR ที่หน้า มือถือ & AR บนคอม', place: placeLoc ? 'ส่องป้ายสินค้าที่จะใส่ช่องนี้ แล้วแตะการ์ด' : 'ส่องป้าย QR ของช่อง แล้วแตะการ์ด' }[mode]}</p>
       ${status.ready ? null : html`<small>กำลังเตรียมตัวอ่าน QR…</small>`}</div>` : null}
     ${alarm ? html`<div class="ar-alarm" role="alert"><${Icon} name="alert" size=${42} stroke=${2.4} /><b>ผิดรุ่น! อย่าหยิบชิ้นนี้</b>
       <span>สแกนได้ <em>${alarm.code}</em> – ${alarm.why}</span><span>ต้องการ <em>${alarm.want}</em></span></div>` : null}
@@ -400,6 +456,16 @@ export function ScanScreen({ route }) {
       <div class="btn-row"><${Button} kind="secondary" icon="hand" disabled=${!engine.current} onClick=${() => freeze(seen.find((r) => r.kind === 'item') || null)}>นับจากภาพ (แตะชิ้นตัวอย่าง 1 ชิ้น)</${Button}></div>
     </div>` : null}
 
+    ${mode === 'place' ? html`<div class="ar-panel">
+      ${placing.current.item ? html`<div class="place-head"><${Icon} name="tag" /><span class="grow"><b>${placing.current.item.code}</b><br /><small>${placing.current.item.name}</small></span></div>
+        <div class="btn-row"><${Button} kind="secondary" icon="search" onClick=${() => openPlace(placing.current.item, () => go(`stock/item/${encodeURIComponent(placing.current.item.code)}`, true))}>เลือกช่องจากรายการ</${Button}></div>`
+    : placeLoc ? html`<div class="place-head"><${Icon} name="tag" /><span class="grow">ช่อง <b>${placeLoc}</b></span>
+          <button class="link" onClick=${() => { setPlaceLoc(''); setPlaced([]); placedRef.current.clear(); }}>เปลี่ยนช่อง</button></div>
+        <div class="btn-row"><${Button} kind="secondary" icon="search" onClick=${() => openFill(placeLoc, addPlaced)}>เลือกจากรายการ (ไม่ต้องสแกน)</${Button}></div>
+        <${Added} rows=${placed} onUndo=${(x) => { placedRef.current.delete(norm(x.code)); setPlaced((l) => l.filter((y) => y.code !== x.code)); }} />`
+      : html`<div class="place-head"><${Icon} name="tag" /><span class="grow"><b>1. เลือกช่อง</b><br /><small>สแกนป้ายช่อง แล้วใส่ของทีละชิ้น</small></span></div>`}
+    </div>` : null}
+
     ${mode === 'info' && seen.length ? html`<div class="ar-panel">
       <div class="seen-strip">${seen.slice(0, 8).map((r) => html`<button class="seen" onClick=${() => onTap({ text: r.text })}>
         <b>${r.kind === 'job' ? `${r.job.job_no}` : r.kind === 'location' ? `📍 ${r.location}` : r.code || 'QR'}</b>
@@ -419,10 +485,12 @@ function InfoSheet({ res }) {
       <div class="six-cell"><span>ใช้ได้</span><b>${num(it.free)}</b></div>
       <div class=${`six-cell ${it.short ? 'bad' : ''}`}><span>ขาด</span><b>${num(it.short)}</b></div>
     </div>
+    ${it.moved_to ? html`<p class="warn-box"><${Icon} name="info" size=${18} /> ป้ายนี้เก่าแล้ว – ของย้ายไปช่อง ${it.moved_to}</p>` : null}
     ${it.wip_text ? html`<p class="muted small">ระหว่างผลิต: ${it.wip_text}</p>` : null}
     <div class="btn-row">
       <${Button} kind="secondary" icon="count" onClick=${() => openCount(it, { location: res.location, method: 'ar' })}>นับรายการนี้</${Button}>
       <${Button} icon="info" onClick=${() => go(`stock/item/${encodeURIComponent(it.code)}`)}>ดูรายละเอียด</${Button}>
+      ${canPlace() ? html`<${Button} kind="secondary" icon="tag" onClick=${() => openPlace({ ...it, location: it.moved_to || res.location || '' })}>${res.location ? 'ย้ายช่อง' : 'ตั้งตำแหน่ง'}</${Button}>` : null}
     </div></div>`;
 }
 
@@ -440,6 +508,8 @@ function LocationSheet({ res }) {
     <p class="muted">${(res.slot || {}).where || (res.slot || {}).rack || ''}</p>
     ${res.items.length ? res.items.map((i) => html`<button class="mini-row" onClick=${() => go(`stock/item/${encodeURIComponent(i.code)}`)}>
       <span><b>${i.code}</b><small>${i.name}</small></span><b>${num(i.on_hand)}</b></button>`) : html`<p class="muted">ยังไม่มีรายการที่ตั้งตำแหน่งนี้</p>`}
+    ${res.count > res.items.length ? html`<p class="muted small">และอีก ${res.count - res.items.length} รายการ</p>` : null}
+    ${canPlace() ? html`<${Button} size="xl" block icon="plus" onClick=${() => openFill(res.location)}>ใส่ของในช่องนี้</${Button}>` : null}
   </div>`;
 }
 

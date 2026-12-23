@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -28,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     window = MainWindow()
     window.restore_session()  # the size, place and page it was left with (maximized on a laptop screen)
     window.show()
+    QTimer.singleShot(600, window.welcome)  # a person who has never used it is greeted by the assistant
     for arg in argv[1:]:
         if arg.endswith(".rrspl"):
             window.actions.open(arg)

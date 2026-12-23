@@ -54,7 +54,10 @@ class DemoState:
     def save_library(self) -> None:
         self.saved += 1
 
-    def post_doc(self, doc):
+    def save_catalog(self) -> None:
+        self.saved += 1
+
+    def post_doc(self, doc, actor=None):
         if not doc.doc_no:
             doc.doc_no = self.ledger.next_no(doc.doc_type, doc.date)
         if doc not in self.ledger.docs:
@@ -156,6 +159,17 @@ def build_demo(data_dir: Path) -> tuple[DemoState, MobileService]:
     return state, service
 
 
+def demo_phones(service: MobileService, code: str) -> str:
+    """The phone of the test (may confirm) and another one that sent an issue. Returns the token of the first."""
+    device, token = service.pair(code, "ทดสอบ AR", "planner", "พับ")
+    service.set_device(device.id, role="planner")
+    service.set_device(device.id, can_confirm=True)
+    service.report_problem(device, "เครื่องพับ 2 ไฮดรอลิกรั่ว", "SO6910-016", 0, "พับ")
+    other, _token = service.pair(service.new_pair_code(role="station"), "สมชาย", "station", "พับ")
+    service.submit_doc(other, "PD", [{"code": "RRS-T-022-L-84", "qty": 2}, {"code": "RRS-A-033", "qty": 6}], "SO6910-015")
+    return token
+
+
 def _shrink(folder: Path) -> None:
     """Phone screenshots for the docs: 1.5× pixels, 256 colours (a tenth of the size)."""
     from PIL import Image
@@ -190,9 +204,8 @@ def main() -> int:
             "port": server.port, "http_port": server.http_port, "addresses": server.addresses,
             "ca": str(data_dir / "certs" / "ca.pem"), "data": str(data_dir)}
     if args.token_file:
-        device, token = service.pair(code, "ทดสอบ AR", "planner", "พับ")
-        service.report_problem(device, "เครื่องพับ 2 ไฮดรอลิกรั่ว", "SO6910-016", 0, "พับ")
-        info["token"] = token
+        info["token"] = demo_phones(service, code)
+        info["code"] = service.new_pair_code(minutes=600)
         Path(args.token_file).write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(info, ensure_ascii=False), flush=True)
     if args.shots:

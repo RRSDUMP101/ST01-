@@ -74,7 +74,9 @@ PERM_NAMES = {
     P.GSHEETS_PUSH_COST: "ส่งราคาทุนขึ้น Google Sheet", P.SETTINGS_ADMIN: "ตั้งค่าโปรแกรม", P.USERS: "จัดการผู้ใช้",
     P.RESTORE: "กู้ข้อมูลจากสำเนา",
 }
-# phones request; nothing from a phone changes stock without a person on the PC (PHONE_CONFIRM)
+# phones request; stock changes when a person confirms it: on the PC (PHONE_CONFIRM), or on a phone that was given that
+# right on the PC (Device.may_confirm) - never a count adjustment (DOC_POST_AJ), that is for accounting
+PHONE_CONFIRM_PERMS = frozenset({P.PHONE_CONFIRM, P.DOC_POST})
 PHONE_ROLE_PERMS = {"viewer": frozenset(_VIEW), "station": frozenset({P.VIEW, P.PRODUCTION_RECORD}),
                     "store": frozenset({P.VIEW, P.PRODUCTION_RECORD, P.DOC_DRAFT}),
                     "planner": frozenset({P.VIEW, P.PRODUCTION_RECORD, P.DOC_DRAFT, P.PLAN})}
@@ -119,7 +121,8 @@ SYSTEM = Actor("system", "ระบบ", (), "system", perms=frozenset({P.VIEW})
 def phone_actor(device) -> Actor:
     role = getattr(device, "role", "viewer")
     return Actor(f"phone:{device.id}", getattr(device, "name", "") or device.id, (role,), "phone", device.id,
-                 PHONE_ROLE_PERMS.get(role, frozenset(_VIEW)))
+                 PHONE_ROLE_PERMS.get(role, frozenset(_VIEW))
+                 | (PHONE_CONFIRM_PERMS if getattr(device, "may_confirm", False) else frozenset()))
 
 
 class AccessDenied(PermissionError):

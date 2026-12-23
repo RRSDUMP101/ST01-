@@ -203,7 +203,11 @@ class AssemblyTab(QWidget):
         self.detail_on.setToolTip("คลิก / แตะชิ้นส่วนในภาพ → การ์ดรายละเอียด: รูป สเปก จุดตรวจ ปุ่มไปขั้นประกอบ\n"
                                   "Ctrl + คลิก = เลือกหลายชิ้นโดยไม่เปิดการ์ด")
         self.detail_on.toggled.connect(lambda on: None if on else self.popup.put_away())
-        for c in (self.labels, self.ghost, self.vehicle, self.detail_on):
+        self.painted = QCheckBox("สีวัสดุจริง")
+        self.painted.setChecked(True)
+        self.painted.setToolTip("กระบะขาว โครงดำ บานพับและสลักชุบซิงค์ ก้านสูบโครเมียม ตามงานจริงของ RRS\nไม่ติ๊ก = สีจากไฟล์แบบ")
+        self.painted.toggled.connect(self._options_changed)
+        for c in (self.labels, self.ghost, self.vehicle, self.painted, self.detail_on):
             opts.addWidget(c)
         lay.addWidget(opt_box)
         hint = QLabel("ลากซ้าย = หมุน · ลากขวา / Shift+ลาก = เลื่อน · ล้อเมาส์ = ซูม · ดับเบิลคลิกชิ้น = ซูมเข้า")
@@ -616,6 +620,7 @@ class AssemblyTab(QWidget):
     def _options_changed(self) -> None:
         self.view.show_labels = self.labels.isChecked()
         self.view.ghost_later = self.ghost.isChecked()
+        self.view.real_colours = self.painted.isChecked()
         if self.vehicle.isChecked():
             self.view.hidden_groups.discard(a3.REF_GROUP)
         else:
@@ -1169,7 +1174,7 @@ class AssemblyTab(QWidget):
                 a3.apply_tray_sequence(model, self.get_job(), tidy=True)
                 which = "ลำดับกระบะพื้นเรียบ 13 ขั้น"
             self.set_model(model)
-            self.state.notify(f"นำเข้า {name}: {len(model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
+            self.state.notify(f"นำเข้า {name}: {sum(p.step > 0 for p in model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
                               + (f" ({which} จัดตามชื่อชิ้นและกลุ่ม" if which else "")
                               + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else "") + (")" if which else "")
                               + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")

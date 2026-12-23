@@ -32,6 +32,16 @@ def fill(buffer: np.ndarray, width: int, height: int, tri: np.ndarray, first: in
     is worked out the same way for both: no gap and no overlap between them. `bias`: mm added to the depth of each."""
     if not len(tri):
         return
+    # seen as a whole a fine mesh is mostly triangles with no middle of a pixel in them: gone before the real work
+    x, y = tri[:, :, 0], tri[:, :, 1]
+    x0, x1 = np.minimum(np.minimum(x[:, 0], x[:, 1]), x[:, 2]), np.maximum(np.maximum(x[:, 0], x[:, 1]), x[:, 2])
+    y0, y1 = np.minimum(np.minimum(y[:, 0], y[:, 1]), y[:, 2]), np.maximum(np.maximum(y[:, 0], y[:, 1]), y[:, 2])
+    which = np.nonzero((np.ceil(x1 - 0.5) > np.ceil(x0 - 0.5)) & (np.ceil(y1 - 0.5) > np.ceil(y0 - 0.5))
+                      & (x1 > 0) & (x0 < width) & (y1 > 0) & (y0 < height))[0]
+    tri = tri[which]
+    if not len(tri):
+        return
+    bias = bias[which] if bias is not None else None
     rows = np.arange(len(tri))
     order = np.argsort(tri[:, :, 1], axis=1, kind="stable")
     p = tri[rows[:, None], order]  # corners from the top of the picture to the bottom
@@ -67,7 +77,7 @@ def fill(buffer: np.ndarray, width: int, height: int, tri: np.ndarray, first: in
     t, y, left, n = t[some], y[some], left[some], (right - left)[some]
     start = z0[t] + (left + 0.5 - p[t, 0, 0]) * zx[t] + (y + 0.5 - p[t, 0, 1]) * zy[t]
     grow = zx[t]
-    number = (keep[t] + first).astype(np.uint64)
+    number = (which[keep[t]] + first).astype(np.uint64)
     base = y * width + left
     ends = np.cumsum(n)
     cuts = [0, *np.searchsorted(ends, np.arange(CHUNK, ends[-1], CHUNK)).tolist(), len(n)]

@@ -13,14 +13,15 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from ..core import surface, zbuffer
 from ..core.assembly3d import BRING, AssemblyModel, Part3D, StepPlan, step_plan
-from . import step_callouts, theme, zbuffer
+from . import step_callouts, theme
 
 VIEWS = {"iso": (38.0, 26.0), "iso2": (142.0, 26.0), "top": (90.0, 89.9), "front": (180.0, 0.0), "rear": (0.0, 0.0),
          "side": (90.0, 0.0)}
 CURRENT, SELECTED, EDGE = QColor("#5DBB63"), QColor(theme.ACCENT), QColor("#2B3440")
-FAST_FACES = 400000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
-SMOOTH_FACES = 250000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
+FAST_FACES = 900000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
+SMOOTH_FACES = 600000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
 SOLO_STEP = 0.02  # a part played by itself travels for 50 frames (1.5 s) …
 SOLO_HOLD = 45  # … and its place stays marked for so many frames after (1.3 s)
 DETAIL_PIXELS = 8.0  # a part drawn as a box shows its real shape once its longest side is this long on the screen:
@@ -52,7 +53,8 @@ class _Piece:
         self.tri = np.array(tri, dtype=float).reshape(-1, 3, 3)
         self.normals = np.array(normals, dtype=float).reshape(-1, 3)
         self.edges = np.array(edges, dtype=float).reshape(-1, 2, 3)
-        self.edge_normals = np.array(edge_normals, dtype=float).reshape(-1, 3)
+        self.edge_normals = np.array(edge_normals, dtype=float).reshape(-1, 1, 3)
+        self.bent = np.zeros((0, 3, 3), np.float32)
         self.count = len(faces)
         flat = self.tri.reshape(-1, 3)
         self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
@@ -63,8 +65,6 @@ class _MeshPiece:
     (Part3D.cull) both sides of a face can be seen."""
 
     is_mesh = True
-    edges = edge_normals = np.zeros((0, 2, 3))
-
     def __init__(self, mesh: list, cull: bool):
         try:
             tri = np.asarray(mesh, dtype=float)
@@ -80,6 +80,12 @@ class _MeshPiece:
         self.normals = normals / length[:, None]
         self.cull = cull
         self.count = len(tri)
+        which, self.bent = surface.corner_normals(tri, self.normals)  # the round surfaces: their normals at the corners
+        self.bent_row = np.full(len(tri), -1, np.int64)
+        self.bent_row[which] = np.arange(len(which))
+        self.length = np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2).max(axis=1) if len(tri) else np.zeros(0)
+        self.edges, self.edge_normals = surface.crease_edges(tri, self.normals)
+        self.edge_length = np.linalg.norm(self.edges[:, 1] - self.edges[:, 0], axis=1)
         flat = tri.reshape(-1, 3)
         self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
 
@@ -87,24 +93,26 @@ class _MeshPiece:
 class _Item:
     """One piece as it is to be drawn now."""
 
-    __slots__ = ("piece", "off", "rgb", "part_id", "lines", "chosen")
+    __slots__ = ("piece", "off", "rgb", "shine", "metal", "part_id", "lines", "chosen")
 
-    def __init__(self, piece, off, base: QColor, part_id: str, lines: bool, chosen: bool):
+    def __init__(self, piece, off, base: QColor, part_id: str, lines: bool, chosen: bool, shine: float = 0.2, metal: float = 0.0):
         self.piece, self.off, self.rgb, self.part_id = piece, off, (base.red(), base.green(), base.blue()), part_id
-        self.lines, self.chosen = lines, chosen
+        self.shine, self.metal, self.lines, self.chosen = shine, metal, lines, chosen
 
     def same(self, other: _Item) -> bool:
         return (self.piece is other.piece and self.rgb == other.rgb and self.chosen == other.chosen and self.lines == other.lines
+                and self.shine == other.shine and self.metal == other.metal
                 and self.part_id == other.part_id and np.array_equal(self.off, other.off))
 
 
 class _Camera:
     """The camera of one picture, in pixels of the image that is drawn."""
 
-    def __init__(self, r, u, d, light, target, zoom: float, width: int, height: int, scale: float):
+    def __init__(self, r, u, d, light, target, zoom: float, width: int, height: int, scale: float, busy: bool = False):
         self.r, self.u, self.d, self.light, self.target = r, u, d, light, target
         self.zoom, self.scale, self.width, self.height = zoom * scale, scale, width, height
-        self.key = (*r, *u, *target, self.zoom, width, height)
+        self.busy = busy
+        self.key = (*r, *u, *target, self.zoom, width, height, busy)
         self.cx = self.cy = 0.0
 
     def at(self, points: np.ndarray) -> np.ndarray:
@@ -123,24 +131,41 @@ class _Layer:
         self.items_all = (under.items_all if under else []) + items
         first, n_first = (len(under.colours), len(under.items_all)) if under else (0, 0)
         tris, colours, owners, bias, self.faces = [], [], [], [], []
+        # the triangles of round surfaces are shaded pixel by pixel: (their corners on the screen, the normals there)
+        self.round_no = [under.round_no] if under else []  # number of the triangle → row in the two lists, or -1
+        self.round_xyz, self.round_n = ([*under.round_xyz], [*under.round_n]) if under else ([], [])
+        rows = sum(len(x) for x in self.round_xyz)
         for n, item in enumerate(items, n_first):
             piece = item.piece
-            lit = -(piece.normals @ camera.light)
-            if piece.cull:
-                seen = np.nonzero((piece.normals @ camera.d) < -1e-6)[0]
-                tri, lit = piece.tri[seen], lit[seen]
-            else:
-                tri, lit = piece.tri, np.abs(lit)
-            if not len(tri):
+            facing = piece.normals @ camera.d
+            seen = np.nonzero(facing < -1e-6)[0] if piece.cull else np.arange(len(facing))
+            if camera.busy and len(seen) > 2000 and item.piece.is_mesh:  # turning: nothing smaller than a pixel
+                seen = seen[piece.length[seen] * camera.zoom > 1.0]
+            if not len(seen):
                 continue
+            tri, normals = piece.tri[seen], piece.normals[seen]
+            away = facing[seen] > 0  # the inside of an open skin
+            normals = np.where(away[:, None], -normals, normals)
             xyz = camera.at(tri + item.off)
-            f = 0.52 + 0.48 * np.clip(lit, 0, 1)
             tris.append(xyz)
-            colours.append((f[:, None] * np.array(item.rgb, dtype=float)).astype(np.uint32))
-            owners.append(np.full(len(tri), n, dtype=np.int32))
+            size = len(seen)
+            colours.append(surface.shade(normals, np.array(item.rgb, dtype=float), np.full(size, item.shine), np.full(size, item.metal),
+                                         camera.light, camera.d).astype(np.uint32))
+            owners.append(np.full(size, n, dtype=np.int32))
             # two parts in exactly the same place (a plate drawn twice) must not flicker into one another: one wins
-            bias.append(np.full(len(tri), -0.5 if item.chosen else (n % 8) * 0.05))
+            bias.append(np.full(size, -0.5 if item.chosen else (n % 8) * 0.05))
             self.faces.append((xyz, item.part_id))
+            row = np.full(size, -1, dtype=np.int32)
+            if len(piece.bent):
+                mine = piece.bent_row[seen]
+                on = np.nonzero(mine >= 0)[0]
+                if len(on):
+                    row[on] = np.arange(rows, rows + len(on))
+                    rows += len(on)
+                    self.round_xyz.append(xyz[on].astype(np.float32))
+                    self.round_n.append(np.where(away[on][:, None, None], -piece.bent[mine[on]], piece.bent[mine[on]]))
+            self.round_no.append(row)
+        self.round_no = np.concatenate(self.round_no) if self.round_no else np.zeros(0, np.int32)
         rgb = np.concatenate(colours) if colours else np.zeros((0, 3), np.uint32)
         mine = np.uint32(0xFF000000) | (rgb[:, 0] << np.uint32(16)) | (rgb[:, 1] << np.uint32(8)) | rgb[:, 2]
         own = np.concatenate(owners) if owners else np.zeros(0, np.int32)
@@ -160,32 +185,118 @@ class _Layer:
             return np.full(np.shape(number), -1)
         return np.where(found == zbuffer.EMPTY, -1, self.owners[np.minimum(number, len(self.owners) - 1)])
 
-    def picture(self, camera: _Camera, thick: float, behind: _Layer | None = None) -> QImage:
-        """The layer as an image; what is `behind` another layer is left out."""
+    def _smooth(self, argb: np.ndarray, pixels: np.ndarray, number: np.ndarray, camera: _Camera) -> None:
+        """The pixels of round surfaces: the direction of the surface between the corners of their triangle."""
+        row = self.round_no[number]
+        on = np.nonzero(row >= 0)[0]
+        if not len(on):
+            return
+        xyz, normals = np.concatenate(self.round_xyz), np.concatenate(self.round_n)
+        pixels, row, owner = pixels[on], row[on], self.owners[number[on]]
+        p = xyz[row]
+        x, y = (pixels % camera.width + 0.5).astype(np.float32), (pixels // camera.width + 0.5).astype(np.float32)
+        ax, ay, bx, by = p[:, 1, 0] - p[:, 0, 0], p[:, 1, 1] - p[:, 0, 1], p[:, 2, 0] - p[:, 0, 0], p[:, 2, 1] - p[:, 0, 1]
+        det = ax * by - ay * bx
+        det = np.where(np.abs(det) < 1e-6, 1e-6, det)
+        qx, qy = x - p[:, 0, 0], y - p[:, 0, 1]
+        s, t = np.clip((qx * by - qy * bx) / det, 0, 1), np.clip((qy * ax - qx * ay) / det, 0, 1)
+        n = normals[row]
+        m = n[:, 0] * (1 - s - t)[:, None] + n[:, 1] * s[:, None] + n[:, 2] * t[:, None]
+        m /= np.maximum(np.linalg.norm(m, axis=1), 1e-9)[:, None]
+        look = np.array([(*i.rgb, i.shine, i.metal) for i in self.items_all], dtype=np.float32)[owner]
+        rgb = surface.shade(m, look[:, :3], look[:, 3], look[:, 4], camera.light.astype(np.float32), camera.d.astype(np.float32)).astype(np.uint32)
+        argb[pixels] = np.uint32(0xFF000000) | (rgb[:, 0] << np.uint32(16)) | (rgb[:, 1] << np.uint32(8)) | rgb[:, 2]
+
+    def picture(self, camera: _Camera, thick: float, behind: _Layer | None = None, rest: bool = True) -> QImage:
+        """The layer as an image; what is `behind` another layer is left out. `rest`: with everything that takes time."""
         shown = self.buffer != zbuffer.EMPTY
         if behind is not None:
             shown &= self.buffer < behind.buffer
         argb = np.zeros(len(self.buffer), dtype=np.uint32)
-        argb[shown] = self.colours[(self.buffer[shown] & zbuffer.INDEX_MASK).astype(np.int64)]
-        for chosen in (False, True):  # the outlines, those of the selected part last and thicker
+        pixels = np.nonzero(shown)[0]
+        number = (self.buffer[pixels] & zbuffer.INDEX_MASK).astype(np.int64)
+        argb[pixels] = self.colours[number]
+        self._smooth(argb, pixels, number, camera)
+        if rest and behind is None and len(pixels):
+            self._darken(argb, shown, camera)
+        self._creases(argb, camera, thick, behind, rest)
+        for chosen in (False, True):  # the outlines of boxes and sections, those of the selected part last and thicker
             ends, whose = [], []
             for n, item in enumerate(self.items_all):
-                if item.lines and item.chosen == chosen and len(item.piece.edges):
-                    e = item.piece.edges[(item.piece.edge_normals @ camera.d) < -1e-6]
+                if item.lines and item.chosen == chosen and not item.piece.is_mesh and len(item.piece.edges):
+                    e = item.piece.edges[(item.piece.edge_normals[:, 0] @ camera.d) < -1e-6]
                     ends.append(e + item.off)
                     whose.append(np.full(len(e), n))
             if not ends:
                 continue
             whose = np.concatenate(whose)
-            pixels, z, line = zbuffer.line_pixels(camera.at(np.concatenate(ends)), camera.width, camera.height,
-                                                  max(1, round((2.4 if chosen else 1.0) * thick)))
+            at, z, line = zbuffer.line_pixels(camera.at(np.concatenate(ends)), camera.width, camera.height,
+                                              max(1, round((2.4 if chosen else 1.0) * thick)))
             # seen where its own piece is seen (its edge lies in that face), or where nothing nearer is
-            seen = (self.owner_at(pixels) == whose[line]) | (z < zbuffer.depth_of(self.buffer[pixels]))
+            seen = (self.owner_at(at) == whose[line]) | (z < zbuffer.depth_of(self.buffer[at]))
             if behind is not None:
-                seen &= z < zbuffer.depth_of(behind.buffer[pixels])
-            argb[pixels[seen]] = 0xFF000000 | ((SELECTED if chosen else EDGE).rgb() & 0xFFFFFF)
+                seen &= z < zbuffer.depth_of(behind.buffer[at])
+            argb[at[seen]] = 0xFF000000 | ((SELECTED if chosen else EDGE).rgb() & 0xFFFFFF)
         image = QImage(argb.tobytes(), camera.width, camera.height, camera.width * 4, QImage.Format_ARGB32_Premultiplied)
         return image.copy()  # its own memory: the bytes above are gone after this line
+
+    def _darken(self, argb: np.ndarray, shown: np.ndarray, camera: _Camera) -> None:
+        """Corners and gaps are darker, as they are in a real workshop: it tells where one part ends on another."""
+        k = 2 if camera.scale >= 2 else 1  # worked out for every second pixel, that is enough
+        w, h = camera.width // k, camera.height // k
+        small = self.buffer.reshape(camera.height, camera.width)[: h * k: k, : w * k: k].ravel()
+        depth = np.where(small == zbuffer.EMPTY, 1e6, zbuffer.depth_of(small))
+        reach = min(max(38.0 * camera.zoom / k, 2.5), 20.0)  # 38 mm on the part
+        light = 1.0 - surface.hollows(depth, w, h, reach)
+        light = np.repeat(np.repeat(light, k, axis=0), k, axis=1)
+        light = np.pad(light, ((0, camera.height - h * k), (0, camera.width - w * k)), mode="edge").ravel()
+        at = np.nonzero(shown & (light < 0.985))[0]
+        _scale(argb, at, light[at])
+
+    def _creases(self, argb: np.ndarray, camera: _Camera, thick: float, behind: _Layer | None, rest: bool) -> None:
+        """The sharp edges of the imported parts, as a draughtsman would draw them."""
+        ends, whose = [], []
+        for n, item in enumerate(self.items_all):
+            piece = item.piece
+            if not piece.is_mesh or not item.lines or not len(piece.edges):
+                continue
+            size = float((piece.hi - piece.lo).max()) * camera.zoom / camera.scale
+            if size < (14 if rest else 60):  # a bolt of a few pixels would be a black dot
+                continue
+            e = piece.edges
+            long = piece.edge_length * camera.zoom > (3.0 if rest else 14.0) * camera.scale
+            if piece.cull:
+                long &= ((piece.edge_normals @ camera.d) < -1e-6).any(axis=1)
+            ends.append(e[long] + item.off)
+            whose.append(np.full(len(ends[-1]), n))
+        if not ends:
+            return
+        w = camera.width
+        at, z, line = zbuffer.line_pixels(camera.at(np.concatenate(ends)), w, camera.height, max(1, round(0.6 * thick)))
+        # an edge lies on the brink of a face: it is seen when nothing at the pixel or right beside it is nearer, and
+        # its own part shows there - or the beams right under a thin floor would be drawn on top of it
+        whose = np.concatenate(whose)[line]
+        most, mine = zbuffer.depth_of(self.buffer[at]), self.owner_at(at) == whose
+        last = len(self.buffer) - 1
+        for step in (1, -1, w, -w):
+            beside = np.clip(at + step, 0, last)
+            most = np.maximum(most, zbuffer.depth_of(self.buffer[beside]))
+            mine |= self.owner_at(beside) == whose
+        seen = mine & (z < most + 0.6) & (self.buffer[at] != zbuffer.EMPTY)
+        if behind is not None:
+            seen &= z < zbuffer.depth_of(behind.buffer[at])
+        at = np.unique(at[seen])
+        old = argb[at]
+        dark = ((old >> np.uint32(16) & 255) + (old >> np.uint32(8) & 255) + (old & 255)) < 300
+        _scale(argb, at[~dark], np.full(int((~dark).sum()), 0.42))
+        _scale(argb, at[dark], np.full(int(dark.sum()), 0.45))
+
+
+def _scale(argb: np.ndarray, at: np.ndarray, f: np.ndarray) -> None:
+    """Pixels made darker (f < 1)."""
+    old = argb[at]
+    r, g, b = (((old >> np.uint32(s) & np.uint32(255)) * f).astype(np.uint32) for s in (16, 8, 0))
+    argb[at] = np.uint32(0xFF000000) | (r << np.uint32(16)) | (g << np.uint32(8)) | b
 
 
 class _Mesh:
@@ -220,6 +331,7 @@ class Assembly3DView(QWidget):
         self.step: int | None = None  # None = the whole assembly · n = parts up to step n, those of n highlighted
         self.show_labels = True
         self.ghost_later = False  # parts of later steps drawn faintly
+        self.real_colours = True  # painted as RRS builds it; else the colours of the drawing
         self.hidden_groups: set[str] = set()
         self.hidden_parts: set[str] = set()
         self.selected = ""
@@ -243,6 +355,11 @@ class Assembly3DView(QWidget):
         self._layers: dict[str, _Layer] = {}  # the last picture: only what has changed since is drawn again
         self._picture_kept: tuple | None = None
         self._picture: tuple | None = None  # … (the camera, the layers with their opacity, the images)
+        self._turns_now: list[int] = []
+        self._settling = QTimer(self)  # after a turn or a zoom: the quick picture first, the fine one once it is still
+        self._settling.setSingleShot(True)
+        self._settling.setInterval(220)
+        self._settling.timeout.connect(self.update)
         self._drag = None
         self._double = False
         self._moving = False
@@ -297,7 +414,8 @@ class Assembly3DView(QWidget):
     def fit(self, parts: list[Part3D] | None = None, margin: float = 0.86, size: tuple[int, int] | None = None) -> None:
         if not self.model:
             return
-        parts = [p for p in (parts if parts else self._visible_parts()) if p.id in self._meshes] or list(self.model.parts)
+        parts = [p for p in (parts or [p for p in self._visible_parts() if p.step] or self._visible_parts())
+                 if p.id in self._meshes] or list(self.model.parts)
         if not parts:
             return
         lo = np.min([self._meshes[p.id].lo for p in parts], axis=0)
@@ -416,6 +534,7 @@ class Assembly3DView(QWidget):
         self.stop_part()
         self.step = step
         self._anim = 1.0 if (animate and step) else 0.0
+        self._turns_now = self._turns()
         if self._anim:
             self._timer.start()
         else:
@@ -432,7 +551,7 @@ class Assembly3DView(QWidget):
         self.update()
 
     def _tick(self) -> None:
-        self._anim = max(0.0, self._anim - 0.03)
+        self._anim = max(0.0, self._anim - 0.03 / (0.7 + 0.3 * max(len(self._turns_now), 1)))
         if self._anim <= 0:
             self._timer.stop()
             self.animation_done.emit()
@@ -445,7 +564,8 @@ class Assembly3DView(QWidget):
         if p.group in self.hidden_groups or p.id in self.hidden_parts:
             return ""
         if p.step == 0:
-            return "ref"
+            now = self._now()
+            return "" if now is not None and now.phase.startswith("จิ๊ก –") else "ref"  # work on the jig: no vehicle there
         if self.step is None:
             return "normal"
         if p.step < self.step:
@@ -464,6 +584,18 @@ class Assembly3DView(QWidget):
         steps = self.model.steps if self.model else []
         return steps[self.step - 1] if self.step and self.step <= len(steps) else None
 
+    def _turns(self) -> list[int]:
+        """The turns the parts of this step are fitted in, one after the other."""
+        return sorted({p.turn for p in self.model.parts_of_step(self.step)}) if self.model and self.step else []
+
+    def _turn(self, p: Part3D) -> float:
+        """1 → 0 for this part: it waits until those before it are in place."""
+        turns = self._turns_now
+        if self._static or self._anim in (0.0, 1.0) or len(turns) < 2 or p.turn not in turns:
+            return self._anim
+        done = (1.0 - self._anim) * len(turns) - turns.index(p.turn)
+        return 1.0 - min(max(done, 0.0), 1.0)
+
     def _visible_parts(self) -> list[Part3D]:
         return [p for p in (self.model.parts if self.model else []) if self._state(p)]
 
@@ -478,7 +610,7 @@ class Assembly3DView(QWidget):
             t = self._anim
             return np.array(p.explode, dtype=float) * f + np.array([0.0, 0.0, BRING]) * (t * t * (3 - 2 * t))
         if state == "current":
-            t = self._anim
+            t = self._turn(p)
             f = max(f, t * t * (3 - 2 * t))  # ease in and out
         return np.array(p.explode, dtype=float) * f
 
@@ -543,10 +675,14 @@ class Assembly3DView(QWidget):
                 # in on it: a row of bolts seen from near must not be a row of boxes
                 mesh = self._details.get(p.id) or self._details.setdefault(p.id, _Mesh(p.detailed()))
                 self.detailed.add(p.id)
-            base = QColor(CURRENT) if state == "current" else QColor(p.color)
+            colour, shine, metal = surface.material(p) if self.real_colours else (p.color, 0.2, 0.0)
+            base = QColor(colour)
+            if state == "current":
+                base, metal = QColor(CURRENT), 0.0
             if plan is not None and state == "current":
                 base = step_callouts.part_colour(self, p, plan)
             if state == "solo":
+                metal = 0.0
                 base = QColor(SELECTED)  # the part that is played stands out from all the others
             if (p.id == self.selected or p.id in self.marked) and mesh.pieces[0].is_mesh:  # a mesh has no outline to make thicker
                 base = QColor((base.red() + 2 * SELECTED.red()) // 3, (base.green() + 2 * SELECTED.green()) // 3,
@@ -556,7 +692,8 @@ class Assembly3DView(QWidget):
                 if fast and mesh.faces > 400 and piece.is_mesh:
                     boxes.append((piece, off, base))
                 else:
-                    into.append(_Item(piece, off, base, p.id, state != "ghost", p.id == self.selected or p.id in self.marked))
+                    into.append(_Item(piece, off, base, p.id, state != "ghost", p.id == self.selected or p.id in self.marked,
+                                      shine, metal))
             if plan is not None:
                 if state == "current" or p.id == self.selected:
                     c = step_callouts.surface_point(mesh) - self.target
@@ -593,11 +730,11 @@ class Assembly3DView(QWidget):
     def _paint_parts(self, painter, still, flying, faint, r, u, d, light, w: int, h: int) -> None:
         """All parts through the depth buffer, as one image (and one more for each kind of see-through part)."""
         dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0  # a screen at 125 %: its real pixels
-        busy = self._moving or bool(flying)
+        busy = self._moving or bool(flying) or (self._settling.isActive() and not self._static)
         smooth = 2 if not busy and dpr < 2 and self.face_total() <= SMOOTH_FACES else 1
         scale = dpr * smooth
         width, height = math.ceil(w * dpr) * smooth, math.ceil(h * dpr) * smooth
-        camera = _Camera(r, u, d, light, self.target.copy(), self.zoom, width, height, scale)
+        camera = _Camera(r, u, d, light, self.target.copy(), self.zoom, width, height, scale, busy)
         camera.cx, camera.cy = w * scale / 2, h * scale / 2
 
         def layer(name: str, items: list[_Item]) -> _Layer:
@@ -614,7 +751,7 @@ class Assembly3DView(QWidget):
         if old and old[0] == camera.key and len(old[1]) == len(shown) and all(a[0] is b[0] for a, b in zip(old[1], shown)):
             images = old[2]  # nothing but a label has changed
         else:
-            images = [one.picture(camera, scale, None if one is solid else solid) for one, _alpha in shown]
+            images = [one.picture(camera, scale, None if one is solid else solid, not busy) for one, _alpha in shown]
         self._picture_kept = (camera.key, shown, images)
         self._picture = (scale, width, height, shown)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -791,6 +928,7 @@ class Assembly3DView(QWidget):
         self._drag = None
         if self._moving:
             self._moving = False
+            self._settling.start()
             self.update()
         if not moved and not second and event.button() == Qt.LeftButton:
             if step_callouts.tapped(self, event.position().x(), event.position().y()):
@@ -813,6 +951,7 @@ class Assembly3DView(QWidget):
             self.fit()
 
     def wheelEvent(self, event) -> None:  # noqa: N802
+        self._settling.start()
         self.zoom_by(1.2 if event.angleDelta().y() > 0 else 1 / 1.2, event.position())
 
     def keyPressEvent(self, event) -> None:  # noqa: N802

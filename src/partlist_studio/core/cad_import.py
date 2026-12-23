@@ -67,11 +67,10 @@ LINK_GRID = 2.0  # mm: two loose faces whose edges end and bend at the same plac
 LOOSE_MAX = 200  # more single faces than this after sewing: they are grouped instead of being a part each
 BOX_FACES = 12  # what a part shown as its bounding box costs
 BOX_MAX = 45.0  # mm: only a part no longer than this ("about 40 mm": a bolt, a nut, a lock) may be shown as a box
-# The view draws about 100,000 triangles a second: a still picture of a model at the budget takes about 1.2 s,
-# half of that when its parts are closed skins (the back faces are skipped), and while it is turned the big
-# parts are boxes. Twice the 60,000 of the sample models, because a real tray of 300 parts and 31,000 surfaces
-# needs about 110,000 at the coarsest mesh that still shows round tubes and the diamonds of a grating.
-MAX_FACES = 120000
+# The view draws 570,000 triangles in a third of a second (core/zbuffer.py). The dump body of RRS needs 395,000
+# at the coarsest mesh WITH its holes, of which its three perforated grilles take 230,000: under this budget no hole
+# is lost - the real holes of a bracket once looked like a fault of the drawing. A saved model is about 80 bytes a face.
+MAX_FACES = 450000
 OVER_BUDGET = 4  # a model that needs more than this many times its budget is refused, not given
 HOLE_SHARE = 0.01  # of the diagonal of the model: holes and patterns under this do not show in a picture of the whole
 HOLE_MAX = 40.0  # mm: … and never a hole bigger than this
@@ -80,14 +79,15 @@ SAME_SIZE = 0.5  # mm: two nameless parts whose three sizes differ by less (and 
 RAW_NAME_SECONDS = 20.0  # the most time spent on looking up IGES names that came through spoiled
 # how fine the mesh is: (deflection as a share of the part's size, the most it may be in mm, angle in radians).
 # The last one is the floor: a 50 mm bracket keeps its form (a hole is still six-sided), nothing coarser is tried.
-LEVELS = ((0.004, 2.0, 0.35), (0.01, 4.0, 0.6), (0.025, 8.0, 0.9), (0.06, 15.0, 1.2))
+LEVELS = ((0.004, 1.0, 0.35), (0.01, 2.0, 0.5), (0.025, 5.0, 0.7), (0.06, 15.0, 1.2))
 MIN_DEFLECTION = 0.02
 # memory the reader needs: OpenCascade itself, and so much for every byte of the file. Measured on real files -
 # a 265 MB IGES of 31,000 trimmed surfaces peaks at 2.06 GB, a 17 MB STEP of 33 solids at 0.51 GB - and on
-# generated ones (tests/test_cad_import.py::test_measure). Below this much free memory the file is refused
+# generated ones (tests/test_cad_import.py::test_measure); a 73 MB STEP of 267 parts meshed with all its holes: 1.92 GB.
+# Below this much free memory the file is refused
 # before the machine starts to swap or the system kills the program.
 MEMORY_BASE = 350e6
-MEMORY_PER_BYTE = {"IGES": 7.0, "STEP": 10.0}
+MEMORY_PER_BYTE = {"IGES": 7.0, "STEP": 21.0}
 BIG, SMALL = 1000.0, 100.0  # mm: parts without a name, a level or an assembly are grouped by their size
 GROUPS_IN_NOTE = 30  # the note counts the parts of this many groups, and says how many more there are
 SIZE_GROUPS = ("ชิ้นใหญ่ (ยาวกว่า 1 ม.)", "ชิ้นกลาง", "ชิ้นเล็ก (สลัก น็อต แหวน ขายึด)")
@@ -117,6 +117,7 @@ class CadReport:
     level: int = 0  # index in LEVELS of the mesh that was kept
     holes: int = 0  # small inner loops (holes, cut-outs, patterns) left out of the mesh
     hole_faces: int = 0  # faces behind them (the wall of a hole, the top of a chequer) left out
+    twins: int = 0  # parts drawn a second time in the same place, left out
     hole_max: float = 0.0  # mm: the size under which they were left out
     budget: int = 0  # max_faces
     over_budget: bool = False  # the model has more triangles than the budget: nothing more could honestly go
@@ -1163,12 +1164,12 @@ class _Import:
         level, clean, finer, total = 0, False, None, None
         if 2 * instances > self.max_faces:  # two triangles a face is the least there can be: only the floor is tried
             level = last
-        elif 8 * instances > self.max_faces:  # most likely too much: the coarsest mesh is quick, and tells
+        elif 16 * instances > self.max_faces:  # most likely too much: the coarsest mesh is quick, and tells
             total, clean = self._mesh(last, False), True
             if total > self.max_faces:
                 level = last
-            else:
-                total = None
+            else:  # the finer meshes cost about half as much again each: those that cannot fit are not made
+                level, total = max(0, last - 1 - int(math.log(self.max_faces / max(total, 1), 1.4))), None
         while True:
             if total is None:
                 total = self._mesh(level, clean)
@@ -1187,9 +1188,10 @@ class _Import:
                     finer[key] = int(self.forms[key].count * ratio)
         if total > self.max_faces:
             total = self._box_small(total)
-        elif finer:  # room is left: the biggest parts, which fill the picture, get the finer mesh back
+        elif finer:  # room is left: as many parts as it holds get the finer mesh back
             better, spare = [], self.max_faces - total
-            for form in sorted(used, key=lambda f: -f.diag):
+            # those that gain most for what they cost: a beam before a grille with a thousand slots
+            for form in sorted(used, key=lambda f: (finer[f.key] - f.count) * f.uses / max(f.diag, 1.0)):
                 extra = (finer[form.key] - form.count) * form.uses
                 if 0 < extra <= spare:
                     better.append(form)
@@ -1198,7 +1200,7 @@ class _Import:
                 self._mesh(level, True, better)
                 better = []
             if better:
-                text += f" ชิ้นใหญ่ {len(better):,} แบบละเอียดขึ้นหนึ่งระดับ"
+                text += f" ละเอียดขึ้นหนึ่งระดับ {len(better):,} แบบ"
         self.simplified.insert(0, text)
         self.say("เก็บตาข่าย", 0.94)
         for form in used:
@@ -1206,13 +1208,16 @@ class _Import:
 
     def _drop_holes(self, total: int) -> tuple[int, set]:
         """Over the budget at the coarsest mesh: the small holes, cut-outs and embossed patterns are left out
-        (see `_drop_small_loops`) and the forms that had them are meshed again."""
+        (see `_drop_small_loops`) of the forms with the most triangles, one by one until the model fits: the holes
+        of all the others are real and stay."""
         o = self.o
         last = len(LEVELS) - 1
         self.say("ลดรายละเอียด (รู ลายนูน)", 0.9)
         hole_max = min(HOLE_SHARE * self.model_diag, HOLE_MAX)
-        changed = []
-        for form in self.forms.values():
+        changed, before = [], total
+        for form in sorted(self.forms.values(), key=lambda f: -f.count * f.uses):
+            if total <= self.max_faces:
+                break
             if not form.uses or form.faces < 2:
                 continue
             try:
@@ -1223,11 +1228,11 @@ class _Import:
                 o.BRepTools.Clean_s(form.shape)
                 form.shape = shape
                 changed.append(form)
+                total = self._mesh(last, True, [form])
                 self.report.holes += loops * form.uses
                 self.report.hole_faces += faces * form.uses
         if not changed:
             return total, set()
-        before, total = total, self._mesh(last, True, changed)
         self.report.hole_max = round(hole_max, 1)
         self.simplified.append(
             f"ตัดรู ช่องเจาะ และลายนูนที่เล็กกว่า {hole_max:,.0f} มม. ออกจากตาข่าย {self.report.holes:,} จุด "
@@ -1327,6 +1332,7 @@ class _Import:
                 if body.labels >= 0:
                     body.name = ""
         layers = {b.layer for b in self.bodies if b.layer}
+        self._drop_twins()
         # 1. where every part is, and which way is up
         placed, boxes = [], []
         for body in self.bodies:
@@ -1416,6 +1422,40 @@ class _Import:
         a3.auto_explode(model)
         self._describe(model, by_size, empty, up, why)
         return model
+
+    def _drop_twins(self) -> None:
+        """A part drawn twice in the same place (copied in the CAD program and left there) is one part: twice it would
+        be counted twice in the parts list and in the weight. Only the same shape, corner for corner."""
+        import numpy as np
+
+        seen: dict[int, list] = {}  # number of surfaces → what is known of the parts with so many
+        kept, twins = [], Counter()
+        for body in self.bodies:
+            tris = body.form.tris
+            if not len(tris):
+                kept.append(body)
+                continue
+            m = _matrix(body.place)
+            if m is not None:
+                tris = tris @ m[0].T + m[1]
+            area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+            total = float(area.sum()) or 1.0
+            middle = tris.mean(axis=1)
+            centre = area @ middle / total  # of the skin: the same however it was cut into triangles
+            spread = (area @ (middle - centre) ** 2 / total) ** 0.5
+            size = np.concatenate([tris.min(axis=(0, 1)), tris.max(axis=(0, 1)), centre, spread])
+            same = seen.setdefault(body.form.faces, [])
+            if any(abs(total - t) < 0.002 * t and np.abs(size - s).max() < 0.2 for t, s in same):
+                twins[a3.tidy_name(a3.MIRROR.sub("", body.name or body.leaf_name or body.parent)) or "ไม่มีชื่อ"] += 1
+                body.form.uses -= 1
+            else:
+                same.append((total, size))
+                kept.append(body)
+        self.bodies = kept
+        if twins:
+            self.report.twins = sum(twins.values())
+            self.notes.append(f"ตัดชิ้นที่วาดซ้อนกันในที่เดียวกันออก {self.report.twins} ชิ้น (" + ", ".join(
+                n + (f" ×{k}" if k > 1 else "") for n, k in twins.items()) + ") – นับเป็นชิ้นเดียว")
 
     def _name_parts(self, parts: list, bodies: list) -> None:
         """Name and size of every part: the name the file gives, else '<leaf or group> 01' … from the biggest,

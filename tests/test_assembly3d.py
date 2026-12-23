@@ -282,6 +282,11 @@ def test_what_is_under_the_floor_never_shows_through_it(app):
                     if px > 120 or py < 320:  # not under the three axes in the corner
                         red, _g, blue = image.pixelColor(int(px), int(py)).getRgb()[:3]
                         assert blue > red, (yaw, pitch, x, y)  # its colour too: not yellow, not red
+            # … and no line of what is under it: the sheet is one even colour
+            inner = {image.pixelColor(int(float(c @ r) * view.zoom + 300), int(210 - float(c @ u) * view.zoom)).getRgb()[:3]
+                     for c in ((x, y, 83.0) - view.target for x in range(300, 1700, 9) for y in (400, 750, 1100, 1500))
+                     if float(c @ r) * view.zoom > -180 or float(c @ u) * view.zoom > -110}
+            assert max(abs(p[2] - q[2]) for p in inner for q in inner) < 12, (yaw, pitch)
     view.pitch = -40.0  # from below they are there
     view.fit()
     view.render_image(600, 420)
@@ -318,7 +323,7 @@ def test_parts_that_run_through_one_another_are_cut_where_they_meet(app):
 def test_the_depth_buffer_fills_every_pixel_once(app):
     import numpy as np
 
-    from partlist_studio.ui import zbuffer
+    from partlist_studio.core import zbuffer
 
     # a square of two triangles: their common edge leaves no gap; the nearer one wins whatever the order
     near = np.array([[[10, 10, 5], [90, 12, 5], [88, 90, 5]], [[10, 10, 5], [88, 90, 5], [12, 88, 5]]], dtype=float)
@@ -334,6 +339,100 @@ def test_the_depth_buffer_fills_every_pixel_once(app):
     assert (clipped != zbuffer.EMPTY).all()
     pixels, depth, line = zbuffer.line_pixels(np.array([[[-1e6, 50, 7], [1e6, 50, 7]], [[-50, -9, 0], [-60, -9, 0]]], dtype=float), 100, 100)
     assert set(line.tolist()) == {0} and len(set(pixels.tolist())) == 100 and (depth == 7).all()
+
+
+def _tube(radius=50.0, length=400.0, sides=16):
+    import math
+
+    ring = [(radius * math.cos(2 * math.pi * k / sides), radius * math.sin(2 * math.pi * k / sides)) for k in range(sides)]
+    tris = []
+    for k in range(sides):
+        (y0, z0), (y1, z1) = ring[k], ring[(k + 1) % sides]
+        tris += [[[0, y0, z0], [length, y1, z1], [length, y0, z0]], [[0, y0, z0], [0, y1, z1], [length, y1, z1]],
+                 [[0, 0, 0], [0, y1, z1], [0, y0, z0]], [[length, 0, 0], [length, y0, z0], [length, y1, z1]]]
+    return tris
+
+
+def test_a_round_part_looks_round_and_a_sharp_edge_is_drawn(app):
+    import numpy as np
+
+    from partlist_studio.core import surface
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    tris = np.array(_tube(), dtype=float)
+    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    which, corners = surface.corner_normals(tris, n)
+    assert len(which) == 32  # the 16 flat strips of the wall; the two ends stay flat
+    wall = tris[which].reshape(-1, 3)
+    out = wall * (0, 1, 1) / np.linalg.norm(wall[:, 1:], axis=1)[:, None]
+    assert (np.einsum("ij,ij->i", corners.reshape(-1, 3), out) > 0.999).all()  # straight out of the middle of the tube
+    edges, _faces = surface.crease_edges(tris, n)
+    assert len(edges) == 32 and set(np.unique(edges[:, :, 0])) == {0.0, 400.0}  # the rims of both ends, no line along the wall
+    box = a3.Part3D("b", "b", "b", "box", [300, 200, 100]).faces()
+    cube = np.array([(f[0], f[k], f[k + 1]) for f, _e in box for k in (1, 2)], dtype=float)
+    m = np.cross(cube[:, 1] - cube[:, 0], cube[:, 2] - cube[:, 0])
+    m /= np.linalg.norm(m, axis=1)[:, None]
+    assert len(surface.corner_normals(cube, m)[0]) == 0 and len(surface.crease_edges(cube, m)[0]) == 12
+
+    # on the screen: across the tube the light changes little by little, not in a few steps
+    model = a3.AssemblyModel("ท่อ", [a3.Part3D("t", "ท่อ", "ท่อ", "mesh", mesh=tris.tolist(), color="#A0A0A0", step=1, cull=True)], [a3.Step("ท่อ")], source="file")
+    view = Assembly3DView()
+    view.resize(400, 300)
+    view.set_model(model)
+    view.set_view("side")
+    image = view.render_image(400, 300)
+    column = [image.pixelColor(200, y).red() for y in range(300) if view.pick(200, y) == "t"][6:-6]
+    assert len(set(column)) > 14 and max(abs(p - q) for p, q in zip(column, column[1:])) < 25
+
+
+def test_the_material_of_a_part_and_the_colours_of_the_drawing(app):
+    from partlist_studio.core import surface
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    def look(name, group):
+        return surface.material(a3.Part3D("p", name, group, color="#123456"))
+
+    white, black, zinc, chrome = (surface.MATERIALS[k] for k in ("ขาว", "ดำ", "ชุบซิงค์", "โครเมียม"))
+    assert look("ฝาข้าง ซ้าย", "ฝาข้าง ฝาท้าย") == white and look("พื้น ขวา", "พื้น กระดูกพื้น") == white
+    assert look("กระดูกพื้น หน้า", "พื้น กระดูกพื้น") == look("กระบอก ตัวนอก", "ชุดยกไฮดรอลิก") == black
+    assert look("ก้านลูกสูบกระบอกดั้มพ์", "ชุดยกไฮดรอลิก") == chrome
+    assert look("สกรูหัวจม M6×14 ยึดบานพับ", "บานพับหัวอัดจารบี") == look("คันกลอนข้าง ซ้าย", "คันกลอน") == zinc
+    assert look("แผ่นอะไรก็ได้", "กลุ่มของผู้ใช้")[0] == "#123456"  # what is not known keeps its colour
+    model = _boxes(("door", 0, 0, 0, 1000, 40, 400, "#FF0000", 1))
+    model.parts[0].group = "ฝาข้าง ฝาท้าย"
+    view = Assembly3DView()
+    view.resize(400, 300)
+    view.set_model(model)
+    view.set_view("side")
+    r, g, b = view.render_image(400, 300).pixelColor(200, 150).getRgb()[:3]
+    assert abs(r - b) < 12 and r > 120
+    view.real_colours = False
+    r, g, b = view.render_image(400, 300).pixelColor(200, 150).getRgb()[:3]
+    assert r > 100 and g < 70
+
+
+def test_the_way_a_part_goes_in_is_the_way_that_is_free():
+    from partlist_studio.core import fitting
+
+    def part(name, *at):
+        return _boxes((name, *at, "#808080", 1)).parts[0]
+
+    # a slot open at the top and along x: a key in it comes out upwards or lengthwise, not through its walls
+    there = [part("bottom", 0, 0, 0, 400, 100, 10), part("left", 0, 0, 10, 400, 20, 60), part("right", 0, 80, 10, 400, 20, 60)]
+    key = part("key", 50, 21, 11, 200, 58, 40)
+    shapes = fitting.Shapes()
+    free = {w for w in fitting.AXES if fitting.in_the_way(shapes, [key], there, w, 300) < fitting.FREE}
+    assert free == {"+z", "+x", "-x"}
+    there.append(part("lid", 0, 0, 70, 400, 100, 10))
+    assert fitting.in_the_way(shapes, [key], there, "+z", 300) > 0.9 and fitting.in_the_way(shapes, [key], there, "+z", 15) == 0  # as far as it goes
+    axes = {"up": "+z", "out": "+y", "back": "+x"}
+    assert fitting.way_out(shapes, [([key], axes)], there, ["up", "out", "back"], 300)[0] == "back"
+    # a screw comes out on the side of its head, a plain pin either way, a washer has no say
+    screw = part("screw", 0, 45, 45, 20, 6, 6)
+    screw.mesh = screw.mesh + part("head", 20, 40, 40, 6, 16, 16).mesh
+    assert fitting.along(shapes, screw) == ["+x"] and fitting.along(shapes, part("pin", 0, 0, 0, 4, 50, 4)) == ["+y", "-y"]
+    assert fitting.along(shapes, part("washer", 0, 0, 0, 3, 30, 30)) == []
 
 
 def test_view_steps_and_picking(app):
@@ -1339,6 +1438,46 @@ def test_the_body_is_not_in_the_way_while_the_sub_frame_is_made(app):
     # what hangs under the floor comes from outside or from below, the filler from its side
     assert all(p.explode[2] <= 0 for p in model.parts if p.step in (4, 13))
     assert all(p.explode[1] < 0 for p in model.parts if p.step == 13)
+
+
+def test_the_parts_of_a_step_come_one_after_the_other(app):
+    from partlist_studio.ui.assembly_view import Assembly3DView
+
+    model = _dump_body()
+    a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
+    by_name = {p.name: p for p in model.parts}
+    low, frame, door = by_name["ประกับจุดหมุนบานสวิง ตัวล่าง"], by_name["เสากล่องท้าย คอกสูง"], by_name["ฝาข้าง แบบปรับใหม่"]
+    screw = by_name["สกรูหัวจม M6×14 ยึดบานพับ"]
+    assert low.turn < frame.turn < door.turn < screw.turn == a3.LAST_TURN
+    assert door.explode[1] < 0 and door.explode[0] == door.explode[2] == 0  # the left side panel comes from the left
+    view = Assembly3DView()
+    view.set_model(model)
+    view.set_step(11)
+    assert all(view._turn(p) == 1 for p in (low, door, screw))
+    view._anim = 0.5  # half way: the first is in place, the screws still wait
+    assert view._turn(low) == 0 and view._turn(screw) == 1
+    view.finish_animation()
+    assert not view._offset(screw, "current").any()
+
+
+def test_the_chassis_under_a_dump_body_is_put_where_its_brackets_are():
+    rows = [("ford 1-3  ขวา", x) for x in (367, 1135, 2025)] + [("ขาเตา 4  แบบใหม่", 2532)]
+    parts = [_solid(n, name, name, x, y, -7 if x < 2500 else -13, 75, 130, 99)
+             for n, (name, x, y) in enumerate(((name, x, y) for name, x in rows for y in (-498, 657)), 1)]
+    model = a3.AssemblyModel("ford", parts, source="file")
+    for _again in range(2):  # put on again: not twice
+        a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
+        ref = [p for p in model.parts if p.group == a3.REF_GROUP]
+        assert len(ref) == 13 and all(p.step == 0 for p in ref)
+    rail = next(p for p in ref if "ราง" in p.name).bounds()
+    assert rail[1][2] == -19  # the top of the frame of BEMM, 12 mm under the first brackets
+    wheel = next(p for p in ref if p.name == "ล้อหลัง").centre()
+    assert wheel[0] == pytest.approx(1630, abs=5)
+    pads = [p.bounds() for p in ref if "แท่น" in p.name]
+    assert {round(b[1][2]) for b in pads} == {-7, -13}  # each right under its bracket
+    model.parts = [p for p in model.parts if p.centre()[0] < 2000 or p.centre()[0] > 2500]  # one pair missing: not a guess
+    a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
+    assert not [p for p in model.parts if p.group == a3.REF_GROUP]
 
 
 def test_a_dump_body_behind_a_crane_is_sorted_too():

@@ -86,6 +86,7 @@ class Part3D:
     cull: bool = False  # shape 'mesh': a closed skin whose faces all wind outwards – the view hides its back faces
     detail: list = field(default_factory=list)  # a small part drawn as a box to save faces: its real shape (a mesh),
     #                                             shown when the part is looked at by itself or is the selected one
+    turn: int = 0  # inside its step: 0 is fitted first; the bolts come when all the rest is there
     level: str = ""  # the designer's level, taken from another file of the same assembly (adopt_groups)
     file_group: str = ""  # the group before the 13 steps gave the part the group the technician reads …
     auto_group: str = ""  # … and that group: while `group` still is this one, sorting again starts from file_group
@@ -116,6 +117,13 @@ class Part3D:
         return [f for piece in self.chunks() for f in piece]
 
     def bounds(self) -> tuple[Vec, Vec]:
+        if self.shape == "mesh" and self.mesh:  # asked for again and again: worked out once for each mesh
+            mesh, count, box = getattr(self, "_box", (None, 0, None))
+            if mesh is not self.mesh or count != len(self.mesh):
+                xs, ys, zs = zip(*(p for f in self.mesh for p in f))
+                box = ((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs)))
+                self._box = (self.mesh, len(self.mesh), box)
+            return box
         pts = [p for f, _e in self.faces() for p in f] or [tuple(self.pos)]
         return (tuple(min(p[i] for p in pts) for i in range(3)), tuple(max(p[i] for p in pts) for i in range(3)))
 
@@ -256,7 +264,9 @@ class AssemblyModel:
     # ---- file
     def to_dict(self) -> dict:
         return {"format": "rrs-assembly/1", "name": self.name, "source": self.source, "note": self.note,
-                "steps": [asdict(s) for s in self.steps], "parts": [asdict(p) for p in self.parts],
+                "steps": [asdict(s) for s in self.steps],
+                # the triangles go in as they are: asdict would copy every corner of half a million of them
+                "parts": [{**asdict(replace(p, mesh=[], detail=[])), "mesh": p.mesh, "detail": p.detail} for p in self.parts],
                 **({"photos": self.photos} if self.photos else {}),
                 **({"drawing_files": self.drawing_files} if self.drawing_files else {})}
 
@@ -1055,7 +1065,7 @@ def dump_sequence(job=None) -> list[Step]:
              "โดยไม่ต้องงัด ปลายหน้าเว้นระยะจากหลังแชสซี",
              check=f"ช่องห่างหลังเก๋งอย่างน้อย 28 มม. (Ford){gap} · ใช้แท่นยึดครบทุกจุด", tools="เครน/รอก ตลับเมตร",
              ref="5.1.7 / 5.1.4 / 3.2.1", warning="ห้ามเจาะหรือเชื่อมแชสซีเพิ่ม เว้นแต่ตามคู่มือ Ford ข้อ 5.6.4",
-             phase=lift, without=body, no_parts=True),
+             phase=lift, without=body, brings=sub, no_parts=True),
         Step("ขันสลักยึดกับแท่นยึด",
              "ใส่สลักพร้อมแหวนหนาและน็อตล็อกทุกแท่น ขันมือให้ครบก่อน แล้วขันแรงบิดไล่จากกลางออกหัว–ท้าย ทำเครื่องหมายสี",
              torque=torque, check="ตามคู่มือ Ford: ขั้นต่ำ M12 เกรด 10.9 · แหวน Ø50×5 · ขันครบทุกตัว",
@@ -1075,8 +1085,8 @@ def dump_sequence(job=None) -> list[Step]:
              check="จุดหมุนสองข้างอยู่แนวเดียวกัน · ตัวกระบะนั่งบนโครงล่างเต็มแนว", tools="เครน/รอก ประแจ ปืนอัดจาระบี",
              ref="5.1.7", warning=stand, phase=lift, brings=body),
         Step("แขวนบานสวิง ฝาข้าง ฝาท้าย และราวบน",
-             "แขวนกรอบบานสวิงที่หัวเสาท้ายด้วยสลักและประกับ ยึดบานพับหัวอัดจารบีใต้ฝาทุกจุด แขวนฝาข้างซ้าย–ขวาและฝาท้าย "
-             "ใส่ราวบน (ตะแกรงคอกสูง) ติดคันกลอน ปรับกลอน เปิด–ปิดทดสอบ แล้วอัดจาระบีบานพับ",
+             "แขวนกรอบบานสวิงที่หัวเสาท้ายด้วยสลักและประกับ ตั้งฝาข้างซ้าย–ขวาและฝาท้าย ใส่ราวบน (ตะแกรงคอกสูง) "
+             "ขันบานพับหัวอัดจารบีใต้ฝาทุกจุด ติดคันกลอน ปรับกลอน เปิด–ปิดทดสอบ แล้วอัดจาระบีบานพับ",
              check="ปิดสนิท คันกลอนล็อกครบ · บานสวิงเปิดออกได้ตอนยกเท", tools="ประแจ ประแจหกเหลี่ยม ปืนอัดจาระบี", phase=on),
         Step("ติดบังโคลน ขายึดบังโคลน และราวล่าง",
              "ยึดบังโคลนซ้าย–ขวา ตรวจระยะห่างจากยางตลอดช่วงยุบ–ยืดของช่วงล่าง ติดราวล่างหน้าล้อและหลังล้อ",
@@ -1114,6 +1124,169 @@ def dump_unsorted(model: AssemblyModel) -> list[Part3D]:
     return [p for p in model.parts if p.id in found and found[p.id][2] == "ไม่ทราบ"]
 
 
+# the turn of a group inside its step: what must be there before the next can be fitted
+DUMP_TURNS = {
+    1: (("คาน",), ("กระดูกข้าง",), ("ลูกยาง", "ลูกกลิ้ง")), 2: (("กระดูก",), ("พื้น",)),
+    3: (("เสา",), ("แผง", "แก๊ปหน้า", "หน้าโปร"), ("บังอาย",), ("ราว",)),
+    5: (("โครงชิ้นล่าง", "โครงล่าง"), ("ขาเต้า", "ขา ที่", "เครน", "ลูกยาง", "แผ่นปิด")),
+    # the swing frame lies with its two pins in the lower halves of the clamps; then the upper halves go on
+    11: (("บานสวิง ตัวล่าง",), ("กล่องท้าย", "กล่องหลัง", "หูบน", "หูใน", "สลักจุดหมุนบานสวิง"), ("บานสวิง ตัวบน",), ("ฝาข้าง", "ฝาท้าย"),
+         ("ฝาท้าย ตะแกรง", "ตะแกรง", "ราวบน"), ("บานพับ",), ("หูล็อกคันกลอน", "หูร้อยคันกลอน"), ("คันกลอน",)),
+    12: (("ขายึดบังโคลน", "ขาบังโคลน"), ("บังโคลน",), ("ราว", "หน้าแปลน")), 13: (("กรอบ", "ฝา"),),
+}
+# welded to another part before it is fitted: goes in with the nearest of those
+DUMP_RIDERS = (("ฉาก", "ฝา"), ("คั่น", "ตะแกรง"), ("กล่อง ราว", "ตะแกรง"), ("ปิดเสา", "เสา "), ("เสริมตัวเสา", "เสา "), ("แผ่นปิดปลายแก๊ป", "แผง"),
+               ("แผ่นประกบใน", "บังอาย"))
+LAST_TURN = 20  # the bolts, screws and pins of a step come when all the rest is in place
+
+
+def _turn_of(step: int, p: Part3D) -> int:
+    turns = DUMP_TURNS.get(step, ())
+    best = [(max(len(w) for w in words if w in p.name), n) for n, words in enumerate(turns) if any(w in p.name for w in words)]
+    best = max(best, key=lambda b: (b[0], -b[1])) if best else (0, 0)
+    if (FASTENER.search(p.name) or p.name.startswith("สลัก")) and best[0] < 12:  # 'โบลต์ … ยึดประกับบานสวิง' is a bolt all the same
+        return LAST_TURN
+    return best[1]
+
+
+def _rides_with(p: Part3D, parts: list[Part3D]) -> Part3D | None:
+    host = next((h for w, h in DUMP_RIDERS if p.name.startswith(w)), None)
+    if host is None:
+        return None
+    lo, hi = p.bounds()
+
+    def gap(q: Part3D) -> float:
+        a, b = q.bounds()
+        return sum(max(a[i] - hi[i], lo[i] - b[i], 0.0) for i in range(3)) + 1e-3 * math.dist(p.centre(), q.centre())
+
+    others = [q for q in parts if q is not p and host in q.name and not any(q.name.startswith(w) for w, _h in DUMP_RIDERS)]
+    return min(others, key=gap, default=None)
+
+
+def _dump_ways(model: AssemblyModel, groups: dict[str, str], rear: float) -> None:
+    """For every part of a dump body, the turn it is fitted in and the way it comes in (`fitting`): what is fitted as one
+    piece moves as one, screws and pins each along their own hole."""
+    from . import fitting
+
+    shapes = fitting.Shapes()
+    real = [p for p in model.parts if p.step > 0]
+    lo, hi = model.bounds(real)
+    mid = [(lo[i] + hi[i]) / 2 for i in range(3)]
+    back, front = ("+x", "-x") if rear > 0 else ("-x", "+x")
+    there: dict[str, list[Part3D]] = {"body": [], "frame": []}  # two jobs until step 10 puts the one on the other
+    for n in range(1, len(model.steps) + 1):
+        parts = model.parts_of_step(n)
+        place = "body" if n <= 4 or n >= 10 else "frame"
+        if n == 10:
+            there["body"] = there["body"] + there["frame"]
+        for p in parts:
+            p.turn = _turn_of(n, p)
+        riders = {p.id: host for p in parts if (host := _rides_with(p, parts)) is not None}
+        for p in parts:
+            if p.id in riders:
+                p.turn = riders[p.id].turn
+        for k, turn in enumerate(sorted({p.turn for p in parts})):
+            small = turn == LAST_TURN and n != 8
+            families: dict[tuple, dict[str, list[Part3D]]] = {}  # what is fitted alike → its units, left and right
+            for p in (p for p in parts if p.turn == turn and p.id not in riders):
+                c = p.centre()
+                side = "" if abs(c[1] - mid[1]) < 0.25 * (hi[1] - lo[1]) else "L" if c[1] < mid[1] else "R"
+                end = (c[0] - mid[0]) * rear > 0.42 * (hi[0] - lo[0])
+                hole = tuple(fitting.along(shapes, p)) if small else ()
+                name = SIDE.sub("", re.sub(r"\s+\d+$", "", p.name)).strip()
+                if small:
+                    key = (p.id, side, end, hole)
+                elif n in (2, 8, 10) or (n in (1, 5) and not k) or (n == 11 and turn == 1):
+                    key, side = ("all", "", end and n == 11, ()), ""  # in one piece, or one after the other from above
+                elif n == 5:
+                    key = (name, side != "", False, ())
+                else:
+                    key = (name if n == 11 and turn > 4 else groups.get(p.id, p.group), side != "", end, ())
+                families.setdefault(key, {}).setdefault(side if n != 5 else p.id, []).append(p)
+            for (_name, outer, at_back, hole), units in families.items():
+                sided = []
+                for unit in units.values():
+                    left = sum(p.centre()[1] for p in unit) / len(unit) < mid[1]
+                    sided.append((unit, {"up": "+z", "down": "-z", "back": back, "front": front,
+                                         "out": "-y" if left else "+y", "in": "+y" if left else "-y"}))
+                if hole:  # a screw: along its own axis, its head outside
+                    words = {v: w for w, v in sided[0][1].items()}
+                    ways = sorted((words[h] for h in hole), key=lambda w: w not in ("out", "back"))
+                elif n in (2, 8, 10) or (n in (1, 5) and not k) or (n == 11 and turn in (0, 2)):
+                    ways = ["up"]
+                elif n == 11 and turn == 1:
+                    ways = ["up", "back"]
+                elif n == 3:
+                    ways = ["up", "front", "out", "back", "in"]
+                elif n == 5:
+                    ways = ["out", "down", "back", "front", "in", "up"] if outer else ["up", "down", "in", "out", "back", "front"]
+                elif n == 4:
+                    ways = ["out", "down", "back", "front", "up"] if outer and not at_back else ["down", "back", "out", "front", "up"]
+                elif at_back:
+                    ways = ["back", "out", "up", "down", "in", "front"]
+                else:
+                    ways = ["out", "down", "up", "back", "front", "in"] if outer else ["down", "back", "up", "front", "out", "in"]
+                if n in (4, 5) and sum(p.centre()[0] - mid[0] for unit, _a in sided for p in unit) * rear < 0:  # near the front end
+                    ways = [{"back": "front", "front": "back"}.get(w, w) for w in ways]
+                length = max(float((shapes.box(p)[1] - shapes.box(p)[0]).max()) for unit, _a in sided for p in unit)
+                way, _share = fitting.way_out(shapes, sided, there[place], ways, min(length * 1.1, 90.0) if small else 350.0)
+                if n in (8, 10):
+                    far = 450.0 if n == 8 else BRING
+                else:
+                    far = 160.0 if small else 600.0 + 100.0 * min(k, 4) if way == "up" else 420.0 + 60.0 * min(k, 5)
+                for unit, axes in sided:
+                    for p in unit:
+                        p.explode = [float(v) * far for v in fitting.AXES[axes[way]]]
+            for p in parts:
+                if p.turn == turn and p.id in riders:
+                    p.explode = list(riders[p.id].explode)
+            there[place] = there[place] + [p for p in parts if p.turn == turn]
+
+
+def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
+    """The chassis under an imported dump body, for the position only: Ford's mounts are where the body's own brackets
+    are (`feet`), so they tell where the rails, the rear axle and the back of the cab must be (BEMM 5.1.4, 1.11.1)."""
+    from .install_manual import CABS, VEHICLE as FORD
+
+    model.parts = [p for p in model.parts if not (p.group == REF_GROUP and p.id.startswith("ford"))]
+    at: list[list[Part3D]] = []
+    for p in sorted(feet, key=lambda p: p.centre()[0]):
+        if at and abs(p.centre()[0] - at[-1][0].centre()[0]) < 60:
+            at[-1].append(p)
+        else:
+            at.append([p])
+    xs = [sum(p.centre()[0] for p in pair) / len(pair) for pair in at]
+    gaps = [b - a for a, b in zip(xs, xs[1:])]
+    cab = next((c for c in CABS.values() if len(c.mount_spacing) == len(gaps) and gaps
+                and all(abs(g - want) < 25 for g, want in zip(gaps, c.mount_spacing))), None)
+    if cab is None:
+        return False
+    boxes = [p.bounds() for p in feet]
+    mid = (min(b[0][1] for b in boxes) + max(b[1][1] for b in boxes)) / 2
+    top = min(p.bounds()[0][2] for p in at[0]) - 12.0  # the pads stand 12 mm (the last pair 6 mm) over the rails
+    axle = xs[-1] - 940.0
+    front, end = axle - cab.body_front_to_rear_axle - FORD.cab_gap_min, axle + FORD.frame_rear_overhang
+    rail, tyre = 446.0, 421.0
+    note = "ของรถ – ใช้ดูตำแหน่งเท่านั้น ขนาดโดยประมาณจากคู่มือ Ford"
+
+    def add(name: str, shape: str, dims, pos, color: str = VEHICLE, **kw) -> None:
+        model.parts.append(Part3D(f"ford{len(model.parts)}", name, REF_GROUP, shape, dims=[float(d) for d in dims], pos=[float(v) for v in pos],
+                                  color=color, step=0, note=note, **kw))
+
+    for side in (-1, 1):
+        add("แชสซีรถ (รางข้าง)", "box", (end - front + 300, 70, 160), (front - 300, mid + side * rail - 35, top - 160))
+        add("ล้อหลัง", "rod", (275, tyre, 40), (axle, mid + side * FORD.track / 2 - 137.5, top + 12 - cab.pad_height_mro + tyre), "#3A3D42", axis="y")
+        for pair in at:
+            for p in pair:
+                (x0, y0, z0), (x1, y1, _z1) = p.bounds()
+                if ((y0 + y1) / 2 - mid) * side > 0:
+                    inner = mid + side * (rail + 35)
+                    outer = y1 if side > 0 else y0
+                    add("แท่นยึดบนแชสซี", "box", (x1 - x0 + 20, abs(outer - inner), 10), (x0 - 10, min(inner, outer), z0 - 10), "#7C8894")
+    add("ผนังหลังเก๋ง", "box", (30, 1850, 1130), (front - 30, mid - 925, top))
+    return True
+
+
 def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, tidy: bool = False) -> dict[str, int]:
     """The 15 steps of a dump body put on a model, as apply_tray_sequence does for a flat tray."""
     found = tray_steps(model, sorting=DUMP_SORTING)
@@ -1136,27 +1309,6 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
             rear = -1.0 if sum(p.centre()[0] for p in pivot) / len(pivot) < mid[0] else 1.0
         elif head:
             rear = 1.0 if min(p.bounds()[0][0] for p in head) < lo[0] + 0.1 * half[0] else -1.0
-        if explode:
-            auto_explode(model)
-            back = rear or 1.0
-            lift = {1: 700.0, 2: 850.0, 3: 1000.0, 5: 300.0, 8: 250.0, 10: BRING}
-            for p in real:
-                c = p.centre()
-                if p.step == 4:  # it hangs under the floor: from outside or from below, never down through the floor
-                    across = (c[1] - mid[1]) / half[1]
-                    p.explode = [0.0, 450.0 if across > 0 else -450.0, 0.0] if abs(across) > 0.7 else [0.0, 0.0, -450.0]
-                elif p.step in lift:
-                    p.explode = [0.0, 0.0, lift[p.step]]
-                elif p.step in (11, 12):  # sides and mudguards out to their side; the tailgate out to the rear
-                    along, across = (c[0] - mid[0]) / half[0], (c[1] - mid[1]) / half[1]
-                    if p.step == 11 and abs(along) > abs(across) and along * back > 0:
-                        p.explode = [back * 600.0, 0.0, 0.0]
-                    else:
-                        p.explode = [0.0, 550.0 if across >= 0 else -550.0, 0.0]
-                elif p.step == 13:  # the filler is in the side
-                    p.explode = [0.0, 400.0 if c[1] >= mid[1] else -400.0, 0.0]
-                elif p.step == 14:
-                    p.explode = [back * 500.0, 0.0, 0.0]
     if tidy:
         sorted_parts = [p for p in model.parts if p.id in found]
         base = {p.id: _base_group(p) for p in sorted_parts}
@@ -1171,8 +1323,11 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
         tidy_names(model, rear, fresh)
         for p in sorted_parts:
             p.file_group, p.group, p.auto_group = base[p.id], found[p.id][1], found[p.id][1]
+    if explode and real:
+        _dump_ways(model, {p.id: found[p.id][1] for p in model.parts if p.id in found}, rear or 1.0)
+    add_vehicle(model, [p for p in model.parts if p.id in found and found[p.id][1] == "ขายึดแชสซี"])
     where: dict[str, dict[int, int]] = {}
-    for p in model.parts:
+    for p in (p for p in model.parts if not p.id.startswith("ford")):
         count = where.setdefault(p.group, {})
         count[p.step] = count.get(p.step, 0) + 1
     return {g: max(c, key=c.get) for g, c in where.items()}

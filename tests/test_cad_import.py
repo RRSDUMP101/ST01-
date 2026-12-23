@@ -751,6 +751,9 @@ def test_a_tight_budget_takes_the_patterns_first_then_boxes_small_parts_never_bi
     # names, sizes and places are those of the full model: the size is the true one, with the chequers
     assert [(p.name, p.size, p.group) for p in model.parts] == [(p.name, p.size, p.group) for p in full.parts]
     assert all(_close(a.bounds(), b.bounds(), 2.01) for a, b in zip(model.parts, full.parts))
+    #    … but no more than needed: with room for them the holes of the headboard stay, only the chequers go
+    part, report = ci.read_cad_report(path, max_faces=600, up="y")
+    assert report.holes == 40 and "ใน 1 ชิ้น" in part.note and report.triangles <= 600
     # 2. a budget no honest mesh fits in: nothing here is small enough to be a box - given as it is, and said
     model, report = ci.read_cad_report(path, max_faces=60, up="y")
     assert len(model.parts) == 9 and report.boxed == 0 and report.over_budget and report.triangles == 108
@@ -1235,3 +1238,16 @@ def test_measure(tmp_path, kind):
     assert done.returncode == 0
     model = a3.AssemblyModel.load(out)
     assert len(model.parts) == parts and a3.face_count(model) <= ci.MAX_FACES
+
+
+def test_a_part_drawn_twice_in_one_place_is_one_part(tmp_path):
+    """The left half of the floor of a real dump body lay twice in the drawing: 62 kg that were not there."""
+    d = _Doc()
+    d.part(_plate(0, 0, 0, 600, 400, 3, GRID), "floor")
+    d.part(_plate(0, 0, 0, 600, 400, 3, GRID), "floor_1")
+    d.part(_plate(0, 0, 0, 600, 400, 3, GRID[:-1]), "other")  # the same place, one hole less: another part
+    d.part(_plate(0, 410, 0, 600, 400, 3, GRID), "beside")
+    model, report = ci.read_cad_report(d.write_step(tmp_path / "twice.step"))
+    assert [p.name for p in model.parts].count("floor_1") + [p.name for p in model.parts].count("floor") == 1
+    assert len(model.parts) == 3 and report.twins == 1 and "วาดซ้อนกันในที่เดียวกันออก 1 ชิ้น" in model.note
+    assert report.holes == 0

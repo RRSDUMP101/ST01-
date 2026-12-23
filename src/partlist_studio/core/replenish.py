@@ -4,11 +4,13 @@ Usage comes from, in this order:
   1. issues in this program (PD / OU documents, movements.Ledger.daily_out)
   2. the per-day จ่ายออก columns of the company's "สต๊อกเหล็ก" sheet (StockItem.extra["issues"])
   3. no history yet: a default from the model BOMs - keep enough for `default_beds` beds (ค่าเริ่มต้น)
+  4. the Min / Max the item has
+  5. how much of it was bought (POs of Express): Min = 2 × average per day × lead - only a suggestion until it is applied
 Formulas (days are calendar days):
     d   = average use per day over the history window      σ = standard deviation of the daily use
     Safety stock = z × σ × √lead      Min (จุดสั่งซื้อ) = d × lead + Safety stock
     Max = Min + d × review            available = on hand − reserved for open jobs
-    order when available ≤ Min: order = Max − available (rounded up)
+    order when available ≤ Min: order = Max − available − ordered already (rounded up)
 """
 
 from __future__ import annotations
@@ -24,15 +26,18 @@ from .stock import StockItem, StockList, _key
 Z_SCORES = {0.90: 1.28, 0.95: 1.65, 0.98: 2.05, 0.99: 2.33}
 
 RS_ORDER = "ต่ำกว่า Min – สั่งซื้อ"
+RS_COMING = "สั่งแล้ว รอรับ"
 RS_NEAR = "ใกล้ Min"
 RS_OK = "พอ"
 RS_OVER = "เกิน Max"
 RS_NO_DATA = "ไม่มีข้อมูลการใช้"
-RS_ORDER_STATES = (RS_ORDER, RS_NEAR, RS_OVER, RS_OK, RS_NO_DATA)
+RS_ORDER_STATES = (RS_ORDER, RS_COMING, RS_NEAR, RS_OVER, RS_OK, RS_NO_DATA)
 
 SRC_HISTORY = "ยอดใช้จริง"
 SRC_DEFAULT = "ค่าเริ่มต้นจากแบบกระบะ"
 SRC_CURRENT = "ค่าเดิม"
+SRC_BOUGHT = "ยอดซื้อใน Express"
+BUY_DAYS, BUY_TIMES = 180, 3  # bought on at least 3 days in half a year: how much is used can be told from it
 
 
 @dataclass
@@ -66,6 +71,7 @@ class ReplenishLine:
     status: str = RS_NO_DATA
     order_qty: float = 0
     item: StockItem | None = None
+    coming: float = 0  # ordered (PO / ใบขอซื้อ) and not received yet
 
     @property
     def available(self) -> float:
@@ -139,7 +145,10 @@ def _iso(text: str) -> bool:
 
 
 def compute(stock: StockList, params: ReplenishParams | None = None, daily_out: dict | None = None,
-            reserved: dict[str, float] | None = None, models=None, today: date | None = None) -> list[ReplenishLine]:
+            reserved: dict[str, float] | None = None, models=None, today: date | None = None,
+            coming: dict[str, float] | None = None, bought: dict[str, dict[str, float]] | None = None) -> list[ReplenishLine]:
+    """coming: {_key(code): ordered, not here yet} - what is ordered already is not asked for again.
+    bought: {_key(code): {day: quantity}} from the POs of Express, for items that are never issued in this program."""
     params = params or ReplenishParams()
     today = today or date.today()
     usage = usage_by_item(stock, daily_out)
@@ -157,7 +166,8 @@ def compute(stock: StockList, params: ReplenishParams | None = None, daily_out: 
             for d, q in usage.get(key, {}).items():
                 days[d] = days.get(d, 0) + q
         line = ReplenishLine(item.code, item.name, item.unit_name, item.on_hand,
-                             sum(reserved.get(key, 0) for key in keys), item.min_qty, item.max_qty, item=item)
+                             sum(reserved.get(key, 0) for key in keys), item.min_qty, item.max_qty, item=item,
+                             coming=(coming or {}).get(_key(item.code), 0) if item.code else 0)
         avg, sd, used_days, _span = _stats(days, today, params.history_days)
         k = next((key for key in keys if key in beds), k)
         if used_days:
@@ -172,14 +182,22 @@ def compute(stock: StockList, params: ReplenishParams | None = None, daily_out: 
             line.source = SRC_DEFAULT
         elif item.min_qty or item.max_qty:
             line.min_new, line.max_new, line.source = item.min_qty, item.max_qty, SRC_CURRENT
+        elif len(buys := _buys(bought, keys, today)) >= BUY_TIMES:
+            avg = sum(buys) / BUY_DAYS
+            line.avg_day = avg
+            line.min_new = math.ceil(round(2 * avg * params.lead_days, 6))
+            line.max_new = max(line.min_new, math.ceil(round(line.min_new + avg * params.review_days, 6)))
+            line.source = SRC_BOUGHT
         else:
             line.status = RS_NO_DATA
             lines.append(line)
             continue
         lo, hi = line.min_new, max(line.max_new, line.min_new)
-        if line.available <= lo:
+        if line.available <= lo < line.available + line.coming:
+            line.status = RS_COMING
+        elif line.available <= lo:
             line.status = RS_ORDER
-            line.order_qty = math.ceil(max(0.0, hi - line.available))
+            line.order_qty = math.ceil(max(0.0, hi - line.available - line.coming))
         elif line.available <= lo * 1.2 or (line.days_cover is not None and line.days_cover <= params.lead_days * 1.5):
             line.status = RS_NEAR
         elif hi and line.available > hi * 1.5:
@@ -191,7 +209,13 @@ def compute(stock: StockList, params: ReplenishParams | None = None, daily_out: 
     return sorted(lines, key=lambda x: (order[x.status], x.code or x.name))
 
 
-def apply_min_max(lines: list[ReplenishLine], only_sources: tuple[str, ...] = (SRC_HISTORY, SRC_DEFAULT)) -> int:
+def _buys(bought, keys, today: date) -> list[float]:
+    """Quantities received per PO date in the last half year."""
+    since = (today - timedelta(days=BUY_DAYS)).isoformat()
+    return [q for key in keys for d, q in (bought or {}).get(key, {}).items() if d >= since and q > 0]
+
+
+def apply_min_max(lines: list[ReplenishLine], only_sources: tuple[str, ...] = (SRC_HISTORY, SRC_DEFAULT, SRC_BOUGHT)) -> int:
     """Write the suggested Min / Max into the stock items. Returns items changed."""
     n = 0
     for line in lines:
@@ -202,14 +226,14 @@ def apply_min_max(lines: list[ReplenishLine], only_sources: tuple[str, ...] = (S
     return n
 
 
-REPLENISH_HEADERS = ["รหัสสินค้า", "รายการ", "หน่วย", "คงเหลือ", "จองให้งาน", "ใช้ได้", "ใช้เฉลี่ย/วัน", "พอใช้ (วัน)",
+REPLENISH_HEADERS = ["รหัสสินค้า", "รายการ", "หน่วย", "คงเหลือ", "จองให้งาน", "ใช้ได้", "สั่งแล้ว รอรับ", "ใช้เฉลี่ย/วัน", "พอใช้ (วัน)",
                      "Min เดิม", "Max เดิม", "Min แนะนำ", "Max แนะนำ", "ที่มา", "สถานะ", "ควรสั่ง"]
 
 
 def replenish_row(line: ReplenishLine) -> list:
     cover = line.days_cover
     return [line.code, line.name, line.unit, _r(line.on_hand), _r(line.reserved), _r(line.available),
-            round(line.avg_day, 3) if line.avg_day else "", round(cover, 1) if cover is not None else "",
+            _r(line.coming) if line.coming else "", round(line.avg_day, 3) if line.avg_day else "", round(cover, 1) if cover is not None else "",
             _r(line.min_now), _r(line.max_now), _r(line.min_new), _r(line.max_new), line.source, line.status,
             _r(line.order_qty) if line.order_qty else ""]
 

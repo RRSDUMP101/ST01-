@@ -73,7 +73,7 @@ async function waitFor(page, fn, ms = 12000) {
     const { lead, findTarget } = await import('/js/assistant.js');
     const { api } = await import('/js/api.js');
     const out = [];
-    for (const key of ['record', 'scrap', 'find_item', 'issue', 'receive_buy', 'receive_made', 'count', 'pick', 'confirm', 'minmax', 'check', 'problem']) {
+    for (const key of ['record', 'scrap', 'find_item', 'issue', 'receive_buy', 'receive_made', 'order', 'count', 'pick', 'confirm', 'minmax', 'check', 'problem']) {
       const topic = await api.get('assistant', { topic: key });
       const at = topic.steps.findIndex((s) => s.route && s.find);
       lead({ ...topic, steps: topic.steps.slice(at, at + 1) });
@@ -93,8 +93,44 @@ async function waitFor(page, fn, ms = 12000) {
   // งานวันนี้ของสโตร์: the card of the home screen, the page, confirming what another phone sent
   check(await waitFor(page, () => !!document.querySelector('.today-card')), 'home: the card of the store');
   page.on('dialog', (d) => d.accept());
+  // เตือน: what is low or late, one tap away
+  check(await waitFor(page, () => /ต่ำกว่า Min 1 รายการ.*PO เพิ่งเลยกำหนด 1 ใบ/.test((document.querySelector('.alert-card') || {}).innerText || '')), 'home: warns of what is low and what is late');
+  await page.click('.alert-card .mini-row');
+  check(await waitFor(page, () => location.hash === '#/stock/item/04-B00-012'), 'home: a warning opens its item');
+  await go(page, 'home');
+  await page.locator('.alert-card .mini-row').last().click();
+  check(await waitFor(page, () => location.hash === '#/orders/PO6912001' && document.querySelectorAll('.doc-line').length === 2), 'home: a late PO opens with its lines');
+  // ใบสั่งซื้อ: received at the door - what came, asked once more, then the PO is complete
+  await page.getByRole('button', { name: 'มาครบทุกรายการ' }).click();
+  await sleep(500);
+  await shot(page, 'm27_receive_po');
+  await page.getByRole('button', { name: 'ส่งใบรับของ 1 รายการ' }).click();
+  check(await waitFor(page, () => document.querySelectorAll('.confirm-sheet .item-row').length === 1), 'PO: this phone may confirm - the sheet opens');
+  await page.getByRole('button', { name: 'ยืนยัน บันทึกเอกสาร' }).click();
+  check(await waitFor(page, () => /รับครบแล้ว/.test((document.querySelector('.page-body .card') || {}).innerText || '')), 'PO: all came, the PO is complete');
+  await go(page, 'orders');
+  check(await waitFor(page, () => document.querySelectorAll('.page-body .item-row').length === 1), 'PO: the complete one is off the list');
+  await sleep(300);
+  await shot(page, 'm26_orders');
+  await go(page, 'stock/item/RRS-A-033');
+  check(await waitFor(page, () => /สั่งแล้ว 100 · PO6912004/.test((document.querySelector('.ordered-line') || {}).innerText || '')), 'item: says what is ordered');
+  // นับวันนี้: the list of the day, one item after the other
+  await go(page, 'count');
+  check(await waitFor(page, () => /นับวันนี้ \(0\/12\)/.test(document.body.innerText) && document.querySelectorAll('.item-row').length === 12), 'count today: twelve items');
+  await sleep(300);
+  await shot(page, 'm25_count_today');
+  await page.getByRole('button', { name: /^เริ่มนับ/ }).click();
+  check(await waitFor(page, () => /รายการที่ 1 จาก 12/.test((document.querySelector('.count-step') || {}).innerText || '')), 'count today: the first slot opens');
+  await page.getByRole('button', { name: /^บันทึกยอดนับ/ }).click();
+  await page.getByRole('button', { name: 'ยืนยัน บันทึกเลย' }).click();
+  check(await waitFor(page, () => /รายการที่ 2 จาก 12/.test((document.querySelector('.count-step') || {}).innerText || '')), 'count today: saved, the next one opens by itself');
+  await page.getByRole('button', { name: 'ข้ามไปก่อน' }).click();
+  check(await waitFor(page, () => /รายการที่ 3 จาก 12/.test((document.querySelector('.count-step') || {}).innerText || '')), 'count today: one left for later');
+  await page.keyboard.press('Escape');
+  check(await waitFor(page, () => !document.querySelector('.sheet-wrap') && /นับวันนี้ \(1\/12\)/.test(document.body.innerText)), 'count today: 1 of 12 done');
+  await go(page, 'home');
   await page.click('.today-card');
-  check(await waitFor(page, () => document.querySelectorAll('.today-sec').length === 7), 'today: seven kinds of work');
+  check(await waitFor(page, () => document.querySelectorAll('.today-sec').length === 9), 'today: nine kinds of work');
   await sleep(500);
   await shot(page, 'm16_today');
   await page.click('#td-confirm .item-row');

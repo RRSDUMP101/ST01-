@@ -1788,3 +1788,159 @@ def test_store_today_page_does_what_it_shows(window, app, monkeypatch):
     assert n and page.data["place"]["count"] == 0 and state.catalog.location_of("Q-1") == "P-POST-01"
     page.show_section("low")
     assert page.table.rowCount() == page.data["low"]["count"]
+
+
+@pytest.fixture
+def store(window, tmp_path, monkeypatch):
+    """The window with the made-up store of the demo: jobs, stock, slots, POs, one ใบขอซื้อ."""
+    from conftest import ROOT
+
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    from mobile_demo import build_demo
+
+    demo, _s = build_demo(tmp_path / "demo")
+    st = window.state
+    monkeypatch.setattr(window.orders_feed, "refresh", lambda *a: None)  # no Express folder: it would clear the POs
+    st.add_stock_source("ไฟล์นับสต๊อค", demo.stock)
+    st.jobs, st.catalog, st.requests, st.po_data = demo.jobs, demo.catalog, demo.requests, demo.po_data
+    st.save_jobs()
+    st.orders_changed.emit()
+    window.go("today")
+    window.pages["today"].refresh()
+    return window
+
+
+def test_counting_a_few_items_a_day_on_the_pc(store, app, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    st, page = store.state, store.pages["today"]
+    page.show_section("count")
+    assert page.table.rowCount() == 12 and "วันนี้ 0/12" in page.hint.text() and page.more.text() == "พิมพ์ใบนับ…"
+    out = tmp_path / "count.xlsx"
+    monkeypatch.setattr(store.actions, "save_path", lambda *a: str(out))
+    page.run_more()
+    sheet = load_workbook(out).active
+    text = [[c.value for c in r] for r in sheet.iter_rows()]
+    assert any("RRS-A-033" in r for r in text) and not any(40 in r for r in text)  # on paper: not what the program has
+    dlg = page.count()
+    dlg.table.item(0, 4).setText("38")
+    dlg.table.item(1, 4).setText(dlg.table.item(1, 3).text())
+    dlg.table.item(2, 4).setText("x")
+    assert (dlg.table.item(0, 5).text(), dlg.table.item(1, 5).text(), dlg.table.item(2, 5).text()) == ("-2", "ตรง", "")
+    assert dlg.ok.text() == "บันทึกยอดนับ 2 รายการ"
+    phone, _t = store.mobile_hub.service.pair(store.mobile_hub.service.new_pair_code(role="store"), "แอน")
+    store.mobile_hub.service.count_now(phone, dlg.rows[1]["code"], 11)  # a phone was quicker
+    dlg.save()
+    hook = next(i for i in st.stock.items if i.code == "RRS-A-033")
+    assert hook.on_hand == 38 and st.ledger.docs[-1].doc_type == "AJ" and st.counts.last["RRSA033"].before == 40
+    assert next(i for i in st.stock.items if i.code == "RRS-A-127").on_hand == 11  # not overwritten
+    dlg.per_day.setValue(5)
+    dlg._per_day()
+    assert st.counts.per_day == 5 and len(dlg.rows) == 3
+    dlg.reject()
+    app.processEvents()
+    assert page.data["count"]["count"] == 3
+    from partlist_studio.ui.state import AppState
+
+    st.save_library()
+    assert AppState(data_dir=st.data_dir()).counts.last["RRSA033"].counted == 38  # still known tomorrow
+
+
+def test_from_a_low_item_to_the_goods_in_the_store(store, app, monkeypatch, tmp_path):
+    """ต่ำกว่า Min → ใบขอซื้อ → PO → รับบางส่วน → ครบ, and nothing is asked for twice."""
+    from partlist_studio.core import express_po
+    from partlist_studio.core.express_po import ExpressLine, ExpressPO
+    from partlist_studio.ui import request_dialog
+    from partlist_studio.ui.pages import orders as orders_mod
+
+    st, page, tab = store.state, store.pages["today"], store.pages["stock"].orders
+    page.show_section("low")
+    assert [r["code"] for r in page.selected()] == ["04-B00-012"]
+
+    def fill_in(dlg):
+        assert [x.code for x in dlg.lines()] == ["04-B00-012"] and "ร้านเหล็กตัวอย่าง" in dlg.table.item(0, 5).text()
+        dlg.table.item(0, 2).setText("20")
+        dlg.find.setText("ปะกับ")
+        dlg.add_typed()
+        assert dlg.ok.text() == "บันทึกใบขอซื้อ 2 ใบ"  # two shops
+        dlg.save()
+        return 1
+    monkeypatch.setattr(request_dialog.RequestDialog, "exec", fill_in)
+    page.run()
+    made = sorted(st.requests.requests[-2:], key=lambda r: r.lines[0].code)
+    assert [r.lines[0].code for r in made] == ["04-B00-012", "RRS-A-127"] and store.current_page() == "today"
+    page.refresh()
+    low = page.data["low"]["rows"]
+    assert not [r for r in low if r["code"] == "04-B00-012"]  # asked for: no alarm any more
+    # its PO, typed by hand
+    store.go("stock")
+    page.open_order(made[0].no)
+    assert tab.order().pr_no == made[0].no and tab.po_btn.isEnabled() and not tab.receive_btn.isEnabled()
+    monkeypatch.setattr(orders_mod.QInputDialog, "getItem", lambda *a, **k: ("po6912099", True))
+    tab.set_po()
+    assert made[0].po_no == "PO6912099" and tab.order().status == "รอรับ"
+    # part of it comes
+    tab.receive()
+    moves = store.pages["movements"]
+    doc = moves.doc
+    assert store.current_page() == "movements" and (doc.doc_type, doc.ref, doc.lines[0].qty) == ("RR", "PO6912099", 20)
+    assert moves.lines.item(0, 0).text() == "04-B00-012"
+    page.open_order("PO6912099", receive=True)
+    assert moves.doc is doc and sum(d.doc_type == "RR" for d in st.ledger.docs) == 1  # the draft that waits, not another one
+    doc.lines[0].qty = 15
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a, **k: QtWidgets.QMessageBox.Yes)
+    moves.post_doc()
+    assert next(i for i in st.stock.items if i.code == "04-B00-012").on_hand == 21
+    page.open_order("PO6912099")
+    assert tab.order().status == "รับบางส่วน" and tab.lines.item(0, 4).text() == "5"
+    # Express has the PO now, with the receipt keyed there: nothing is counted twice
+    st.po_data.orders.append(ExpressPO("PO6912099", express_po.date.today(), "V-001", "ร้านเหล็กตัวอย่าง", made[0].no, None, False, "N",
+                                       [ExpressLine("04-B00-012", "ท่อกลม", "เส้น", 20, 5, 320)]))
+    st.orders_changed.emit()
+    tab.refresh()
+    assert tab.order().no == "PO6912099" and tab.order().lines[0].left == 5
+    out = tmp_path / "po.xlsx"
+    monkeypatch.setattr(store.actions, "save_path", lambda *a: str(out))
+    tab.export()
+    assert out.exists() and out.stat().st_size > 1000
+    # the other request is not bought after all
+    tab.show_order(made[1].no)
+    monkeypatch.setattr(orders_mod.QInputDialog, "getItem", lambda *a, **k: ("ไม่ซื้อแล้ว", True))
+    tab.close_request()
+    assert made[1].closed == "ยกเลิก" and made[1].reason == "ไม่ซื้อแล้ว"
+    assert {"pr.new", "pr.po", "pr.close"} <= {r["action"] for r in st.audit.records()}
+    from partlist_studio.ui.state import AppState
+
+    again = AppState(data_dir=st.data_dir()).requests
+    assert again.find(made[0].no).po_no == "PO6912099" and again.find(made[1].no).closed == "ยกเลิก"
+
+
+def test_the_bar_that_warns(store, app):
+    from partlist_studio.core.movements import DocLine
+
+    st, bar = store.state, store.alert_bar
+    assert bar.isVisible() and "ต่ำกว่า Min 1 รายการ" in bar.label.text() and "PO เพิ่งเลยกำหนด 1 ใบ" in bar.label.text()
+    bar.late.click()
+    assert store.current_page() == "today" and store.pages["today"].key == "po"
+    assert store.pages["today"].selected()[0]["no"] == "PO6912001"
+    bar.low.click()
+    assert store.pages["today"].key == "low"
+    bar.away.click()
+    store.pages["today"].refresh()
+    assert not bar.isVisible()  # not again today …
+    plate = next(i for i in st.stock.items if i.code == "01-B00-030")
+    st.post_doc(st.ledger.new_doc("OU", [DocLine("01-B00-030", "เหล็กแผ่น", plate.on_hand - 2, "แผ่น", "01")]))
+    store.pages["today"].refresh()
+    assert bar.isVisible() and bar.label.text().startswith("⚠  เพิ่งต่ำกว่า Min: 01-B00-030")  # … unless something new runs low
+
+
+def test_the_document_list_shows_the_lines_of_the_chosen_document(window, app):
+    from partlist_studio.core.movements import DocLine
+
+    page = window.pages["movements"]
+    page.new_doc("OU", [DocLine("A-1", "หนึ่ง", 1, "ชิ้น", "01")], remark="ใบแรก")
+    page.new_doc("RR", [DocLine("B-2", "สอง", 2, "ชิ้น", "01")], ref="PO1")
+    assert page.lines.item(0, 0).text() == "B-2" and page.ref.text() == "PO1"  # the newest is on the same row as the one before
+    page.open_doc(window.state.ledger.docs[0].doc_no)
+    assert page.lines.item(0, 0).text() == "A-1" and page.remark.text() == "ใบแรก"
+    assert (window.state.ledger.docs[0].ref, window.state.ledger.docs[1].ref) == ("", "PO1")

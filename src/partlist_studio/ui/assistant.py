@@ -545,6 +545,8 @@ class AssistantPanel(QFrame):
         w = self.window_
         w.go(place["page"])
         page = w.pages[place["page"]]
+        if place.get("order"):
+            self.window_.pages["today"].open_order(place["order"])
         if place.get("section"):
             page.show_section(place["section"])
         elif place.get("job"):

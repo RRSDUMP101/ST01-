@@ -790,3 +790,18 @@ def run_async(fn, on_done, on_error, *args, **kwargs) -> None:
     worker.signals.done.connect(lambda r: finish(on_done, r))
     worker.signals.failed.connect(lambda e: finish(on_error, e))
     QThreadPool.globalInstance().start(worker)
+
+
+def run_quiet(fn, on_done, on_error, *args, **kwargs) -> None:
+    """run_async for work nobody asked for just now (reading the files of Express again): no busy cursor."""
+    gc.collect()
+    worker = Worker(fn, *args, **kwargs)
+    _ACTIVE.add(worker)
+
+    def finish(callback, value):
+        _ACTIVE.discard(worker)
+        callback(value)
+
+    worker.signals.done.connect(lambda r: finish(on_done, r))
+    worker.signals.failed.connect(lambda e: finish(on_error, e))
+    QThreadPool.globalInstance().start(worker)

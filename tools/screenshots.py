@@ -266,9 +266,6 @@ def main() -> int:
         shot(fill_dialog, "14g_laser_fill_free_space.png")
         fill_dialog.close()
     w.go("stock")
-    w.pages["stock"].tabs.setCurrentIndex(2)
-    w.pages["stock"].replenish.run()
-    shot(w, "15_minmax.png")
     # ---- parts waiting for assembly by group (with shelf locations), readiness of a job, a job ticket
     from partlist_studio.core import catalog as catalog_mod
     from partlist_studio.ui.printing import ticket_image

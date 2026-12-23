@@ -44,6 +44,7 @@ STATUS_COLORS = {
     # reorder
     "ต่ำกว่า Min – สั่งซื้อ": "#D64545",
     "ใกล้ Min": "#E08A1E",
+    "สั่งแล้ว รอรับ": "#2F6FB5",
     "เกิน Max": "#3A8DDE",
     "ไม่มีข้อมูลการใช้": "#B0B8C4",
     # Express codes / code rules / revisions / documents
@@ -184,6 +185,8 @@ QPushButton#TodayTile:checked {{ border: 2px solid {NAVY}; padding: 9px 13px; }}
 #KpiValue {{ font-size: 24px; font-weight: 700; color: {NAVY_DEEP}; }}
 #KpiLabel {{ color: {MUTED}; }}
 #Hint {{ color: {MUTED}; }}
+QFrame#AlertBar {{ background: #FFF4E8; border: none; border-bottom: 1px solid #F2D3AE; }}
+#AlertText {{ color: #8F4A08; font-weight: 600; }}
 #StatusChip {{ border-radius: 9px; padding: 2px 10px; color: white; font-weight: 600; }}
 
 QPushButton {{

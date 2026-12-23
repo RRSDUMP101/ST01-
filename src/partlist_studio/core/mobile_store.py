@@ -20,7 +20,7 @@ from .access import Perm, phone_actor
 from .smart_search import find as find_rows
 from .stock import _key
 from .store_map import norm, parse_location
-from .store_today import store_today
+from .store_today import first_rows, store_today
 
 PLACE_ROLES = ("station", "store", "planner")
 CONFIRM_ROLES = ("store", "planner")  # may be given the right to confirm
@@ -225,10 +225,10 @@ class StoreWork:
 
     # ---- งานวันนี้ -------------------------------------------------------------------------------------------------
     def today(self, all_rows: bool = False) -> dict:
-        key = "today_all" if all_rows else "today"
-        if key not in self._cache:
-            self._cache[key] = store_today(self, all_rows)
-        return self._cache[key]
+        self._day()
+        if "today" not in self._cache:
+            self._cache["today"] = store_today(self)
+        return self._cache["today"] if all_rows else first_rows(self._cache["today"])
 
     def assistant(self, device, question: str = "", topic: str = "", page: str = "") -> dict:
         """ผู้ช่วย on the phone: the answer to a question, one topic, or what the screen it was opened on is for."""

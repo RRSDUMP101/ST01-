@@ -23,13 +23,15 @@ sys.path.insert(0, str(ROOT / "src"))
 from partlist_studio.core import dwg_io  # noqa: E402
 from partlist_studio.core.catalog import Catalog  # noqa: E402
 from partlist_studio.core.company_files import ModelBOM, ModelRow  # noqa: E402
+from partlist_studio.core.express_po import Bought, ExpressLine, ExpressPO, PoData, Usual  # noqa: E402
 from partlist_studio.core.laser import FlatLibrary, FlatPattern  # noqa: E402
 from partlist_studio.core.mobile import MobileService  # noqa: E402
 from partlist_studio.core.mobile_server import MobileServer  # noqa: E402
 from partlist_studio.core.models import Part  # noqa: E402
 from partlist_studio.core.movements import Ledger  # noqa: E402
 from partlist_studio.core.production import DONE, job_from_parts  # noqa: E402
-from partlist_studio.core.stock import StockItem, StockList  # noqa: E402
+from partlist_studio.core.purchasing import RequestBook, RequestLine, note_seen  # noqa: E402
+from partlist_studio.core.stock import StockItem, StockList, _key  # noqa: E402
 from partlist_studio.core.store_map import Rack  # noqa: E402
 
 
@@ -43,6 +45,8 @@ class DemoState:
         self.flats = FlatLibrary()
         self.ledger = Ledger()
         self.models = []
+        self.requests = RequestBook()
+        self.po_data = None
         self.saved = 0
 
     def xref_lookup(self, code: str) -> list[str]:
@@ -62,6 +66,7 @@ class DemoState:
             doc.doc_no = self.ledger.next_no(doc.doc_type, doc.date)
         if doc not in self.ledger.docs:
             self.ledger.docs.append(doc)
+        note_seen(doc, self.po_data)
         return self.ledger.post(doc, self.stock, StockList())
 
 
@@ -156,7 +161,31 @@ def build_demo(data_dir: Path) -> tuple[DemoState, MobileService]:
         Rack("P-FL", "ชั้นเฟรมล่าง", 2, "R", 1), Rack("P-SIDE", "ชั้นฝาข้าง", 2, "L", 2), Rack("P-TAIL", "ชั้นฝาท้าย", 2, "R", 2),
         Rack("R-B", "เหล็กแผ่น", 3, "L", 1, levels=1, slots=6), Rack("R-P", "ท่อ/เพลา", 3, "R", 1),
     ])
+    demo_orders(state)
     return state, service
+
+
+def demo_orders(state) -> None:
+    """POs as Express has them (made up): one late and partly here, one on its way, one forgotten long ago; a ใบขอซื้อ."""
+    today = date.today()
+
+    def po(no, ago, vendor, lines, ref="", status="N", done=None):
+        return ExpressPO(no, today - timedelta(days=ago), vendor[0], vendor[1], ref, None, done, status,
+                         [ExpressLine(*x) for x in lines])
+
+    steel, bolt = ("V-001", "ร้านเหล็กตัวอย่าง"), ("V-002", "ร้านน็อตตัวอย่าง")
+    data = PoData("demo", "บริษัทตัวอย่าง", usual={"V-001": Usual(3, 5, 20), "V-002": Usual(6, 9, 12)}, usual_all=Usual(5, 8, 32))
+    data.orders = [
+        po("PO6912004", 2, bolt, [("RRS-A-033", "ตะขอเกี่ยวฝาท้าย", "ชิ้น", 100, 100, 4.5), ("ZZ-NUT-08", "น็อต M8", "ตัว", 500, 500, 0.6)]),
+        po("PO6912001", 11, steel, [("01-B00-030", "เหล็กแผ่นดำ 3 มม. 4x8 ฟุต", "แผ่น", 20, 12, 1450), ("01-B00-040", "เหล็กแผ่นดำ 4 มม. 4x8 ฟุต", "แผ่น", 5, 0, 1900)],
+           "STOCK"),
+        po("PO6911020", 20, steel, [("04-B00-012", "ท่อกลม 1.1/4 นิ้ว", "เส้น", 30, 0, 320)], status="M", done=today - timedelta(days=17)),
+        po("PO6905007", 200, bolt, [("RRS-A-127", "ปะกับ", "ชิ้น", 50, 10, 12)]),
+    ]
+    data.last = {_key(x.code): Bought(o.date, o.vendor_code, o.vendor, x.price) for o in reversed(data.orders) for x in o.lines}
+    state.po_data = data
+    state.requests.new([RequestLine("RRS-T-003", "แผ่นปิดข้าง", 10, "ชิ้น")], (today - timedelta(days=1)).isoformat(), vendor="ร้านเหล็กตัวอย่าง",
+                       created_by="จัดซื้อ")
 
 
 def demo_phones(service: MobileService, code: str) -> str:

@@ -29,11 +29,15 @@ def service(tmp_path, monkeypatch):
     ("พับเสร็จแล้วบันทึกตรงไหน", "record"), ("พิมพ์สติกเกอร์ qr", "labels"), ("คีย์เข้า express", "express"), ("เครื่องพับเสีย", "problem"),
     ("บันทึกผิดแก้ยังไง", "draft"), ("จัดของให้งาน", "pick"), ("ใครยืนยันใบเบิกได้", "confirm"), ("ให้สิทธิ์มือถือยืนยัน", "right"),
     ("สั่งซื้อเหล็ก", "minmax"), ("ตัดเลเซอร์กี่แผ่น", "laser"), ("ย้ายของไปช่องอื่น", "location"), ("ใช้ที่บ้านได้ไหม", "online"),
-    ("ลืมรหัสผ่าน", "users"),
+    ("ลืมรหัสผ่าน", "users"), ("รับของตาม po", "order"), ("ดูของค้างรับ", "order"), ("นับสต็อกวันนี้", "count"),
 ])
 def test_plain_questions_reach_their_topic(service, question, key):
     for phone in (False, True):
         assert brain.answer(service, question, phone=phone, role="store")["key"] == key
+
+
+def test_a_request_is_made_on_the_pc(service):
+    assert brain.answer(service, "ทำใบขอซื้อ")["key"] == "request" and brain.answer(service, "ทำใบขอซื้อ", phone=True)["say"].endswith("ทำที่คอม")
 
 
 def test_answers_from_the_data_and_when_it_does_not_know(service):
@@ -43,6 +47,11 @@ def test_answers_from_the_data_and_when_it_does_not_know(service):
     assert brain.answer(service, "RRS-A-033 อยู่ไหน")["lines"][0]["text"].startswith("RRS-A-033")
     job = service.state.jobs[0].job_no
     assert brain.answer(service, f"{job} ถึงไหนแล้ว")["open"]["job"] == job
+    po = brain.answer(service, "PO6912001 มาหรือยัง")
+    assert po["open"]["order"] == "PO6912001" and "เลยกำหนด" in po["say"] and "ค้างรับ 12 จาก 20" in po["lines"][0]["text"]
+    assert brain.answer(service, "PO6912001 มาหรือยัง", phone=True, role="store")["kind"] == "data"
+    assert "ร้านเหล็กตัวอย่าง" not in str(brain.answer(service, "PO6912001 มาหรือยัง", phone=True, role="station"))  # not for every phone
+    assert "สั่งแล้ว 100" in brain.answer(service, "RRS-A-033 เหลือเท่าไหร่")["lines"][0]["sub"]
     today = brain.answer(service, "วันนี้ต้องทำอะไรบ้าง")
     assert today["lines"] and today["lines"][0]["open"]["page"] == "today"
     assert brain.answer(service, "ใช้ไม่เป็นเลย")["kind"] == "start" == brain.answer(service, "")["kind"]
@@ -163,5 +172,10 @@ def test_answers_open_the_place_they_speak_of(window, tmp_path, monkeypatch):
     job = st.jobs[1].job_no
     panel.open_place(brain.answer(panel.service, job)["open"])
     assert window.current_page() == "production" and window.pages["production"]._job().job_no == job
+    monkeypatch.setattr(window.orders_feed, "refresh", lambda *a: None)  # no Express folder here: it would clear them
+    st.requests, st.po_data = demo.requests, demo.po_data
+    st.orders_changed.emit()
+    panel.open_place(brain.answer(panel.service, "PO6912001 ถึงไหน")["open"])
+    assert window.current_page() == "stock" and window.pages["stock"].orders.order().no == "PO6912001"
     panel.open_place({"page": "today", "section": "low"})
     assert window.pages["today"].key == "low"

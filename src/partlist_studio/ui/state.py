@@ -14,13 +14,15 @@ from ..core.audit import AuditLog
 from ..core.users import UserStore
 from ..core import stock as stock_mod
 from ..core.cad_fix import GAP_TOL
-from ..core.catalog import Catalog
+from ..core.catalog import Catalog, code_finder
 from ..core.company_files import ModelBOM
+from ..core.cycle_count import CountBook
 from ..core.dwg_io import DEFAULT_DENSITIES, DrawingData, find_converter
 from ..core.laser import CutQueue, FlatLibrary, LaserParams
 from ..core.models import PartList
 from ..core.movements import Ledger, StockDoc
 from ..core.production import Job, RawUse
+from ..core.purchasing import RequestBook, note_seen
 from ..core.replenish import ReplenishParams
 from ..core.stock import RequirementLine, StockItem, StockList, _key
 from ..core.xref import CodeXref
@@ -164,6 +166,8 @@ class AppState(QObject):
     laser_changed = Signal()  # flat pattern library or cut programs changed
     catalog_changed = Signal()  # assembly groups / shelf locations set by hand
     actor_changed = Signal()  # someone signed in / out
+    orders_changed = Signal()  # ใบขอซื้อ, or the POs of Express were read again
+    went_low = Signal(list)  # a saved document took these items (codes) below their Min
     message = Signal(str)
 
     def __init__(self, data_dir: str | Path | None = None):
@@ -181,6 +185,9 @@ class AppState(QObject):
         self.flats = FlatLibrary()  # คลังรูปคลี่: flat pattern of every part code from the drawings
         self.cut_queue = CutQueue()  # laser cut programs
         self.catalog = Catalog()  # assembly group and shelf location set by hand per code
+        self.counts = CountBook()  # ทยอยนับสต็อก: when each item was counted last, the list of today
+        self.requests = RequestBook()  # ใบขอซื้อ made here
+        self.po_data = None  # the POs of Express (core/express_po.PoData), read in the background - never saved
         self.requirements: list[RequirementLine] = []
         self.part_matches: list = []  # (Part, part_match.PartMatch) of the last material check
         self.drawing_cache: dict[str, DrawingData] = {}
@@ -246,6 +253,7 @@ class AppState(QObject):
         self.stock_sources, self.active_sources, self.models = {}, [], []
         self.xref, self.ledger, self.jobs, self.raw_uses = CodeXref(), Ledger(), [], []
         self.flats, self.cut_queue, self.catalog = FlatLibrary(), CutQueue(), Catalog()
+        self.counts, self.requests = CountBook(), RequestBook()
         self._merge_stock()
 
     def _read_library(self, data: dict) -> None:
@@ -262,6 +270,8 @@ class AppState(QObject):
         self.flats = FlatLibrary.from_dict(data.get("flats", {}))
         self.cut_queue = CutQueue.from_dict(data.get("cut_queue", {}))
         self.catalog = Catalog.from_dict(data.get("catalog"))
+        self.counts = CountBook.from_dict(data.get("counts"))
+        self.requests = RequestBook.from_dict(data.get("requests"))
         self._merge_stock()
 
     def save_library(self) -> None:
@@ -278,6 +288,8 @@ class AppState(QObject):
             "flats": self.flats.to_dict(),
             "cut_queue": self.cut_queue.to_dict(),
             "catalog": self.catalog.to_dict(),
+            "counts": self.counts.to_dict(),
+            "requests": self.requests.to_dict(),
         }
         file = self.data_dir() / "library.json"
         if not getattr(self, "_backed_up", False) and file.is_file() and file.stat().st_size:
@@ -414,7 +426,11 @@ class AppState(QObject):
             if not doc.doc_no:
                 doc.doc_no = self.ledger.next_no(doc.doc_type, doc.date)
             self.ledger.docs.append(doc)
+        find = code_finder(self.stock)
+        above = {i.code: i for i in (find(ln.code) for ln in doc.lines) if i is not None and i.min_qty and i.on_hand >= i.min_qty}
+        note_seen(doc, self.po_data)
         warnings = self.ledger.post(doc, self.stock, new_items)
+        low = [code for code, i in above.items() if i.on_hand < i.min_qty]
         if doc.status == "บันทึกแล้ว":
             doc.posted_by = actor.name if actor.kind != "open" else ""
             self.log("doc.post", "doc", doc.doc_no, after={"type": doc.doc_type, "lines": [
@@ -425,6 +441,8 @@ class AppState(QObject):
             self.stock_sources.pop(MOVED_SOURCE, None)
         self.rebuild_stock()
         self.ledger_changed.emit()
+        if low:
+            self.went_low.emit(low)
         return warnings
 
     def cancel_doc(self, doc: StockDoc, reason: str = "") -> None:
@@ -468,6 +486,10 @@ class AppState(QObject):
     def save_laser(self) -> None:
         self.save_library()
         self.laser_changed.emit()
+
+    def save_orders(self) -> None:
+        self.save_library()
+        self.orders_changed.emit()
 
     def save_catalog(self) -> None:
         self.save_library()

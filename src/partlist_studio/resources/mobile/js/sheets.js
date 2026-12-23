@@ -194,7 +194,9 @@ function CountSheet({ item, opts, close }) {
       setBusy(false);
     }
   };
-  const head = html`<div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
+  const head = html`${opts.step ? html`<div class="row-between count-step"><span>รายการที่ ${opts.step.at} จาก ${opts.step.of}</span>
+      ${opts.step.skip ? html`<button class="link" onClick=${() => { close(); opts.step.skip(); }}>ข้ามไปก่อน</button>` : null}</div>` : null}
+    <div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
     <div class="rec-sub">${item.location ? `ตำแหน่ง ${item.location}` : 'ยังไม่ตั้งตำแหน่งเก็บ'}</div></div></div>`;
   if (sure) {
     return html`<div class="rec count-sure">${head}

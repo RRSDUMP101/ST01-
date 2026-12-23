@@ -27,6 +27,7 @@ class MovementsPage(QWidget):
         super().__init__(parent)
         self.state, self.actions, self.stock_page = state, actions, stock_page
         self.doc: StockDoc | None = None
+        self._shown: StockDoc | None = None  # whose lines are in the table
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(12)
@@ -183,13 +184,18 @@ class MovementsPage(QWidget):
         current = self.doc
         fill(self.docs, [[d.doc_no, d.doc_type, QDate.fromString(d.date, "yyyy-MM-dd").toString("dd/MM/yy"), d.job,
                           d.status, d.express_no] for d in docs], status_col=4, data=docs)
-        if current in docs:
-            self.docs.selectRow(docs.index(current))
+        row = next((i for i, d in enumerate(docs) if d is current), -1)
+        # selected without the signal: the row number may be the same while the document in it is another one (no signal
+        # then: the lines of the old one stayed), and the signal would save the boxes of the old one into the new one
+        self.docs.blockSignals(True)
+        self.docs.selectRow(max(row, 0)) if docs else self.docs.clearSelection()
+        self.docs.blockSignals(False)
+        if row >= 0:
             self._load_header(current)  # a number set elsewhere (Express page, bot) shows here at once
-        elif docs:
-            self.docs.selectRow(0)
+            if self._shown is not current:
+                self._fill_lines()
         else:
-            self._show_doc(None)
+            self._show_doc(docs[0] if docs else None)
 
     def open_doc(self, doc_no: str) -> None:
         """Show one document (from another page), whatever the filter was."""
@@ -211,6 +217,7 @@ class MovementsPage(QWidget):
         self._save_header()
         self.doc = doc
         if doc is None:
+            self._shown = None
             self.caption.setText("เลือกเอกสาร หรือสร้างใบใหม่")
             self.lines.setRowCount(0)
             self.total.setText("")
@@ -235,7 +242,7 @@ class MovementsPage(QWidget):
         self.express_no.setEnabled(doc.status == ST_POSTED and self.state.can(Perm.EXPRESS_NUMBER))
 
     def _fill_lines(self) -> None:
-        doc = self.doc
+        doc = self._shown = self.doc
         fill(self.lines, [[ln.code, ln.name, ln.warehouse, ln.qty, ln.unit, ln.unit_cost, ln.amount, ln.remark]
                           for ln in doc.lines])
         if doc.status != ST_DRAFT:

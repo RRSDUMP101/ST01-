@@ -22,6 +22,7 @@ from ..state import AppState
 from ..table_models import RequirementModel, SmartFilterProxy, StockTableModel
 from ..widgets import PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
 from .parts_ready import PartsReadyTab
+from .orders import OrdersTab
 from .replenish import ReplenishTab
 from .steel import SteelTab
 
@@ -207,6 +208,9 @@ class StockPage(QWidget):
         self.tabs.addTab(self.ready, "ชิ้นส่วนพร้อมประกอบ (แยกกลุ่ม)")
         self.steel = SteelTab(state, actions)
         self.tabs.addTab(self.steel, "สต็อกเหล็ก")
+        self.orders = OrdersTab(state, actions)
+        self.replenish.on_request = self.orders.new_request
+        self.tabs.addTab(self.orders, "ใบสั่งซื้อ (PO)")
 
         state.stock_changed.connect(self._stock_replaced)
         state.partlist_changed.connect(self._sync_build)

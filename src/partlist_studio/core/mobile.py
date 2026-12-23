@@ -49,6 +49,7 @@ from .catalog import (
     part_stock,
     side_of,
 )
+from .mobile_care import BUY_ROLES, StoreCare
 from .mobile_store import CONFIRM_ROLES, PLACE_ROLES, REJECT_REASONS, StoreWork
 from .models import Part
 from .movements import DocLine, StockDoc, lines_from_parts
@@ -165,6 +166,8 @@ class Submission:
     closed: str = ""
     closed_by: str = ""
     reason: str = ""  # why it was refused
+    ref: str = ""  # RR: the PO it came with
+    vendor: str = ""
 
     @property
     def is_open(self) -> bool:
@@ -184,7 +187,7 @@ class Submission:
         picked = sum(float(ln.get("qty") or 0) for ln in self.lines)
         if self.kind == "doc":
             what = PHONE_DOCS.get(self.step, self.step)
-            return " · ".join(x for x in (what, self.job_no, f"{len(self.lines)} รายการ", f"{picked:g} หน่วย") if x)
+            return " · ".join(x for x in (what, self.ref, self.job_no, f"{len(self.lines)} รายการ", f"{picked:g} หน่วย") if x)
         return f"{self.job_no} · {len(self.lines)} รายการ · {picked:g} ชิ้น"
 
     def to_json(self) -> dict:
@@ -292,7 +295,7 @@ def simplify(loop: list, tol: float) -> list:
     return out if len(out) >= 3 else pts
 
 
-class MobileService(StoreWork):
+class MobileService(StoreWork, StoreCare):
     def __init__(self, state, data_dir: str | Path, on_event=None):
         self.state = state
         self.data_dir = Path(data_dir)
@@ -976,6 +979,7 @@ class MobileService(StoreWork):
                             for r in sorted(short, key=lambda r: -r.short)[:5]],
             "problems": [s.to_json() for s in self.data.inbox if s.kind == "problem" and s.is_open][-10:][::-1],
             "inbox": sum(1 for s in self.data.inbox if s.kind != "problem" and s.is_open),
+            "alerts": self.alerts() if device is None or device.role in BUY_ROLES else None,
             "jobs": [self.job_json(j) for j in order[:6]], "my_queue": mine, "events": self.version,
         }
 
@@ -1079,6 +1083,9 @@ class MobileService(StoreWork):
             raise MobileError(f"ไม่พบรหัส {code}", 404)
         key = out["key"]
         moves = [m for m in self.state.ledger.movements if _key(m.code) == key][-8:][::-1]
+        out["ordered"] = self.ordered_text(out["code"])
+        last = self.counts.last.get(key)
+        out["last_count"] = {"when": thai_date(last.when), "counted": _n(last.counted), "by": last.by} if last else None
         out["movements"] = [{"when": m.when, "doc": f"{m.doc_type} {m.doc_no}", "qty": _n(m.qty),
                              "balance": _n(m.balance), "job": m.job} for m in moves]
         out["job_lines"] = [{"job_no": j.job_no, "index": i, "status_text": p.status_text, "need": _n(p.required - p.issued)}
@@ -1349,7 +1356,8 @@ class MobileService(StoreWork):
         return sub.to_json()
 
     # ---- เบิก / รับ สต็อก: a document asked for by a phone, posted when the store confirms it on the PC ---------
-    def submit_doc(self, device: Device, doc_type: str, lines: list[dict], job_no: str = "", note: str = "") -> dict:
+    def submit_doc(self, device: Device, doc_type: str, lines: list[dict], job_no: str = "", note: str = "",
+                   ref: str = "", vendor: str = "") -> dict:
         self._need(device)
         if doc_type not in PHONE_DOCS:
             raise MobileError("เลือกชนิดเอกสาร เบิก หรือ รับ")
@@ -1376,7 +1384,8 @@ class MobileService(StoreWork):
         if not out:
             raise MobileError("ยังไม่มีรายการ")
         sub = Submission(id=secrets.token_hex(6), kind="doc", by=device.name, device=device.id, job_no=job_no,
-                         step=doc_type, lines=out, text=" ".join((note or "").split())[:200])
+                         step=doc_type, lines=out, text=" ".join((note or "").split())[:200],
+                         ref=" ".join((ref or "").split())[:40], vendor=" ".join((vendor or "").split())[:80])
         self.data.inbox.append(sub)
         self.save()
         self._event("doc", sub)
@@ -1464,8 +1473,8 @@ class MobileService(StoreWork):
                 lines.append(DocLine(item.code if item else ln["code"], (item.name if item else "") or ln.get("name", ""),
                                      float(ln["qty"]), ln.get("unit", ""), self._warehouse(), item.unit_cost if item else 0,
                                      ln.get("note", "")))
-            return StockDoc(sub.step, job=sub.job_no, lines=lines,
-                            remark=f"{PHONE_DOCS.get(sub.step, sub.step)} – จากมือถือ ({sub.by})" + (f" · {sub.text}" if sub.text else ""))
+            return StockDoc(sub.step, job=sub.job_no, lines=lines, ref=sub.ref, vendor=sub.vendor,
+                            remark=(f"รับตาม {sub.ref}" if sub.ref else PHONE_DOCS.get(sub.step, sub.step)) + f" – จากมือถือ ({sub.by})" + (f" · {sub.text}" if sub.text else ""))
         raise MobileError("รายการนี้ไม่มีเอกสาร")
 
     def confirm(self, sub_id: str, by: str = "คอม", post: bool = True, actor=None) -> StockDoc | None:
@@ -1478,6 +1487,10 @@ class MobileService(StoreWork):
         can = (lambda perm: access.can(actor, perm)) if actor is not None else getattr(self.state, "can", None)
         if post and doc.doc_type == "AJ" and can is not None and not can(Perm.DOC_POST_AJ):
             post = False  # a count adjustment is saved by accounting: it waits as a draft
+        if sub.kind == "count":
+            self.note_counts(sub.lines, sub.by, sub.created)
+            if not doc.lines:
+                self.state.save_library()
         if doc.lines:
             doc.created_by = f"{sub.by} (มือถือ)"
             if post:

@@ -134,6 +134,29 @@ class DbfTable:
                     rec["_recno"] = recno
                 yield rec
 
+    def pick(self, names: tuple[str, ...], keep=None, start: int = 0):
+        """Live records as tuples of the fields asked for - many times faster than records() on a big table.
+        keep(raw) looks at the bytes of a record first, so that the others are not decoded at all."""
+        by_name = {f.name: f for f in self.fields}
+        missing = [n for n in names if n not in by_name]
+        if missing:
+            raise ValueError(f"{self.path.name}: ไม่มีช่อง {', '.join(missing)}")
+        fields = [by_name[n] for n in names]
+        size, left = self.record_len, self.count - max(start, 0)
+        with open(self.path, "rb") as fh:
+            fh.seek(self.header_len + max(start, 0) * size)
+            while left > 0:
+                block = fh.read(size * min(left, 4096))
+                n = len(block) // size
+                if not n:
+                    return  # being written at this moment / file shorter than the header says
+                for i in range(n):
+                    raw = block[i * size:(i + 1) * size]
+                    if raw[:1] == b"*" or (keep is not None and not keep(raw)):
+                        continue
+                    yield tuple(self._decode(f, raw[f.offset:f.offset + f.length], None) for f in fields)
+                left -= n
+
     def tail(self, n: int, with_recno: bool = False) -> list[dict]:
         return list(self.records(max(self.count - n, 0), None, with_recno))
 

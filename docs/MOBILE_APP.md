@@ -100,7 +100,8 @@
 ## งานวันนี้ของสโตร์ · ตั้งตำแหน่งเก็บ · ยืนยันบนมือถือ
 
 **งานวันนี้ของสโตร์** (การ์ดบนหน้าแรกของสโตร์และวางแผน · บนคอมอยู่เมนูซ้าย): รอยืนยันจากมือถือ · รอหยิบให้งาน ·
-ผลิตเสร็จรอรับเข้า · เอกสารร่าง · ของขาด / ต้องสั่งซื้อ · ยังไม่มีตำแหน่งเก็บ · รอคีย์ Express – แตะรายการแล้วทำต่อได้เลย
+ผลิตเสร็จรอรับเข้า · นับสต็อกวันนี้ · เอกสารร่าง · ของขาด / ต้องสั่งซื้อ · สั่งไว้ ยังไม่มา · ยังไม่มีตำแหน่งเก็บ · รอคีย์ Express –
+แตะรายการแล้วทำต่อได้เลย
 
 **ตั้งตำแหน่งเก็บ** (ทุกบทบาท ยกเว้น ดูอย่างเดียว) บันทึกทันที:
 * เริ่มจากช่อง: สแกน → *ตั้งตำแหน่ง* → ส่องป้ายช่อง แตะการ์ด → ส่องหรือค้นหาของทีละชิ้น บันทึกทันทีทุกชิ้น *ยกเลิก* ได้
@@ -114,6 +115,27 @@
 ![](screenshots/mobile/m16_today.png) ![](screenshots/mobile/m17_confirm.png) ![](screenshots/mobile/m18_place.png)
 
 **ค้นหา**: พิมพ์คำไหนก่อนก็ได้ ไม่ต้องใส่ขีดหรือวงเล็บ เช่น *60 เสา ขวา* · *rrsa017* (เหมือนกันทั้งคอมและมือถือ)
+
+## ทยอยนับสต็อก · แจ้งเตือน · รับของตาม PO
+
+**ทยอยนับสต็อก** – โปรแกรมเลือกให้นับวันละ 12 รายการ (ตั้งได้ 3–60 ที่คอม): ของที่ยอดติดลบก่อน แล้วของที่ยังไม่เคยนับ
+(งานที่เปิดอยู่ต้องใช้ / เบิกบ่อย ขึ้นก่อน) แล้วของที่ถึงรอบนับใหม่ – เบิกบ่อยทุก 30 วัน นาน ๆ เบิกห่างกว่านั้น
+* มือถือ: *นับสต็อก* → **เริ่มนับ – เดินตามช่อง** ใส่ยอด กดยืนยัน รายการถัดไปขึ้นมาเอง · *ข้ามไปก่อน* ได้ ·
+  นับจากหน้าอื่น (สแกน AR, หน้ารายการสินค้า) ก็นับรวมให้
+* คอม: *งานวันนี้ของสโตร์ → นับสต็อกวันนี้* → พิมพ์ใบนับ (ไม่มียอดในระบบ เพื่อให้นับจริง) หรือ **บันทึกยอดนับ…**
+* จำวันที่ ยอด และคนนับล่าสุดของทุกรายการ บอกว่านับครบกี่ % และยอดตรงกี่ % · ที่นับไม่ทันยกไปวันถัดไป
+
+**แจ้งเตือน** – งานขาดของ · ต่ำกว่า Min · PO ที่เพิ่งเลยกำหนด (ไม่เกิน 14 วัน): แถบสีส้มบนทุกหน้าของคอมตั้งแต่เปิดโปรแกรม (*ไม่ต้องเตือนวันนี้* = ซ่อนถึงพรุ่งนี้
+แต่ขึ้นใหม่เมื่อมีของเพิ่งต่ำกว่า Min) และการ์ดบนหน้าแรกของมือถือสโตร์ / วางแผน แตะแล้วไปที่รายการนั้น ·
+ของที่งานต้องใช้เตือนได้โดยไม่ต้องตั้ง Min · ของที่สั่งไว้พอแล้วไม่เตือนซ้ำ
+
+**ใบสั่งซื้อ (PO)** – โปรแกรมบนคอมอ่าน PO จากโฟลเดอร์ข้อมูล Express ให้เอง (อ่านอย่างเดียว)
+* มือถือ: *งานวันนี้ → สั่งไว้ ยังไม่มา* หรือ *เบิก / รับ → RR → รับตามใบสั่งซื้อ* → เลือกใบ → ใส่จำนวนที่นับได้ (มาครบกด *มาครบทุกรายการ*)
+  → ส่ง → ยืนยันเหมือนใบรับอื่น · เห็นเฉพาะเครื่องบทบาท สโตร์ / วางแผน และไม่แสดงราคา
+* ใบที่ค้างเกิน 90 วันแยกไว้อีกแท็บ ไม่นำมาเตือน (ส่วนใหญ่รับหรือยกเลิกแล้วแต่ยังไม่ปิดใน Express)
+* รายละเอียดบนคอมและวิธีคิด: [EXPRESS_INTEGRATION.md](EXPRESS_INTEGRATION.md)
+
+![](screenshots/mobile/m1_home.png) ![](screenshots/mobile/m25_count_today.png) ![](screenshots/mobile/m27_receive_po.png) ![](screenshots/mobile/m26_orders.png)
 
 ## เบิก / รับ สต็อก (จากมือถือ)
 
@@ -322,6 +344,7 @@ Tailscale เอง ได้ลิงก์ `https://…` ที่มือถ
 |---|---|
 | `core/mobile.py` | MobileService: ทุกอย่างที่มือถืออ่าน/บันทึก (แดชบอร์ด คิว บันทึก เสีย ปัญหา สแกน สต็อก นับ หยิบ ยืนยัน → AJ/PD), เครื่องที่จับคู่, `mobile.json` |
 | `core/mobile_store.py`, `core/store_today.py` | ตั้งตำแหน่งเก็บ, ยืนยัน/ไม่ใช้บนมือถือ, งานวันนี้ของสโตร์ (ใช้ร่วมกับหน้าบนคอม) |
+| `core/mobile_care.py`, `core/cycle_count.py`, `core/purchasing.py`, `core/express_po.py` | นับวันนี้, แจ้งเตือน, ใบขอซื้อ / PO ค้างรับ (อ่าน POPR/POPRIT ของ Express) ใช้ร่วมกับหน้าบนคอม |
 | `core/assistant.py` | ผู้ช่วย: หัวข้อ ขั้นตอน และการตอบคำถาม ใช้ร่วมกันทั้งคอมและมือถือ (`js/assistant.js`, `ui/assistant.py`) |
 | `core/store_map.py` | ผังสโตร์: อ่านตำแหน่ง → ชั้นวาง/ชั้น/ช่อง, ทิศจากช่องที่เห็นไปช่องเป้าหมาย, สร้างชั้นวางจากตำแหน่งเก็บ |
 | `core/certs.py` | ใบรับรองหลักของเครื่อง + ใบรับรองเซิร์ฟเวอร์ (IP ของคอม), โปรไฟล์ iOS (.mobileconfig) |
@@ -331,8 +354,8 @@ Tailscale เอง ได้ลิงก์ `https://…` ที่มือถ
 | `ui/mobile_hub.py`, `ui/pages/mobile.py` | เปิด/ปิดเซิร์ฟเวอร์บนเธรดของ Qt, หน้า มือถือ & AR, ป้ายตำแหน่ง (`printing.py`) |
 | `resources/mobile/` | แอปมือถือ: Preact + htm (ไม่ต้อง build), `js/ar/` กล้อง/อ่าน QR (worker: BarcodeDetector ของเครื่อง หรือ ZXing-C++ WebAssembly), ติดตามป้าย + homography, `view3d.js` ภาพ 3 มิติ, `autocount.js` นับอัตโนมัติ (`count-worker.js` นับในเบื้องหลัง · ทดสอบ `tools/autocount_check.mjs`, `tools/autocount_e2e.js`) · ไลบรารีอยู่ใน `vendor/` พร้อมสัญญาอนุญาต (`LICENSES.txt`) |
 
-API (ส่ง `Authorization: Bearer <token>`): `GET hello dashboard jobs job part stations queue activity items item outline image picklists picklist map navigate mine docs doc today locations inbox assistant events`
-· `POST pair resolve record scrap problem solve count pick stockdoc location confirm reject photo profile` (`X-Request-Id` = ทำครั้งเดียว)
+API (ส่ง `Authorization: Bearer <token>`): `GET hello dashboard jobs job part stations queue activity items item outline image picklists picklist map navigate mine docs doc today counttoday orders order locations inbox assistant events`
+· `POST pair resolve record scrap problem solve count countnow pick stockdoc receivepo location confirm reject photo profile` (`X-Request-Id` = ทำครั้งเดียว)
 
 ทดสอบ: `pytest tests/test_mobile.py` (บริการ ใบรับรอง เซิร์ฟเวอร์ HTTPS) · `tests/test_ui.py::test_mobile_page_…` ·
 `tests/test_mobile_browser.py` – Chromium จริงพร้อมกล้องจำลอง (ชั้นวางที่ติดป้าย QR) ตรวจ AR ทั้งหมด (ต้องมี Node.js + Playwright)

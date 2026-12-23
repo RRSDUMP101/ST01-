@@ -75,7 +75,7 @@ class MobileHub(QObject):
         self.short_url = ""
         self._short_for = ""
         for signal in (state.jobs_changed, state.stock_changed, state.ledger_changed, state.catalog_changed,
-                       state.laser_changed, state.models_changed):
+                       state.laser_changed, state.models_changed, state.orders_changed):
             signal.connect(self._pc_changed)
         self._warming = QTimer(self)  # the pictures of the Part Lists are looked at little by little
         self._warming.setInterval(120)

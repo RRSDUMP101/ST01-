@@ -18,11 +18,13 @@ from ..core.access import AccessDenied, Perm
 from ..core.movements import DOC_TYPES
 from . import theme
 from .actions import Actions
+from .alert_bar import AlertBar
 from .assistant import AssistantPanel
 from .palette import Command, CommandPalette
 from .pages.dashboard import DashboardPage
 from .pages.drawings import DrawingsPage
 from .mobile_hub import MobileHub
+from .orders_feed import OrdersFeed
 from .pages.express import ExpressPage
 from .pages.gsheets import GoogleSheetsPage
 from .pages.mobile import MobilePage
@@ -160,6 +162,10 @@ class MainWindow(QMainWindow):
         rl.setSpacing(0)
         self.steps = StepBar(self.go, self.run_next)
         rl.addWidget(self.steps)
+        self.mobile_hub = MobileHub(self.state)
+        self.alert_bar = AlertBar(self.state, self.mobile_hub.service)
+        self.alert_bar.open.connect(self._open_alert)
+        rl.addWidget(self.alert_bar)
         self.stack = QStackedWidget()
         self.stack.setObjectName("Content")
         rl.addWidget(self.stack, 1)
@@ -176,7 +182,8 @@ class MainWindow(QMainWindow):
         self.pages["movements"] = MovementsPage(self.state, self.actions, self.pages["stock"])
         self.pages["sheets"] = GoogleSheetsPage(self.state, self.actions, self.pages["stock"])
         self.pages["express"] = ExpressPage(self.state, self.actions, self.pages["stock"], self.pages["sheets"])
-        self.mobile_hub = MobileHub(self.state)
+        self.orders_feed = OrdersFeed(self.state, self)
+        self.pages["stock"].orders.connect_to(self.mobile_hub, self.orders_feed)
         self.pages["mobile"] = MobilePage(self.state, self.actions, self.mobile_hub)
         self.pages["today"] = TodayPage(self.state, self.actions, self.mobile_hub, self.pages)
         self.pages["settings"] = SettingsPage(self.state)
@@ -206,11 +213,16 @@ class MainWindow(QMainWindow):
             signal.connect(self._steps_changed)
         self.refresh_steps()
         self.pages["mobile"].refresh()  # the badges in the sidebar
+        self.pages["today"].refreshed.connect(self.alert_bar.refresh)
         self.pages["today"].refresh()
         self.assistant = AssistantPanel(self)
         self._setup_users()
         if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto"):
             QTimer.singleShot(800, self._start_mobile)
+
+    def _open_alert(self, section: str) -> None:
+        self.go("today")
+        self.pages["today"].show_section(section)
 
     # ---- who is using the program ---------------------------------------------------------------
     def _setup_users(self) -> None:
@@ -237,8 +249,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(200, self.lock)
 
     def welcome(self) -> None:
-        """Called once the window is up: greets a person who has not used the program before (also when they sign in later)."""
+        """Called once the window is up: starts reading the POs of Express, and greets a person who has not used the
+        program before (also when they sign in later)."""
         self._greet = True
+        self.orders_feed.start()
         self.assistant.welcome()
 
     def _show_user(self) -> None:
@@ -373,6 +387,9 @@ class MainWindow(QMainWindow):
                        lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentWidget(self.pages["stock"].ready)))
         work.addAction("⑤ Min / Max & เตือนสั่งซื้อ", lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentIndex(2),
                                                              self.pages["stock"].replenish.run()))
+        work.addAction("⑤ ใบสั่งซื้อ (PO) ค้างรับ", lambda: self.pages["today"].open_order(""))
+        work.addAction("⑤ ใบขอซื้อใหม่…", lambda: (self.pages["today"].open_order(""), self.pages["stock"].orders.new_request()))
+        work.addAction("⑤ นับสต็อกวันนี้…", lambda: (self._open_alert("count"), self.pages["today"].count()))
         docs = work.addMenu("⑥ ใบเบิก / รับใหม่")
         for code, (name, _s) in DOC_TYPES.items():
             docs.addAction(f"{code} – {name}", lambda c=code: (self.go("movements"), self.pages["movements"].new_doc(c)))
@@ -604,6 +621,7 @@ class MainWindow(QMainWindow):
         if self.actions.confirm_discard():
             self.save_session()
             self.mobile_hub.stop()
+            self.orders_feed.stop()
             self._idle_timer.stop()
             event.accept()
         else:

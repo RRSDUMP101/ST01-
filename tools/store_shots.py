@@ -1,0 +1,82 @@
+"""Pictures of the store pages for the docs, on the made-up store of tools/mobile_demo.py:
+
+    QT_QPA_PLATFORM=offscreen python tools/store_shots.py [folder]
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tools")]
+
+from mobile_demo import build_demo  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+
+def main() -> int:
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "docs" / "screenshots"
+    out.mkdir(parents=True, exist_ok=True)
+    app = QApplication([])
+    app.setOrganizationName("RRS-screenshots")
+    app.setApplicationName("StoreShots")
+    from partlist_studio.core.purchasing import RequestLine
+    from partlist_studio.ui import theme
+    from partlist_studio.ui.main_window import MainWindow
+    from partlist_studio.ui.orders_feed import OrdersFeed
+    from partlist_studio.ui.request_dialog import RequestDialog
+    from partlist_studio.ui.state import AppState
+
+    app.setStyle("Fusion")
+    app.setFont(theme.app_font())
+    app.setStyleSheet(theme.STYLE_SHEET)
+    OrdersFeed.folder = property(lambda self: "demo")  # the POs of the demo, not those of a folder
+    OrdersFeed.refresh = lambda self, force=False: self.changed.emit()
+    tmp = Path(tempfile.mkdtemp(prefix="rrs_store_shots_"))
+    demo, _service = build_demo(tmp / "demo")
+    state = AppState(data_dir=tmp / "data")
+    state.settings.q.clear()
+    state.add_stock_source("ไฟล์นับสต๊อค", demo.stock)
+    state.catalog, state.jobs, state.requests, state.po_data = demo.catalog, demo.jobs, demo.requests, demo.po_data
+    w = MainWindow(state)
+    w.resize(1366, 768)
+    w.show()
+
+    def shot(widget, name: str) -> None:
+        for _ in range(6):
+            app.processEvents()
+        widget.grab().save(str(out / name))
+        print("saved", name)
+
+    w.go("today")
+    page = w.pages["today"]
+    page.show_section("po")
+    shot(w, "21_store_today.png")
+    page.show_section("low")
+    shot(w, "21b_store_low.png")
+    dlg = page.count()
+    dlg.table.item(0, 4).setText("38")
+    dlg.table.item(1, 4).setText("12")
+    shot(dlg, "21c_store_count.png")
+    dlg.close()
+    lines = [RequestLine("04-B00-012", "ท่อกลม 1.1/4 นิ้ว", 20, "เส้น"), RequestLine("RRS-A-127", "ปะกับ", 30, "ชิ้น")]
+    ask = RequestDialog(state, lines, w.mobile_hub.service.on_order(), w)
+    ask.show()
+    shot(ask, "21d_store_request.png")
+    ask.close()
+    page.open_order("PO6912001")
+    shot(w, "21e_store_orders.png")
+    stock = w.pages["stock"]
+    stock.tabs.setCurrentIndex(2)
+    stock.replenish.run()
+    shot(w, "15_minmax.png")
+    state.dirty = False
+    w.close()
+    state.settings.q.clear()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

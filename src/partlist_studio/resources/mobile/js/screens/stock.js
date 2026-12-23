@@ -66,6 +66,8 @@ export function ItemScreen({ route }) {
         <div class=${`six-cell ${it.short > 0 ? 'bad' : ''}`}><span>ขาด</span><b>${num(it.short)}</b></div>
       </div>
       ${it.min || it.max ? html`<p class="muted small">Min ${num(it.min)} · Max ${num(it.max)} · ต้องใช้ตามงานที่เปิด ${num(it.need)}</p>` : null}
+      ${it.ordered ? html`<p class="ordered-line"><${Icon} name="cart" size=${18} /><span>${it.ordered}</span></p>` : null}
+      <p class="muted small">${it.last_count ? `นับล่าสุด ${it.last_count.when} ได้ ${num(it.last_count.counted)}${it.last_count.by ? ` โดย ${it.last_count.by}` : ''}` : 'ยังไม่เคยนับในโปรแกรม'}</p>
       <${Section} title="ตำแหน่งเก็บ">
         <${Card} className="loc-card">
           <div class="loc-big"><${Icon} name="tag" size=${22} /><b>${it.location || 'ยังไม่ได้ตั้ง'}</b></div>

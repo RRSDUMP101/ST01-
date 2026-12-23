@@ -4,6 +4,7 @@ import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { Button, Card, Chip, Empty, KV, Loader, Page, Section, Seg, StatusChip, Stepper } from '../ui.js';
 import { openConfirm } from './today.js';
+import { sees } from './orders.js';
 import { feedback, go, html, local, num, store, timeAgo, toast, useEffect, useState } from '../lib.js';
 
 const OUT = ['PD', 'OU'];
@@ -74,6 +75,7 @@ function NewDoc({ route, onSent }) {
     <${Section} title="ชนิดเอกสาร">
       <div class="chips-row">${Object.entries(types).map(([k, label]) => html`<${Chip} active=${draft.type === k}
         tone=${OUT.includes(k) ? 'warn' : 'ok'} icon=${OUT.includes(k) ? 'arrow' : 'box'} onClick=${() => setDraft({ ...draft, type: k })}>${label}</${Chip}>`)}</div>
+      ${draft.type === 'RR' && sees() ? html`<${Button} kind="secondary" block icon="cart" onClick=${() => go('orders')}>ของที่สั่งไว้ – รับตามใบสั่งซื้อ (PO)</${Button}>` : null}
       <label class="field"><span class="field-label">งาน / SO (ถ้ามี)</span>
         <select class="input" value=${draft.job} onChange=${(e) => setDraft({ ...draft, job: e.target.value })}>
           <option value="">ไม่ระบุงาน</option>

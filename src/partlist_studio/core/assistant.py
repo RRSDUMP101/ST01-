@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .mobile_care import BUY_ROLES
+
 
 @dataclass(frozen=True)
 class Step:
@@ -115,7 +117,28 @@ TOPICS: list[Topic] = [
            S("กดบันทึก ยอดสต็อกเพิ่มทันที", "movements", "เอกสาร", "บันทึก (ตัด/รับสต็อก)")),
           (S("เลือก รับสินค้าที่ซื้อ", route="docs", find="รับสินค้าที่ซื้อ"),
            S("พิมพ์ชื่อหรือรหัส แล้วแตะของที่รับ", find="css:.search input"),
-           S("ใส่จำนวนที่นับได้จริง แล้วกดส่ง", find="css:.btn-xl")), ("receive_made", "location")),
+           S("ใส่จำนวนที่นับได้จริง แล้วกดส่ง", find="css:.btn-xl")), ("order", "receive_made", "location")),
+    Topic("order", "รับของตาม PO และดูของค้างรับ", ("po", "ใบสั่งซื้อ", "ค้างรับ", "สั่งไว้", "ของที่สั่ง", "ของมาหรือยัง", "ของมายัง", "รับบางส่วน", "มาไม่ครบ", "ติดตาม สั่ง",
+                                                 "รับ ตาม po"),
+          "โปรแกรมอ่าน PO จาก Express มาให้เอง บอกว่ามาแล้วเท่าไร เหลืออะไร และใบไหนเลยกำหนด",
+          (S("แตะช่องนี้ดู PO ที่ของยังมาไม่ครบ ใบที่เลยกำหนดอยู่บนสุด", "today", target="@tiles.po"),
+           S("เลือกใบ แล้วกดปุ่มนี้ โปรแกรมร่างใบรับจากรายการที่ค้างให้ แก้จำนวนตามที่นับได้แล้วกดบันทึก", "today", target="@main"),
+           S("ค้นหาใบอื่น หรือดูใบที่รับครบแล้วได้ที่นี่", "stock", "ใบสั่งซื้อ", "@find")),
+          (S("หาใบด้วยเลขที่ PO ชื่อร้าน หรือชื่อของ แล้วแตะที่ใบ", route="orders", find="css:.search input"),
+           S("นับของจริงแล้วใส่จำนวนทีละรายการ (มาครบกด มาครบทุกรายการ)", find="มาครบทุกรายการ"),
+           S("กดส่งใบรับของ รอยืนยันแล้วยอดเข้าสต็อก", find="css:.btn-xl")), ("receive_buy", "request")),
+    Topic("request", "ทำใบขอซื้อ", ("ใบขอซื้อ", "ขอซื้อ", "pr", "สั่งของ", "ให้จัดซื้อ"),
+          "ขอซื้อของที่ขาดหรือต่ำกว่า Min แล้วติดตามได้จนของมาครบ",
+          (S("แตะช่องนี้ดูของที่ขาดและของที่ต่ำกว่า Min", "today", target="@tiles.low"),
+           S("เลือกหลายแถวได้ แล้วกดปุ่มนี้ โปรแกรมแยกใบตามร้านที่ซื้อครั้งล่าสุดให้", "today", target="@main"),
+           S("ขอซื้อของอย่างอื่น กดปุ่มนี้", "stock", "ใบสั่งซื้อ", "ใบขอซื้อใหม่"),
+           S("ออก PO ใน Express แล้ว ใส่เลขที่ PO ที่นี่ (ถ้าพิมพ์เลขที่ใบขอซื้อในช่อง อ้างอิง ของ PO โปรแกรมจับคู่ให้เอง)", "stock", "ใบสั่งซื้อ",
+             "ใส่เลขที่ PO")), related=("order", "minmax")),
+    Topic("alert", "แถบเตือนของขาด", ("แจ้งเตือน", "แถบเตือน", "แถบสีส้ม", "การ์ดสีเหลือง", "เตือน"),
+          "เตือนเมื่อของที่งานต้องใช้ขาด ของต่ำกว่า Min หรือ PO เพิ่งเลยกำหนด หายไปเองเมื่อจัดการแล้ว",
+          (S("แถบอยู่ด้านบนของทุกหน้า กด ดูของที่ขาด เพื่อไปที่รายการ (ไม่ต้องเตือนวันนี้ = ซ่อนถึงพรุ่งนี้)", "today", target="@tiles.low"),
+           S("ให้เตือนตรง ตั้ง Min จากยอดที่ใช้จริงก่อน", "stock", "Min / Max", "คำนวณ Min / Max")),
+          (S("อยู่บนหน้าแรก แตะรายการเพื่อเปิดของชิ้นนั้นหรือ PO ใบนั้น", route="home"),), ("minmax", "request")),
     Topic("receive_made", "รับชิ้นงานที่ผลิตเสร็จเข้าสโตร์", ("รับชิ้นงาน", "ผลิตเสร็จ", "fr", "รับ ผลิต", "งานเสร็จ เข้าสโตร์"),
           "ชิ้นที่ผ่านทุกขั้นแล้วจะขึ้นรอรับเข้าให้เอง ไม่ต้องพิมพ์รายการ",
           (S("แตะช่องนี้เพื่อดูชิ้นงานที่รอรับ", "today", target="@tiles.receive"),
@@ -125,9 +148,12 @@ TOPICS: list[Topic] = [
            S("ตรวจจำนวน แล้วกดรับเข้า", find="css:#td-receive")), ("confirm",)),
     Topic("count", "นับสต็อก", ("นับสต็อก", "นับของ", "ตรวจนับ", "ปรับยอด", "ยอดไม่ตรง", "aj", "นับ ชิ้น"),
           "นับทีละรายการ กดยืนยันแล้วยอดเปลี่ยนทันที ถ้าส่งเป็นรายการยาว บัญชีตรวจและยืนยันที่คอมก่อน",
-          (S("รายการนับที่มือถือส่งมารออยู่ที่นี่ เลือกแล้วกดยืนยัน", "mobile", "งานจากมือถือ", "ยืนยัน → บันทึกเอกสาร"),
+          (S("แตะช่องนี้ดูรายการที่โปรแกรมเลือกให้นับวันนี้ เรียงตามช่องเก็บ เดินรอบเดียว", "today", target="@tiles.count"),
+           S("นับแล้วกดปุ่มนี้ ใส่จำนวนที่นับได้ (พิมพ์ใบนับไปถือได้จากปุ่มข้าง ๆ)", "today", target="@main"),
+           S("รายการนับที่มือถือส่งมารออยู่ที่นี่ เลือกแล้วกดยืนยัน", "mobile", "งานจากมือถือ", "ยืนยัน → บันทึกเอกสาร"),
            S("นับเหล็กโดยไม่ใช้มือถือ ทำที่ปุ่มนี้", "stock", "สต็อกเหล็ก", "ตรวจนับ → ใบปรับยอด")),
-          (S("กดสแกน แล้วส่องป้ายที่ชั้นวาง แตะการ์ดเพื่อใส่ยอด", route="count", find="สแกนนับด้วย AR"),
+          (S("รายการของวันนี้อยู่บนสุด กด เริ่มนับ แล้วใส่ยอดทีละช่อง รายการถัดไปขึ้นมาเอง", route="count", find="css:.count-today"),
+           S("หรือกดสแกน แล้วส่องป้ายที่ชั้นวาง แตะการ์ดเพื่อใส่ยอด", route="count", find="สแกนนับด้วย AR"),
            S("ไม่มีป้าย ก็ค้นหารายการแล้วกด นับรายการนี้ ใส่จำนวน กดบันทึก แล้วกดยืนยัน", route="count", find="ค้นหารายการ"),
            S("ถ้าเลือกเก็บไว้ในรายการนับ นับครบแล้วกลับมาหน้านี้ กด ส่งผลนับ", route="count")), ("labels", "confirm")),
     Topic("pick", "หยิบของให้งาน", ("หยิบของ", "จัดชุด", "จัดของ", "ใบจัดชุด", "kitting", "เตรียมของ", "หยิบ ประกอบ"),
@@ -176,12 +202,12 @@ TOPICS: list[Topic] = [
            S("ถูกต้องแล้วกดบันทึก", "movements", "เอกสาร", "บันทึก (ตัด/รับสต็อก)"),
            S("ใบที่บันทึกผิด เลือกแล้วกดยกเลิก", "movements", "เอกสาร", "ยกเลิกเอกสาร")),
           (S("ดูเอกสารทั้งหมดได้ที่นี่ (แก้และยกเลิกทำที่คอม)", route="docs?tab=docs"),)),
-    Topic("minmax", "ของใกล้หมด และจุดสั่งซื้อ", ("min", "max", "จุดสั่งซื้อ", "ใกล้หมด", "ของหมด", "สั่งซื้อ", "ใบขอซื้อ", "ขอซื้อ", "ซื้ออะไร", "ต้องสั่ง"),
+    Topic("minmax", "ของใกล้หมด และจุดสั่งซื้อ", ("min", "max", "จุดสั่งซื้อ", "ใกล้หมด", "ของหมด", "สั่งซื้อ", "ซื้ออะไร", "ต้องสั่ง"),
           "โปรแกรมคิดจากยอดที่ใช้จริง ว่าควรสั่งเมื่อไรและสั่งเท่าไร",
           (S("กดคำนวณ", "stock", "Min / Max", "คำนวณ Min / Max"),
            S("ตรวจแล้วใช้ค่าที่แนะนำ", "stock", "Min / Max", "ใช้ Min / Max ที่แนะนำ"),
-           S("ออกใบขอซื้อของที่ถึงจุดสั่งซื้อ", "stock", "Min / Max", "ใบขอซื้อ (ร่าง) ตามจุดสั่งซื้อ")),
-          (S("แตะ ขาด / ต่ำกว่า Min", route="stock", find="ขาด / ต่ำกว่า Min"),), ("check",)),
+           S("ทำใบขอซื้อของที่ถึงจุดสั่งซื้อ", "stock", "Min / Max", "ทำใบขอซื้อ")),
+          (S("แตะ ขาด / ต่ำกว่า Min", route="stock", find="ขาด / ต่ำกว่า Min"),), ("request", "check")),
     Topic("ready", "ดูว่างานไหนพร้อมประกอบ", ("พร้อมประกอบ", "ประกอบได้", "ประกอบ คัน", "ความพร้อม"),
           "ดูได้ทั้งงานว่าชิ้นส่วนมาครบกี่เปอร์เซ็นต์ และยังรออะไร",
           (S("เลือกงาน แล้วดูแท็บนี้", "production", "ความพร้อมประกอบ"),),
@@ -205,15 +231,15 @@ BY_KEY = {t.key: t for t in TOPICS}
 
 # งานของผู้ใช้: what a person who starts chooses, and the first things to learn, in order
 JOBS: dict[str, tuple[str, str, tuple[str, ...]]] = {
-    "store": ("สโตร์ / คลังสินค้า", "รับ เบิก นับ จัดของ", ("stock_import", "phone", "find_item", "location", "issue", "count", "confirm")),
+    "store": ("สโตร์ / คลังสินค้า", "รับ เบิก นับ จัดของ", ("stock_import", "phone", "find_item", "location", "issue", "count", "order", "confirm")),
     "plan": ("ธุรการ / วางแผน", "แบบ Part List เปิดงาน", ("drawing", "partlist", "job", "ticket", "check")),
     "make": ("ฝ่ายผลิต / เลเซอร์", "ตัด พับ เชื่อม บันทึกงาน", ("laser", "cutdone", "record", "scrap")),
-    "account": ("บัญชี / จัดซื้อ", "Express ใบเอกสาร สั่งซื้อ", ("draft", "confirm", "express", "minmax")),
+    "account": ("บัญชี / จัดซื้อ", "Express ใบเอกสาร สั่งซื้อ", ("draft", "confirm", "express", "minmax", "request")),
     "look": ("ดูอย่างเดียว", "ดูยอด ดูสถานะงาน", ("find_item", "ready")),
 }
 PHONE_JOBS = {  # role of the phone → what it does most
-    "store": ("location", "issue", "receive_buy", "count", "pick", "confirm"),
-    "planner": ("confirm", "ready", "issue", "location"),
+    "store": ("location", "issue", "receive_buy", "order", "count", "pick", "confirm"),
+    "planner": ("confirm", "ready", "order", "issue", "location"),
     "station": ("record", "scrap", "problem", "issue"),
     "viewer": ("find_item", "ready"),
 }
@@ -221,12 +247,12 @@ PHONE_JOBS = {  # role of the phone → what it does most
 # หน้านี้ใช้ทำอะไร: page of the PC / screen of the phone → (what it is for, the topics of it)
 PAGES: dict[str, tuple[str, tuple[str, ...]]] = {
     "dashboard": ("ภาพรวมของงาน และ ขั้นต่อไป ที่ควรทำ ใส่ข้อมูลหัว Part List กับจำนวนคันที่นี่", ("drawing", "job", "phone")),
-    "today": ("ทุกอย่างที่รอสโตร์ทำวันนี้ แตะช่องด้านบน แล้วกดปุ่มสีน้ำเงิน", ("confirm", "pick", "receive_made", "location")),
+    "today": ("ทุกอย่างที่รอสโตร์ทำวันนี้ แตะช่องด้านบน แล้วกดปุ่มสีน้ำเงิน", ("confirm", "pick", "receive_made", "count", "order", "request")),
     "drawings": ("นำเข้าไฟล์แบบ แล้วโปรแกรมอ่านชิ้นส่วนให้", ("drawing", "partlist")),
     "parts": ("รายการชิ้นส่วนของงาน ตรวจและแก้ให้ถูกก่อนเปิดงานผลิต", ("partlist", "check", "job")),
     "production": ("งานที่เปิดอยู่ทั้งหมด และแต่ละชิ้นถึงขั้นไหนแล้ว", ("job", "record", "ticket", "ready")),
     "nesting": ("จัดชิ้นงานลงแผ่นเหล็ก ทำไฟล์ตัด และบันทึกเมื่อตัดเสร็จ", ("laser", "cutdone")),
-    "stock": ("ยอดของในสโตร์ ช่องเก็บ และของที่ต้องสั่งซื้อ", ("find_item", "stock_import", "location", "minmax", "labels")),
+    "stock": ("ยอดของในสโตร์ ช่องเก็บ และของที่ต้องสั่งซื้อ", ("find_item", "stock_import", "location", "minmax", "order", "labels")),
     "movements": ("ใบเบิก ใบรับ และใบปรับยอด ยอดสต็อกเปลี่ยนเมื่อกดบันทึก", ("issue", "receive_buy", "draft", "express")),
     "models": ("แบบกระบะที่ทำบ่อย พร้อมรูป เลือกแล้วเปิดงานได้เลย", ("template", "job")),
     "express": ("ส่งเอกสารเข้า Express และนำทะเบียนสินค้าเข้ามา", ("express", "stock_import")),
@@ -236,12 +262,13 @@ PAGES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 PHONE_PAGES: dict[str, tuple[str, tuple[str, ...]]] = {
     "home": ("หน้าแรก รวมปุ่มที่ใช้บ่อยและงานที่ต้องทำ", ()),
-    "today": ("ทุกอย่างที่รอสโตร์ทำวันนี้ แตะรายการเพื่อทำต่อ", ("confirm", "receive_made", "pick", "location")),
+    "today": ("ทุกอย่างที่รอสโตร์ทำวันนี้ แตะรายการเพื่อทำต่อ", ("confirm", "receive_made", "pick", "count", "order")),
+    "orders": ("ของที่สั่งไว้ ยังมาไม่ครบ แตะใบเพื่อรับของตามที่นับได้จริง", ("order", "receive_buy")),
     "prod": ("งานผลิตและคิวของแต่ละสถานี แตะชิ้นเพื่อบันทึกว่าทำเสร็จ", ("record", "scrap", "ready")),
     "stock": ("ค้นหาของ ดูยอด และดูว่าอยู่ช่องไหน", ("find_item", "location", "issue")),
     "pick": ("เลือกงาน แล้วมือถือพาไปหยิบทีละช่อง", ("pick",)),
     "docs": ("ส่งใบเบิกหรือใบรับให้สโตร์ยืนยัน", ("issue", "receive_buy")),
-    "count": ("รายการที่นับไว้ในเครื่องนี้ ครบแล้วกดส่ง", ("count",)),
+    "count": ("รายการที่ควรนับวันนี้ และรายการที่นับไว้แต่ยังไม่ส่ง", ("count",)),
     "settings": ("ชื่อ สถานี และการตั้งค่าของเครื่องนี้", ()),
 }
 
@@ -335,6 +362,22 @@ def _jobs(service, question: str) -> dict | None:
     return None
 
 
+def _order(service, question: str, phone: bool, role: str) -> dict | None:
+    """What came of a PO / ใบขอซื้อ that is named in the question (a phone of the store or the planner; never prices)."""
+    q = plain(question)
+    if phone and role not in BUY_ROLES:
+        return None
+    for o in service.orders():
+        if any(len(plain(no)) >= 6 and plain(no) in q for no in (o.no, o.pr_no) if no):
+            j = service.order_json(o, lines=True)
+            when = f"เลยกำหนด ค้างมา {o.days} วัน" if o.late else f"น่าจะมาภายใน {j['expected']}" if o.is_open and j["expected"] else ""
+            left = [x for x in j["items"] if x["left"] > 0]
+            lines = [{"text": f"{x['code'] or x['name']} – ค้างรับ {x['left']:,} จาก {x['ordered']:,} {x['unit']}".rstrip(), "sub": x["name"]} for x in left[:5]]
+            return {"kind": "data", "title": f"{o.no} · {o.vendor}", "say": " · ".join(x for x in (o.status, when) if x), "lines": lines, "steps": [],
+                    "open": {"page": "stock", "order": o.no, "route": f"orders/{o.no}", "text": "เปิดใบนี้"}, "more": brief(("order",), phone)}
+    return None
+
+
 def _items(service, question: str) -> dict | None:
     rest = _HOW_MANY.sub(" ", question)
     for w in sorted((*_ASK_DATA, *_FILLER), key=len, reverse=True):
@@ -347,7 +390,7 @@ def _items(service, question: str) -> dict | None:
         return None
     lines = [{"text": f"{r['code']} – เหลือ {r['on_hand']:,} {r['unit']}".rstrip(),
               "sub": " · ".join(x for x in (r["name"], f"ช่อง {r['location']}" if r["location"] else "ยังไม่ได้ตั้งช่อง",
-                                            f"ขาด {r['short']:,}" if r["short"] else "") if x),
+                                            f"ขาด {r['short']:,}" if r["short"] else "", service.ordered_text(r["code"])) if x),
               "open": {"page": "stock", "find": r["code"], "route": f"stock/item/{r['code']}"}} for r in rows[:5]]
     return {"kind": "data", "title": "พบในสโตร์" + (f" {len(rows[:5])} รายการ" if len(rows) > 1 else ""),
             "say": "" if len(rows) <= 5 else "มีมากกว่านี้ – พิมพ์ชื่อให้ละเอียดขึ้น", "lines": lines, "steps": [],
@@ -357,7 +400,7 @@ def _items(service, question: str) -> dict | None:
 def _today(service, phone: bool) -> dict:
     t = service.today()
     rows = [s for s in t["sections"] if s["count"]]
-    lines = [{"text": f"{s['title']} {s['count']:,}", "open": {"page": "today", "section": s["key"], "route": "today"}} for s in rows]
+    lines = [{"text": f"{s['title']} {s['count']:,}", "open": {"page": "today", "section": s["key"], "route": f"today?show={s['key']}"}} for s in rows]
     return {"kind": "data", "title": "งานที่รออยู่ตอนนี้", "say": "" if lines else "ไม่มีงานค้างในสโตร์ครับ", "lines": lines, "steps": [],
             "more": brief(("confirm", "pick", "receive_made"), phone)}
 
@@ -375,9 +418,9 @@ def answer(service, question: str, page: str = "", phone: bool = False, role: st
     question = " ".join(str(question or "").split())[:200]
     if not question:
         return start(phone, role)
-    job = _jobs(service, question)
-    if job is not None:
-        return job
+    known = _jobs(service, question) or _order(service, question, phone, role)
+    if known is not None:
+        return known
     ranked = rank(question, page)
     if _any(_TODAY, question) and not (ranked and ranked[0][0] >= 15):
         return _today(service, phone)
@@ -418,11 +461,12 @@ def done(service, key: str) -> bool:
         "drawing": lambda: bool(pl and pl.drawings), "partlist": lambda: bool(pl and pl.parts), "job": lambda: bool(state.jobs),
         "stock_import": lambda: bool(state.stock.items), "phone": lambda: bool(service.data.devices),
         "location": lambda: bool(state.catalog.locations) or any(i.location for i in state.stock.items),
-        "issue": lambda: any(d.doc_type in ("PD", "OU") for d in docs), "count": lambda: any(s.kind == "count" for s in service.data.inbox),
+        "issue": lambda: any(d.doc_type in ("PD", "OU") for d in docs), "count": lambda: bool(service.counts.last) or any(s.kind == "count" for s in service.data.inbox),
         "confirm": lambda: any(s.doc_no for s in service.data.inbox), "express": lambda: any(d.express_no for d in docs),
         "draft": lambda: any(d.status != "ร่าง" for d in docs), "record": lambda: any(j.log for j in state.jobs),
         "laser": lambda: bool(queue and queue.programs),
         "cutdone": lambda: bool(queue and len(queue.programs) > len(queue.open_programs())),
+        "order": lambda: any(d.doc_type == "RR" and d.ref for d in docs), "request": lambda: bool(state.requests.requests),
         "minmax": lambda: any(i.min_qty or i.max_qty for i in state.stock.items),
     }
     return bool(checks[key]()) if key in checks else False

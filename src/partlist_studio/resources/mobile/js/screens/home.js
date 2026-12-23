@@ -3,7 +3,7 @@ import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { FirstTime, openAssistant } from '../assistant.js';
 import { openProblem, openRecord } from '../sheets.js';
-import { TodayCard } from './today.js';
+import { AlertCard, TodayCard } from './today.js';
 import { Bar, Button, Card, Chip, Empty, Loader, Ring, Section, Stat, StatusChip } from '../ui.js';
 import { feedback, go, html, num, pct, store, timeAgo, toast, useStore } from '../lib.js';
 
@@ -36,6 +36,7 @@ export function HomeScreen() {
     </header>
     <div class="page-body">
       <${FirstTime} device=${device} />
+      ${state.data ? html`<${AlertCard} a=${state.data.alerts} />` : null}
       ${device.role === 'store' || device.role === 'planner' ? html`<${TodayCard} />` : null}
       <${Loader} state=${state} rows=${5}>${(d) => html`
         <div class="stats">
@@ -63,7 +64,7 @@ export function HomeScreen() {
         <${Section} title="งานใกล้กำหนดส่ง" action=${html`<button class="link" onClick=${() => go('prod?tab=jobs')}>ทั้งหมด</button>`}>
           ${d.jobs.length ? d.jobs.map((j) => html`<${JobRow} j=${j} />`) : html`<${Empty} icon="layers" title="ยังไม่มีงานผลิตที่เปิด" text="เปิดงานจาก Part List หรือแบบกระบะที่โปรแกรมบนคอม" />`}
         </${Section}>
-        ${d.short_items.length ? html`<${Section} title=${`ชิ้นส่วนขาด (${d.short})`} action=${html`<button class="link" onClick=${() => go('stock?only=short')}>ดูสต็อก</button>`}>
+        ${d.short_items.length && !(d.alerts && d.alerts.short) ? html`<${Section} title=${`ชิ้นส่วนขาด (${d.short})`} action=${html`<button class="link" onClick=${() => go('stock?only=short')}>ดูสต็อก</button>`}>
           <${Card}>${d.short_items.map((s) => html`<button class="mini-row" onClick=${() => go(`stock/item/${encodeURIComponent(s.code)}`)}>
             <span><b>${s.code}</b><small>${s.name}</small></span><${Chip} tone="bad">ขาด ${num(s.short)}</${Chip}></button>`)}</${Card}>
         </${Section}>` : null}

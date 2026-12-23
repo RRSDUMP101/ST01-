@@ -593,10 +593,10 @@ textarea.input { resize: vertical; }
 .track-step.done .track-dot { background: var(--ok, #16a34a); color: #fff; }
 .track-step.here .track-dot { background: var(--warn, #f59e0b); color: #fff; }
 .track-main { flex: 1; display: grid; gap: 4px; min-width: 0; }
-.doc-line { display: grid; gap: 8px; }
+.doc-line { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; } .doc-line .row-between { margin: 0; }
 
 /* ---- งานวันนี้ของสโตร์, ยืนยัน, ตำแหน่งเก็บ -------------------------------------------------------------------- */
-.today-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.today-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .today-tiles.four { grid-template-columns: repeat(4, 1fr); }
 .today-tile { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 10px 4px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); min-width: 0; }
 .today-tile b { font-size: 22px; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .today-tile span { font-size: 12px; color: var(--ink-2); white-space: nowrap; }
@@ -605,7 +605,7 @@ textarea.input { resize: vertical; }
 .today-tile.t-ok { background: var(--ok-bg); } .today-tile.t-ok b { color: var(--ok); }
 .today-tile.t-info { background: var(--info-bg); } .today-tile.t-info b { color: var(--info); }
 .today-tile.none b { color: var(--sub); font-weight: 600; }
-@media (min-width: 700px) { .today-tiles:not(.four) { grid-template-columns: repeat(7, 1fr); } }
+@media (min-width: 700px) { .today-tiles:not(.four) { grid-template-columns: repeat(9, 1fr); } }
 .today-card { margin-bottom: 14px; } .today-card .row-between { margin-top: 0; }
 .today-sec { scroll-margin-top: 90px; }
 .today-none { display: flex; align-items: center; gap: 6px; }
@@ -620,6 +620,19 @@ textarea.input { resize: vertical; }
 .placed { margin-top: 12px; }
 .place-head { display: flex; align-items: center; gap: 10px; } .place-head b { font-size: 20px; }
 .ar-panel .placed { max-height: 26vh; overflow-y: auto; } .ar-panel .placed .mini-row { border-color: rgba(255, 255, 255, .16); } .ar-panel .placed small { color: rgba(255, 255, 255, .7); }
+
+/* เตือน, นับวันนี้, ใบสั่งซื้อ */
+.alert-card { margin-bottom: 14px; border-color: var(--warn); background: var(--warn-bg); }
+.alert-card .row-between { width: 100%; margin: 0; text-align: left; gap: 8px; } .alert-card .row-between b { display: flex; align-items: flex-start; gap: 8px; } .alert-card .row-between b .ic { flex: none; color: var(--warn); margin-top: 2px; }
+.alert-card .mini-row span:first-child { flex: 1; }
+.alert-card .mini-row .chip { flex: none; }
+.ordered-line { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 4px; color: var(--info); font-weight: 600; } .ordered-line .ic { flex: none; margin-top: 2px; }
+.count-today { margin-bottom: 10px; } .count-today p { margin: 8px 0; }
+.done-line { display: flex; align-items: center; gap: 6px; color: var(--ok); font-weight: 700; }
+.item-row.counted { opacity: .72; }
+.count-step { margin: 0 0 8px; color: var(--sub); font-size: 14px; }
+.kv + .bar { margin-top: 12px; }
+.po-qty { display: flex; align-items: center; gap: 10px; } .po-qty .stepper { flex: 1; min-width: 0; } .po-qty .chip { min-height: 44px; padding: 0 16px; }
 
 /* ผู้ช่วย ----------------------------------------------------------------------------------------------------- */
 .hero-btns { display: flex; gap: 8px; }

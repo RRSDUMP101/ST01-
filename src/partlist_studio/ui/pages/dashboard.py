@@ -172,6 +172,7 @@ class DashboardPage(QWidget):
 
     def refresh_work(self) -> None:
         from ...core.production import CLOSED, JOB_DONE
+        from ...core.purchasing import of_state, on_order
         from ...core.replenish import RS_ORDER, compute
 
         st = self.state
@@ -185,7 +186,8 @@ class DashboardPage(QWidget):
         drafts = [d for d in st.ledger.docs if d.status == "ร่าง"]
         cut = st.cut_queue.open_programs()
         no_express = [d for d in st.ledger.docs if d.status == "บันทึกแล้ว" and not d.express_no]
-        lines = compute(st.stock, st.settings.replenish, st.ledger.daily_out(), models=st.models) if st.stock.items else []
+        coming = {k: v.total for k, v in on_order(of_state(st)).items()}
+        lines = compute(st.stock, st.settings.replenish, st.ledger.daily_out(), models=st.models, coming=coming) if st.stock.items else []
         order = sum(1 for x in lines if x.status == RS_ORDER)
         bits = [f"งานเปิดอยู่ <b>{len(open_jobs)}</b>" + (f" · <span style='color:#D64545'>เลยกำหนดส่ง {len(overdue)}</span>"
                                                           if overdue else ""),

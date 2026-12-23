@@ -267,7 +267,7 @@ def test_today_has_all_that_waits_and_it_goes_when_done(demo):
     state, s = demo
     boss = pair(s, confirm=True)
     t = {x["key"]: x for x in s.today()["sections"]}
-    assert list(t) == ["confirm", "pick", "receive", "draft", "low", "place", "express"]
+    assert list(t) == ["confirm", "pick", "receive", "count", "draft", "low", "po", "place", "express"]
     assert t["confirm"]["count"] == 0 and t["pick"]["rows"][0]["job_no"] == "SO6910-015"
     assert t["place"]["count"] == 0
     low = {r["code"]: r["why"] for r in t["low"]["rows"]}

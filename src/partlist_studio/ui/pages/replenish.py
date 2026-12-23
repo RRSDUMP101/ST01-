@@ -8,10 +8,11 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 from ...core.production import reserved_by_jobs
+from ...core.purchasing import RequestLine, of_state, on_order
 from ...core.replenish import (REPLENISH_HEADERS, RS_NEAR, RS_ORDER, RS_ORDER_STATES, ReplenishParams, apply_min_max,
                                compute, export_replenish, replenish_row)
 from ..state import AppState
-from ..widgets import StatusChipRow, button, empty_hint, fill, table
+from ..widgets import FlowLayout, StatusChipRow, button, empty_hint, fill, labeled, selected_rows, table
 
 
 class ReplenishTab(QWidget):
@@ -19,10 +20,12 @@ class ReplenishTab(QWidget):
         super().__init__(parent)
         self.state, self.actions = state, actions
         self.lines = []
+        self.on_request = None  # given by the page: opens a ใบขอซื้อ with these lines
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
         p = state.settings.replenish
-        row = QHBoxLayout()
+        bar = QWidget()  # wraps on a laptop screen instead of making the page wider than it
+        row = FlowLayout(bar)
         self.lead = self._spin(p.lead_days, " วัน")
         self.review = self._spin(p.review_days, " วัน")
         self.service = QComboBox()
@@ -38,10 +41,8 @@ class ReplenishTab(QWidget):
         for label, w in (("ระยะเวลาสั่งของ", self.lead), ("รอบสั่ง", self.review), ("ระดับบริการ", self.service),
                          ("ข้อมูลย้อนหลัง", self.history), ("ไม่มีประวัติ: Min สำรอง", self.beds),
                          ("+ สั่งเพิ่ม", self.batch)):
-            row.addWidget(QLabel(label))
-            row.addWidget(w)
-        row.addStretch(1)
-        lay.addLayout(row)
+            row.addWidget(labeled(label, w))
+        lay.addWidget(bar)
         row = QHBoxLayout()
         run = button("คำนวณ Min / Max", "accent", "คำนวณ Min/Max ที่แนะนำจากยอดใช้จริงและระยะเวลาสั่งของ")
         run.clicked.connect(self.run)
@@ -50,25 +51,27 @@ class ReplenishTab(QWidget):
         row.addLayout(self.chips)
         lay.addLayout(row)
         self.hint = QLabel("ยอดใช้จริง = ใบเบิก PD/OU ในโปรแกรม + ช่อง จ่ายออก รายวันของแท็บ สต๊อกเหล็ก · "
-                           "ไม่มีประวัติ = ค่าเริ่มต้นจากแบบกระบะ (จำนวนต่อคัน × คันสำรอง) · จองให้งาน = ชิ้นส่วนจากสต็อกที่งานผลิตเปิดอยู่จองไว้")
+                           "ไม่มีประวัติ = ค่าเริ่มต้นจากแบบกระบะ (จำนวนต่อคัน × คันสำรอง) · จองให้งาน = ชิ้นส่วนจากสต็อกที่งานผลิตเปิดอยู่จองไว้ · "
+                           "สั่งแล้ว รอรับ = PO / ใบขอซื้อที่ของยังไม่มา (ไม่ถูกเตือนให้สั่งซ้ำ)")
         self.hint.setObjectName("Hint")
         self.hint.setWordWrap(True)
         lay.addWidget(self.hint)
-        self.table = table(REPLENISH_HEADERS, [130, 240, 50, 70, 70, 70, 80, 70, 60, 60, 70, 70, 140, 140])
+        self.table = table(REPLENISH_HEADERS, [130, 230, 50, 75, 80, 60, 105, 95, 90, 75, 75, 85, 85, 140, 140])
         empty_hint(self.table, lambda: "กด คำนวณ Min / Max" if self.state.stock.items else
                    "ยังไม่มีสต็อก – นำเข้าไฟล์สต็อกที่แท็บ สต็อกสโตร์ ก่อน")
         lay.addWidget(self.table, 1)
-        row = QHBoxLayout()
-        row.addStretch(1)
+        bar = QWidget()
+        row = FlowLayout(bar, 8, 8)
         for text, slot, kind, tip in (
                 ("ใช้ Min / Max ที่แนะนำ", self.apply, "", "ตั้ง Min/Max ของทุกรายการตามค่าที่แนะนำ (เก็บในโปรแกรม)"),
                 ("ส่งออก Min/Max (Excel)", lambda: self.export(False), "", "ตาราง Min/Max ทุกรายการเป็น Excel"),
-                ("ใบขอซื้อ (ร่าง) ตามจุดสั่งซื้อ", lambda: self.export(True), "primary",
-                 "เฉพาะรายการที่ต่ำกว่า Min พร้อมจำนวนที่ควรสั่ง")):
+                ("ส่งออกรายการต้องสั่ง (Excel)", lambda: self.export(True), "", "เฉพาะรายการที่ต่ำกว่า Min พร้อมจำนวนที่ควรสั่ง"),
+                ("ทำใบขอซื้อ…", self.request, "primary",
+                 "ใบขอซื้อของแถวที่เลือก หรือทุกรายการที่ต่ำกว่า Min – ติดตามได้จนของมาครบที่แท็บ ใบสั่งซื้อ (PO)")):
             b = button(text, kind, tip) if kind else button(text, tooltip=tip)
             b.clicked.connect(slot)
             row.addWidget(b)
-        lay.addLayout(row)
+        lay.addWidget(bar)
 
     @staticmethod
     def _spin(value: float, suffix: str) -> QDoubleSpinBox:
@@ -87,9 +90,11 @@ class ReplenishTab(QWidget):
 
     def run(self) -> None:
         params = self.params()
-        self.lines = compute(self.state.stock, params, self.state.ledger.daily_out(),
-                             reserved_by_jobs(self.state.jobs), self.state.models)
-        fill(self.table, [replenish_row(x) for x in self.lines], status_col=13)
+        data = self.state.po_data
+        coming = {k: v.total for k, v in on_order(of_state(self.state)).items()}
+        self.lines = compute(self.state.stock, params, self.state.ledger.daily_out(), reserved_by_jobs(self.state.jobs),
+                             self.state.models, coming=coming, bought=data.bought if data is not None else None)
+        fill(self.table, [replenish_row(x) for x in self.lines], status_col=14)
         counts = {}
         for x in self.lines:
             counts[x.status] = counts.get(x.status, 0) + 1
@@ -109,6 +114,17 @@ class ReplenishTab(QWidget):
         self.state.rebuild_stock()
         self.run()
         self.state.notify(f"ใช้ Min/Max ที่แนะนำ {n} รายการ (เก็บในแหล่งสต็อกของโปรแกรม)")
+
+    def request(self) -> None:
+        if not self.lines:
+            self.run()
+        chosen = [self.lines[r] for r in selected_rows(self.table)]
+        rows = [x for x in chosen if x.code] if len(chosen) > 1 or (chosen and chosen[0].order_qty) else \
+            [x for x in self.lines if x.order_qty > 0]
+        if not rows:
+            self.state.notify("ไม่มีรายการที่ต่ำกว่า Min – เลือกแถวที่ต้องการขอซื้อก่อน")
+        elif self.on_request is not None:
+            self.on_request([RequestLine(x.code, x.name, x.order_qty or 1, x.unit) for x in rows])
 
     def export(self, only_orders: bool) -> None:
         if not self.lines:

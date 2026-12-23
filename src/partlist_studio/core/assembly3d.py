@@ -1243,6 +1243,40 @@ def _dump_ways(model: AssemblyModel, groups: dict[str, str], rear: float) -> Non
             there[place] = there[place] + [p for p in parts if p.turn == turn]
 
 
+TYRE = ("LT275/70R18", 421.0, 137.5, 229.0)  # BEMM 5.1.3: the tyre, its radius and half its width, the radius of the rim
+TYRE_LOADED = 400.0  # mm from the middle of the wheel to the ground with the vehicle standing on it (about 95 %)
+
+
+def _wheel_meshes(x: float, y: float, z: float, side: int) -> dict[str, list]:
+    """A rear wheel standing on the ground, outside towards `side`: the tyre with its walls, flat where it stands, and
+    the 18 inch rim with its dish, hub and eight nuts. As a plain disc it looked far bigger than it is."""
+    _size, radius, half, rim = TYRE
+
+    def turned(profile: list[tuple[float, float]], sides: int = 64, at=(0.0, 0.0)) -> list:
+        """A profile (towards the outside, radius) turned round the axle, or round a point of the wheel."""
+        out = []
+        for (w0, r0), (w1, r1) in zip(profile, profile[1:]):
+            for k in range(sides):
+                a, b = 2 * math.pi * k / sides, 2 * math.pi * (k + 1) / sides
+                p, q, s, t = ([x + at[0] + r * math.cos(c), y + side * w, z + at[1] + r * math.sin(c)]
+                              for w, r, c in ((w0, r0, a), (w1, r1, a), (w1, r1, b), (w0, r0, b)))
+                out += [[p, q, s]] if r0 < 1e-6 else [[p, q, t]] if r1 < 1e-6 else [[p, q, s], [p, s, t]]
+        return out
+
+    wall = [(half - 38, rim), (half - 14, rim + 22), (half - 2, rim + 70), (half, rim + 100), (half - 7, radius - 48), (half - 20, radius - 17),
+            (half - 38, radius - 4)]
+    tyre = turned([(-w, r) for w, r in wall] + [(0.0, radius)] + wall[::-1])
+    ground = z - TYRE_LOADED
+    tyre = [[[a, b, max(c, ground)] for a, b, c in f] for f in tyre]
+    lip = half - 38
+    dish = turned([(-lip, rim), (-lip, rim - 14), (lip - 60, rim - 22), (lip, rim - 14), (lip, rim)]) + turned(
+        [(lip - 60, rim - 22), (lip - 45, 178), (lip - 20, 150), (lip - 20, 92), (lip - 4, 84), (lip + 6, 62), (lip + 6, 0)])
+    for k in range(8):
+        a = 2 * math.pi * (k + 0.5) / 8
+        dish += turned([(lip - 20, 13), (lip - 2, 13), (lip, 0)], 10, (116 * math.cos(a), 116 * math.sin(a)))
+    return {f"ล้อหลัง – ยาง {_size}": [tyre, "#33363B"], "ล้อหลัง – กระทะ 18 นิ้ว": [dish, "#D3D7DB"]}
+
+
 def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
     """The chassis under an imported dump body, for the position only: Ford's mounts are where the body's own brackets
     are (`feet`), so they tell where the rails, the rear axle and the back of the cab must be (BEMM 5.1.4, 1.11.1)."""
@@ -1266,7 +1300,7 @@ def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
     top = min(p.bounds()[0][2] for p in at[0]) - 12.0  # the pads stand 12 mm (the last pair 6 mm) over the rails
     axle = xs[-1] - 940.0
     front, end = axle - cab.body_front_to_rear_axle - FORD.cab_gap_min, axle + FORD.frame_rear_overhang
-    rail, tyre = 446.0, 421.0
+    rail = 446.0
     note = "ของรถ – ใช้ดูตำแหน่งเท่านั้น ขนาดโดยประมาณจากคู่มือ Ford"
 
     def add(name: str, shape: str, dims, pos, color: str = VEHICLE, **kw) -> None:
@@ -1275,7 +1309,8 @@ def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
 
     for side in (-1, 1):
         add("แชสซีรถ (รางข้าง)", "box", (end - front + 300, 70, 160), (front - 300, mid + side * rail - 35, top - 160))
-        add("ล้อหลัง", "rod", (275, tyre, 40), (axle, mid + side * FORD.track / 2 - 137.5, top + 12 - cab.pad_height_mro + tyre), "#3A3D42", axis="y")
+        for name, (mesh, color) in _wheel_meshes(axle, mid + side * FORD.track / 2, top + 12 - cab.pad_height_mro + TYRE_LOADED, side).items():
+            add(name, "mesh", (), (), color, mesh=mesh)
         for pair in at:
             for p in pair:
                 (x0, y0, z0), (x1, y1, _z1) = p.bounds()

@@ -1468,11 +1468,18 @@ def test_the_chassis_under_a_dump_body_is_put_where_its_brackets_are():
     for _again in range(2):  # put on again: not twice
         a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
         ref = [p for p in model.parts if p.group == a3.REF_GROUP]
-        assert len(ref) == 13 and all(p.step == 0 for p in ref)
+        assert len(ref) == 15 and all(p.step == 0 for p in ref)
     rail = next(p for p in ref if "ราง" in p.name).bounds()
     assert rail[1][2] == -19  # the top of the frame of BEMM, 12 mm under the first brackets
-    wheel = next(p for p in ref if p.name == "ล้อหลัง").centre()
-    assert wheel[0] == pytest.approx(1630, abs=5)
+    tyres = [p.bounds() for p in ref if p.name == "ล้อหลัง – ยาง LT275/70R18"]  # the tyre of BEMM 5.1.3
+    for lo, hi in tyres:
+        assert (lo[0] + hi[0]) / 2 == pytest.approx(1630, abs=5) and hi[0] - lo[0] == pytest.approx(842, abs=2)
+        assert hi[1] - lo[1] == pytest.approx(275, abs=1)
+        assert lo[2] == pytest.approx(-19 + 12 - 850) and hi[2] - lo[2] == pytest.approx(821, abs=1)  # on the ground, pressed flat there
+    middle = sorted((lo[1] + hi[1]) / 2 for lo, hi in tyres)
+    assert middle[1] - middle[0] == pytest.approx(1710)  # the track
+    rims = [p.bounds() for p in ref if "กระทะ" in p.name]
+    assert all(hi[0] - lo[0] == pytest.approx(458, abs=2) for lo, hi in rims)
     pads = [p.bounds() for p in ref if "แท่น" in p.name]
     assert {round(b[1][2]) for b in pads} == {-7, -13}  # each right under its bracket
     model.parts = [p for p in model.parts if p.centre()[0] < 2000 or p.centre()[0] > 2500]  # one pair missing: not a guess

@@ -806,7 +806,19 @@ def _spheres(tmp_path, count=60) -> Path:
     return _write_iges(tmp_path / "spheres.igs", balls)
 
 
-def test_face_budget_meshes_coarser_then_boxes_only_small_parts_and_drops_nothing(tmp_path):
+def test_a_tiny_part_with_thousands_of_faces_does_not_take_the_budget_of_the_others(tmp_path):
+    """The camera of the flat tray: 85 mm big and a third of all faces of the drawing. Only when they do not fit."""
+    path = _spheres(tmp_path)
+    model, report = ci.read_cad_report(path, max_faces=60000)
+    _check(model)
+    faces = {round(p.bounds()[1][2]): len(p.mesh) for p in model.parts}  # radius → faces
+    assert len(model.parts) == 60 and report.level == 0 and report.triangles <= 60000 and "ใช้ตาข่ายหยาบ" in model.note
+    # those whose box is under 120 mm across are coarse, the others as fine as ever
+    assert max(n for r, n in faces.items() if 25 < r < 34) < 200 < 400 < min(n for r, n in faces.items() if r > 36)
+
+
+def test_face_budget_meshes_coarser_then_boxes_only_small_parts_and_drops_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci, "FUSSY", (0.0, 0.01))  # none of them is a detail
     path = _spheres(tmp_path)
     fine, report = ci.read_cad_report(path, max_faces=10 ** 6)
     _check(fine, 10 ** 6)

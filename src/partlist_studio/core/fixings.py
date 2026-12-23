@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import re
+from functools import lru_cache
 
 import numpy as np
 
@@ -89,7 +90,9 @@ def key_of(fix: dict) -> tuple:
 
 def plain_name(name: str) -> str:
     """The name of a part without its side and copy number."""
-    name = re.split(r"\s*(?:เหล็ก(?!คั่น)|HILUX|แบบปรับใหม่|ปรับใหม่|_Default|\d+x\d+)", SIDE.sub("", MIRROR.sub("", name)))[0]
+    full = name
+    name = re.split(r"\s*(?:(?<!^)เหล็ก(?!คั่น)|HILUX|แบบปรับใหม่|ปรับใหม่|_Default|\d+x\d+)", SIDE.sub("", MIRROR.sub("", name)))[0]
+    name = name or full
     return re.sub(r"\s+", " ", re.sub(r"\s\d\d$", "", name)).strip(" -(") or name
 
 
@@ -420,10 +423,16 @@ def _shape(fix: dict, fine: bool = False) -> tuple[list, int]:
     z = np.array(fix["axis"]) * fix["side"]
     a = np.eye(3)[int(np.argmin(np.abs(z)))]
     x = np.cross(z, a) / np.linalg.norm(np.cross(z, a))
-    y = np.cross(z, x)
-    at = np.array(fix["at"])
-    top = fix["grip"] / 2  # the head sits on this side …
-    d = _number(fix["size"])
+    form, nut_from = _form(fix["kind"], fix["size"], fix["length"], round(fix["grip"], 1), by_ford(fix), fine)
+    return np.round(np.array(fix["at"]) + form @ np.stack([x, np.cross(z, x), z]), 3 if fine else 2).tolist(), nut_from
+
+
+@lru_cache(maxsize=512)
+def _form(kind: str, size: str, length: float, grip: float, ford: bool, fine: bool) -> tuple[np.ndarray, int]:
+    """The shape of a bolt by itself: upright, its head up, half way through what it holds at 0. (Most of the hundreds
+    of a body are alike.)"""
+    top = grip / 2  # the head sits on this side …
+    d = _number(size)
     out: list = []
     nut_from = None
 
@@ -432,46 +441,47 @@ def _shape(fix: dict, fine: bool = False) -> tuple[list, int]:
         for (h0, r0), (h1, r1) in zip(profile, profile[1:]):
             for k in range(sides):
                 t0, t1 = 2 * math.pi * k / sides + turn, 2 * math.pi * (k + 1) / sides + turn
-                p, q, s, t = (at + z * h + (x * math.cos(c) + y * math.sin(c)) * r for h, r, c in ((h0, r0, t0), (h1, r1, t0), (h1, r1, t1), (h0, r0, t1)))
+                p, q, s, t = ((math.cos(c) * r, math.sin(c) * r, h) for h, r, c in ((h0, r0, t0), (h1, r1, t0), (h1, r1, t1), (h0, r0, t1)))
                 if r1 > 1e-6:
                     out.append([p, s, q])
                 if r0 > 1e-6:
                     out.append([p, t, s])
 
-    if fix["kind"] in ("โบลต์", SUNK):
-        flats, head, nut, washer, thick = SIZES[fix["size"]]
-        if by_ford(fix):
+    many, some, few = (28, 20, 28) if fine else (18, 12, 10)  # sides of a washer, of the nylon ring, of the shank
+    if kind in ("โบลต์", SUNK):
+        flats, head, nut, washer, thick = SIZES[size]
+        if ford:
             washer, thick = 50.0, 5.0
         hexagon = flats / 2 / math.cos(math.pi / 6)
-        if fix["kind"] == SUNK:
-            wide = HEADS.get(fix["size"], d * 2) / 2
+        if kind == SUNK:
+            wide = HEADS.get(size, d * 2) / 2
             b, key = top, d * 0.36  # the head in its seat, with the hole for the hexagon key
-            ring([(b - (wide - d / 2), d / 2), (b - 0.4, wide), (b, wide), (b, key)], 32)
+            ring([(b - (wide - d / 2), d / 2), (b - 0.4, wide), (b, wide), (b, key)], 32 if fine else 20)
             ring([(b, key), (b - d * 0.45, key), (b - d * 0.45, 0)], 6)
         else:
-            ring([(top, d / 2), (top, washer / 2), (top + thick, washer / 2), (top + thick, 0)], 28)
+            ring([(top, d / 2), (top, washer / 2), (top + thick, washer / 2), (top + thick, 0)], many)
             b = top + thick
             ring([(b, hexagon), (b + head * 0.85, hexagon), (b + head, flats / 2 * 0.95), (b + head, 0)], 6)
-        end = b - fix["length"]
-        neck = b if fix["kind"] != SUNK else b - (wide - d / 2)
-        shank, pitch = [(neck, d / 2)], PITCH[fix["size"]]
+        end = b - length
+        neck = b if kind != SUNK else b - (wide - d / 2)
+        shank, pitch = [(neck, d / 2)], PITCH[size]
         if fine:  # rings instead of a spiral: nobody can tell; as long as ISO 888 says, 2 d + 6
             turns = int(min(2 * d + 6, neck - end - pitch - d * 0.12) / pitch)
             for k in range(turns, 0, -1):
                 h = end + d * 0.12 + k * pitch
                 shank += [(h, d / 2), (h - pitch / 2, d / 2 - 0.61 * pitch)]
-        ring([*shank, (end + d * 0.12, d / 2), (end, d * 0.38), (end, 0)][::-1], 28 if fine else 16)
+        ring([*shank, (end + d * 0.12, d / 2), (end, d * 0.38), (end, 0)][::-1], few)
         nut_from = len(out)
         low = -top - thick
-        ring([(low, 0), (low, washer / 2), (-top, washer / 2), (-top, d / 2)], 28)
-        ring([(low - nut, d / 2), (low - nut, flats / 2 * 0.86), (low - nut * 0.72, flats / 2 * 0.9)], 20)  # the nylon ring
+        ring([(low, 0), (low, washer / 2), (-top, washer / 2), (-top, d / 2)], many)
+        ring([(low - nut, d / 2), (low - nut, flats / 2 * 0.86), (low - nut * 0.72, flats / 2 * 0.9)], some)  # the nylon ring
         ring([(low - nut * 0.72, flats / 2 * 0.9), (low - nut * 0.68, hexagon), (low - nut * 0.06, hexagon), (low, flats / 2 * 0.95)], 6)
-    elif fix["kind"] == "สลัก":
-        half = fix["length"] / 2
+    elif kind == "สลัก":
+        half = length / 2
         ring([(half + d * 0.35, 0), (half + d * 0.35, d * 0.8), (half, d * 0.85), (half, d / 2), (-half + 1, d / 2), (-half, d / 2 - 1), (-half, 0)][::-1], 28)
     else:
         ring([(top + d * 0.35, 0), (top + d * 0.3, d * 0.55), (top, d), (top, d / 2), (-top, d / 2), (-top, d * 0.75), (-top - d * 0.5, d * 0.7), (-top - d * 0.6, 0)][::-1], 18)
-    return np.round(np.array(out), 3 if fine else 2).tolist(), len(out) if nut_from is None else nut_from
+    return np.array(out), len(out) if nut_from is None else nut_from
 
 
 # --------------------------------------------------------------------------- the user's word

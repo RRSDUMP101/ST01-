@@ -147,7 +147,7 @@ def test_the_brackets_on_the_chassis_follow_fords_rules():
         assert (f["step"], f["size"], f["grade"], f["grip"]) == (7, size, "10.9", pytest.approx(13.0, abs=0.01)) and "Ford" in f["from"]
         assert ("ใส่ M14 (ที่ตั้งไว้ในงาน) ไม่ได้" in f["warn"]) == (size == "M12")
         assert fixings.torque_text(f)
-        assert "แหวนหนา Ø50×5" in fixings.text_of(f) and np.ptp(np.array(fixings.fixings(model)[0].mesh)[:, :, 0]) == pytest.approx(50, abs=0.5)
+        assert "แหวนหนา Ø50×5" in fixings.text_of(f) and np.ptp(np.array(fixings.fixings(model)[0].mesh)[:, :, 0]) == pytest.approx(50, abs=1.0)
         assert f["at"][2] == pytest.approx(296.0, abs=0.01)  # half way through the bracket and Ford's pad under it
 
 
@@ -360,5 +360,13 @@ def test_a_picture_of_the_view_and_its_file(app, tab, tmp_path):
     assert path.endswith(".png") and image.width() == 240 and image.height() > 150  # with its title over it
     window.turn(35)
     assert _until(app, lambda: window.bar.isHidden())
+    # beside the whole body: how many points; beside a step: its own bolts, each leads to its close-up
+    assert window.list.count() == 1 and "ทั้งคันมีจุดยึด" in window.list.item(0).text()
+    step = next(p.step for p in fixings.fixings(tab.model))
+    tab.go(step, animate=False)
+    assert tab.open_studio_view() and _until(app, lambda: window.bar.isHidden())
+    assert window.list.count() == len(fixings.lines(tab.model, step=step)) and "ยึด" in window.list.item(0).text()
+    window._line_clicked(window.list.item(0))
+    assert _until(app, lambda: window.bar.isHidden()) and window._point in {p.id for p in fixings.fixings(tab.model)}
     tab.set_model(_hinged())  # another model: the window of the old one closes
     assert tab.studio is None

@@ -7,6 +7,7 @@ wide the narrowest hole. numpy only.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -17,6 +18,9 @@ from .assembly3d import Part3D
 SMALLEST, BIGGEST = 3.5, 62.0  # mm: from a rivet to the pin of the rear pivot
 OFF_LINE = 1.6  # mm: the middles of two holes for one bolt
 APART = 3.0  # mm: between two parts held together (paint, a washer drawn away)
+
+
+PATTERN = 160  # rims of one width in one part (two to a hole): more is a grille
 
 
 @dataclass
@@ -127,6 +131,9 @@ def holes_of(part: Part3D) -> list[Hole]:
     if not len(edges):
         return []
     rings = [ring for e, m in _loops(edges, normals) if (ring := _ring(e, m)) is not None and SMALLEST <= ring[2] <= BIGGEST]
+    # a perforated plate: hundreds of holes of one width are its pattern, no places for bolts
+    count = Counter(round(r[2], 1) for r in rings)
+    rings = [r for r in rings if count[round(r[2], 1)] <= PATTERN]
     sinks = [r for r in rings if r[5]]
     rings = [r for r in rings if not r[5]]
     out: list[Hole] = []

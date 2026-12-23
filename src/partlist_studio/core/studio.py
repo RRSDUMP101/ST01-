@@ -25,6 +25,13 @@ LOOKS = {
     "ชุบซิงค์": ((0.60, 0.63, 0.66), 0.38, 0.85, 0.016, 1.0),
     "โครเมียม": ((0.86, 0.87, 0.88), 0.07, 1.0, 0.0, 0.0),
     "ยาง": ((0.022, 0.022, 0.024), 0.75, 0.0, 0.060, 0.0),
+    "เหล็ก": ((0.33, 0.35, 0.37), 0.42, 0.55, 0.020, 0.0),
+    "อะลูมิเนียม": ((0.62, 0.64, 0.67), 0.36, 0.80, 0.012, 0.0),
+    "แผ่นตีนไก่": ((0.50, 0.52, 0.55), 0.36, 0.75, 0.012, 0.0),
+    "เงิน": ((0.62, 0.64, 0.66), 0.28, 0.25, 0.008, 0.0),
+    "พลาสติกดำ": ((0.030, 0.031, 0.034), 0.48, 0.0, 0.020, 0.0),
+    "เลนส์แดง": ((0.42, 0.006, 0.010), 0.12, 0.0, 0.0, 0.0),
+    "เลนส์ส้ม": ((0.75, 0.20, 0.006), 0.12, 0.0, 0.0, 0.0),
     "รอยตัด": ((0.42, 0.43, 0.45), 0.55, 0.55, 0.050, 0.0),  # where a piece was sawn out of a part: bare steel
 }
 
@@ -188,6 +195,26 @@ def _cut_face(edges: np.ndarray, axis: int) -> np.ndarray:
     return np.array(out).reshape(-1, 3, 3)
 
 
+def _chequers(p: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """The raised lozenges of a chequered plate, by turns this way and that, on its two broad sides."""
+    k = np.abs(n).argmax(axis=1)
+    a, b = p[np.arange(len(p)), (k + 1) % 3], p[np.arange(len(p)), (k + 2) % 3]
+    step = 26.0
+    i, j = np.floor(a / step), np.floor(b / step)
+    u, v = a - (i + 0.5) * step, b - (j + 0.5) * step
+    way = np.where((i + j) % 2 == 0, 1.0, -1.0)
+    c = math.sqrt(0.5)
+    along, across = (u + way * v) * c, (v - way * u) * c
+    r2 = (along / 13.0) ** 2 + (across / 3.6) ** 2
+    edge = np.clip(1.0 - np.abs(r2 - 0.8) / 0.45, 0, 1) * 0.55  # the flank of a lozenge
+    da, db = edge * across / 3.6, edge * along / 13.0
+    out = n.copy()
+    rows = np.arange(len(p))
+    out[rows, (k + 1) % 3] += db * c - way * da * c
+    out[rows, (k + 2) % 3] += way * db * c + da * c
+    return _unit(out)
+
+
 def _directions(n: int) -> np.ndarray:
     """n directions over the upper half of the room, evenly."""
     k = np.arange(n) + 0.5
@@ -328,6 +355,9 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     table = np.array([(*lk[0], *lk[1:]) for lk in looks], F)[owner[number]]
     base, rough, metal, uneven, zinc = table[:, :3].copy(), *(table[:, i].copy() for i in range(3, 7))
     spot = place.astype(F)
+    plates = np.nonzero(np.array([s.look == "แผ่นตีนไก่" for s in solids])[owner[number]])[0]
+    if len(plates):
+        normal[plates] = _chequers(spot[plates], normal[plates])
     if (uneven > 0).any():  # orange peel of the paint, the grain of a casting
         wave = np.stack([_noise(spot, 7.0, s) + 0.6 * _noise(spot, 2.6, s + 3) for s in (1, 2, 3)], axis=1)
         normal = _unit(normal + wave * uneven[:, None])

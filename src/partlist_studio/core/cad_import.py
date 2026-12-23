@@ -69,8 +69,12 @@ BOX_FACES = 12  # what a part shown as its bounding box costs
 BOX_MAX = 45.0  # mm: only a part no longer than this ("about 40 mm": a bolt, a nut, a lock) may be shown as a box
 # The view draws 570,000 triangles in a third of a second (core/zbuffer.py). The dump body of RRS needs 395,000
 # at the coarsest mesh WITH its holes, of which its three perforated grilles take 230,000: under this budget no hole
-# is lost - the real holes of a bracket once looked like a fault of the drawing. A saved model is about 80 bytes a face.
-MAX_FACES = 450000
+# is lost - the real holes of a bracket once looked like a fault of the drawing. The flat tray needs 430,000 the same way
+# (four grilles): with room above that its tubes and hinges are round instead of six-sided. A saved model is about 80 bytes
+# a face.
+MAX_FACES = 650000
+FUSSY = (120.0, 0.01)  # a part smaller than so many mm that would take this share of the budget (a camera of 147,000 faces the
+#                        size of a matchbox) gets the coarsest mesh: nobody sees the rest, and the big parts get its room
 OVER_BUDGET = 4  # a model that needs more than this many times its budget is refused, not given
 HOLE_SHARE = 0.01  # of the diagonal of the model: holes and patterns under this do not show in a picture of the whole
 HOLE_MAX = 40.0  # mm: … and never a hole bigger than this
@@ -618,6 +622,7 @@ class _Import:
         self.forms: dict[object, _Shape] = {}
         self.pools: dict[str, _Pool] = {}
         self.notes: list[str] = []
+        self.fussy: set = set()  # keys of small forms with far more faces than anyone can see
         self.simplified: list[str] = []  # what was done to keep within the budget, for the note
         self.stage = ""
         self._leaf_cache: dict[str, list] = {}
@@ -1173,6 +1178,10 @@ class _Import:
         while True:
             if total is None:
                 total = self._mesh(level, clean)
+                fussy = [f for f in used if level < last and f.diag < FUSSY[0] and f.count * f.uses > FUSSY[1] * self.max_faces]
+                if fussy:
+                    total = self._mesh(last, True, fussy)
+                    self.fussy |= {f.key for f in fussy}
             if total <= self.max_faces or level == last:
                 break
             finer = {key: form.count for key, form in self.forms.items()}  # what the level that was too much cost
@@ -1193,6 +1202,8 @@ class _Import:
             # those that gain most for what they cost: a beam before a grille with a thousand slots
             for form in sorted(used, key=lambda f: (finer[f.key] - f.count) * f.uses / max(f.diag, 1.0)):
                 extra = (finer[form.key] - form.count) * form.uses
+                if form.key in self.fussy:
+                    continue
                 if 0 < extra <= spare:
                     better.append(form)
                     spare -= extra
@@ -1201,6 +1212,8 @@ class _Import:
                 better = []
             if better:
                 text += f" ละเอียดขึ้นหนึ่งระดับ {len(better):,} แบบ"
+        if self.fussy:
+            text += f" · ชิ้นจิ๋วที่ละเอียดเกินตาเห็น {len(self.fussy)} แบบใช้ตาข่ายหยาบ"
         self.simplified.insert(0, text)
         self.say("เก็บตาข่าย", 0.94)
         for form in used:

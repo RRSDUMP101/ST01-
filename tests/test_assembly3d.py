@@ -27,8 +27,8 @@ def test_tray_model_follows_the_job():
         "วางและเชื่อมโครงตัวล่าง", "เชื่อมโครงตัวบนเข้ากับโครงตัวล่าง", "ปูและเชื่อมแผ่นพื้น", "ติดชิ้นเชื่อมย่อยใต้โครง",
         "ตรวจแท่นยึดบนแชสซี แล้วยกโครงวาง", "ขันสลักยึดกับแท่นยึด"]
     assert model.steps[12].title == "ตรวจขั้นสุดท้าย" and model.steps[12].no_parts
-    assert [len(model.parts_of_step(n)) for n in range(1, 14)] == [8, 4, 2, 0, 6, 24, 4, 3, 0, 0, 0, 6, 0]
-    assert [n for n, s in enumerate(model.steps, 1) if s.no_parts] == [4, 9, 10, 11, 13]  # work only: no part to show
+    assert [len(model.parts_of_step(n)) for n in range(1, 14)] == [8, 4, 2, 29, 6, 24, 9, 7, 3, 6, 2, 13, 0]
+    assert [n for n, s in enumerate(model.steps, 1) if s.no_parts] == [13]  # work only: no part to show
     assert model.steps[5].torque == "M14 เกรด 10.9: 150–200 Nm" and "ขั้นต่ำ M12 เกรด 10.9" in model.steps[5].check
     assert model.steps[1].check == "ผิวบนอยู่ระนาบเดียวกัน กว้าง 1,960 มม." and "28 มม." in model.steps[4].check
     groups = model.groups()
@@ -40,14 +40,38 @@ def test_tray_model_follows_the_job():
     assert len(cross) == 6 and max(b - a for a, b in zip(xs, xs[1:])) <= 600  # BEMM 5.6.3: 600 mm at most
     assert [(b.no, b.name, b.qty) for b in model.bom(6)] == [(1, "แหวนรอง Ø50×5", 12), (2, "สลัก M14 เกรด 10.9 + น็อตล็อก", 12)]
     assert model.bom_no(next(p for p in model.parts if p.name.startswith("สลัก"))) == 2
+    lo, hi = model.bounds([p for p in model.parts if p.step > 0 and p.id.startswith("p")])
+    assert (hi[0] - lo[0], hi[1] - lo[1]) == pytest.approx((2600, 1960), abs=0.02)  # the body is as long and as wide as the job says …
     lo, hi = model.bounds([p for p in model.parts if p.step > 0])
-    assert (hi[0] - lo[0], hi[1] - lo[1]) == (2600, 1960)  # the body is as long and as wide as the job says
+    assert hi[1] - lo[1] < 1960 + 2 * 70  # … its hinges, hooks and latches stand out a little
+    # every part has its real shape, closed and turned outwards: no boxes
+    assert all(p.shape == "mesh" and len(p.mesh) >= 12 for p in model.parts)
     shorter = a3.build_for_job(_job(cab="double", body_length=1850, bolt_size="M12"))
     assert "Double Cab" in shorter.name and shorter.steps[5].torque == "M12 เกรด 10.9: 95–125 Nm"
     assert len([p for p in shorter.parts if p.name == "คานขวาง"]) == 4
     box = a3.build_for_job(_job(product="box_body"))
     assert any(p.name == "หลังคา" for p in box.parts) and "captive" in box.steps[2].warning and box.problems() == []
-    assert a3.build_for_job(_job(product="trailer_box")) is None
+    assert all(p.shape == "mesh" for p in box.parts) and any(p.name.startswith("ก้านล็อกประตู") for p in box.parts)
+
+
+def test_the_sample_trailer_follows_the_job():
+    job = _job(product="trailer_box")
+    model = a3.build_for_job(job)
+    assert "1.80 × 5.70 × 2.35" in model.name and model.source == "auto" and model.problems() == []
+    assert len(model.steps) == 19 and model.steps[13].brings == "ประตูข้าง" and model.steps[10].without == "ประตูข้าง"
+    names = [p.name for p in model.parts]
+    assert names.count("แผ่นผิวประตู") == 8 and sum(n.startswith("ล้อ – ยาง") for n in names) == 4 and sum(n.startswith("ก้านล็อกประตู") for n in names) == 16
+    assert {p.note.split(" · ")[0] for p in model.parts if p.name == "แผ่นผิวประตู"} == {f"ประตูข้าง{s} บานที่ {n}" for s in ("ซ้าย", "ขวา") for n in range(1, 5)}
+    lo, hi = model.bounds([p for p in model.parts if p.step > 0])
+    assert lo[2] == pytest.approx(0, abs=1.5) and hi[2] == pytest.approx(705 + 2350 + 25, abs=8)  # it stands on the ground
+    walls = model.bounds([p for p in model.parts if p.group in ("พื้นตู้", "โครงตู้")])
+    assert walls[1][0] - walls[0][0] == pytest.approx(5700, abs=10) and walls[1][1] - walls[0][1] == pytest.approx(1800, abs=12)
+    # the doors open outwards, the drawbar lies in front
+    assert all(p.explode[1] * p.centre()[1] > 0 for p in model.parts if p.name == "แผ่นผิวประตู")
+    assert max(p.bounds()[1][0] for p in model.parts if p.name.startswith("หัวลาก")) < 0
+    job.body_length, job.body_height = 4200, 2000
+    small = a3.build_for_job(job)
+    assert "4.20" in small.name and small.bounds([p for p in small.parts if p.group == "โครงตู้"])[1][0] == pytest.approx(4200, abs=6)
 
 
 def test_the_13_steps_on_an_imported_model():
@@ -192,7 +216,13 @@ def test_parts_of_a_real_tray_go_to_their_steps_by_name_level_and_what_they_fast
 def test_faces_wind_outwards():
     np = pytest.importorskip("numpy")
     model = a3.build_for_job(_job())
-    for part in model.parts:
+    from partlist_studio.core.cad_import import _closed
+
+    for part in model.parts:  # the shapes of the sample close, and hold a volume that is not negative
+        closed, volume = _closed(np.array(part.mesh))
+        assert (closed and volume > 0) or not part.cull, part.name
+    simple = a3.build_tray(_job()).parts + [a3.Part3D("r", "rod", "g", "rod", [20, 6, 12]), a3.Part3D("a", "angle", "g", "angle", [500, 50, 100, 5])]
+    for part in simple:
         for piece in part.chunks():
             pts = np.array([q for f, _e in piece for q in f])
             mid = (pts.min(0) + pts.max(0)) / 2
@@ -451,11 +481,14 @@ def test_view_steps_and_picking(app):
     view.set_step(2, animate=False)
     states = {p.name: view._state(p) for p in model.parts}
     assert states["คานข้าง ซ้าย"] == "current" and states["คานตามยาว ซ้าย"] == "done"
-    assert states["แผ่นพื้น ซ้าย"] == "" and states["ผนังหลังเก๋ง"] == "ref"
+    assert states["แผ่นพื้น ซ้าย"] == "" and states["ผนังหลังเก๋ง"] == ""  # on the jig: no vehicle there
+    view.set_step(6, animate=False)
+    assert view._state(next(p for p in model.parts if p.name == "ผนังหลังเก๋ง")) == "ref"
+    view.set_step(2, animate=False)
     view.ghost_later = True
     assert view._state(floor) == "ghost"
     view.set_explode(0.5)
-    assert list(view._offset(floor, "normal")) == [0, 75, 300] and not view._offset(model.parts[0], "ref").any()
+    assert floor.explode[2] > 100 and list(view._offset(floor, "normal")) == [v / 2 for v in floor.explode] and not view._offset(model.parts[0], "ref").any()
     view.set_step(3)  # the floor flies in
     assert view._anim == 1 and view._timer.isActive() and list(view._offset(floor, "current")) == list(floor.explode)
     view.finish_animation()
@@ -483,7 +516,8 @@ def test_assembly_tab(window, tmp_path):
 
     page = window.pages["install"]
     tab = page.assembly
-    assert "Single Cab" in tab.title.text() and tab.step == 0 and tab.bom.rowCount() > 10
+    assert tab._model is None and tab.title.text() == ""  # the program starts without waiting for a model nobody looks at
+    assert tab.model.source == "auto" and "Single Cab" in tab.title.text() and tab.step == 0 and tab.bom.rowCount() > 10
     assert tab.groups.count() == len(tab.model.groups())  # 'ทุกกลุ่ม' in place of the vehicle
     tab.go(6, animate=False)
     assert tab.step_no.text() == "ขั้นที่ 6 / 13 · ยกขึ้นรถ" and tab.bom.rowCount() == 2
@@ -502,7 +536,7 @@ def test_assembly_tab(window, tmp_path):
     tab.groups.setCurrentIndex(0)
     # the job changes: the model follows (the 2.60 m tray on a double cab is still drawn - the BEMM tab says it fails)
     page.inputs["body_length"].setValue(1850)
-    assert "1.85" in tab.title.text() and len([p for p in tab.model.parts if p.name == "คานขวาง"]) == 4
+    assert "2.60" in tab.title.text() and "1.85" in tab.model.name and "1.85" in tab.title.text() and len([p for p in tab.model.parts if p.name == "คานขวาง"]) == 4
     assert "asm:6" in page.job.record  # the marks stay with the job
     # a part moved to another step by hand: the model is no longer rebuilt from the job
     row = next(r for r in range(tab.parts.rowCount()) if tab.parts.item(r, 1).text() == "คานท้าย")
@@ -534,10 +568,15 @@ def test_assembly_tab(window, tmp_path):
     assert tab.step == 2
     tab.toggle_play()
     assert not tab._playing
-    # a trailer has no sample model; an imported one takes its place
-    page.inputs["product"].setCurrentIndex(page.inputs["product"].findData("trailer_box"))
+    # a dump body has no sample model, a trailer has one; an imported one takes its place
+    page.inputs["product"].setCurrentIndex(page.inputs["product"].findData("dump_body"))
     tab.rebuild(force=True)
     assert tab.model is None and tab.bom.rowCount() == 0 and "นำเข้า" in tab.note.text()
+    page.inputs["product"].setCurrentIndex(page.inputs["product"].findData("trailer_box"))
+    page.inputs["body_length"].setValue(0)
+    assert tab.model is None and "ยาว 0 (อย่างน้อย 600)" in tab.note.text()
+    page.apply_product()
+    assert len(tab.model.steps) == 19 and "ตัวอย่าง" in tab.note.text()
     obj = tmp_path / "t.obj"
     obj.write_text("o DRAWBAR\nv 0 0 0\nv 1500 0 0\nv 1500 100 0\nf 1 2 3\no AXLE_1\nv 0 0 300\nv 0 1800 300\nv 50 1800 300\nf 4 5 6\n",
                    encoding="utf-8")
@@ -580,7 +619,7 @@ def test_imported_mesh_is_filled_and_picked(app):
 
 def test_a_long_import_note_stays_short(window):
     tab = window.pages["install"].assembly
-    assert "ตัวอย่าง" in tab.note.text() and not tab.note.toolTip()  # the sample's own note fits
+    assert tab.model and "ตัวอย่าง" in tab.note.text() and not tab.note.toolTip()  # the sample's own note fits
     model = a3.build_for_job(_job())
     model.source = "file"
     model.note = " · ".join(f"บันทึกข้อที่ {n} " + "ก" * 60 for n in range(1, 9))
@@ -668,7 +707,7 @@ def test_tab_puts_the_13_steps_on_an_imported_model(window, tmp_path):
         ("โครงตัวล่าง_1", 0, 0), ("โครงตัวล่าง_2", 500, 0), ("โครงตัวบน_1", 0, 100), ("พิ้น_1", 0, 180),
         ("Layer0000_1", 200, 50), ("ฝาข้าง_1", 0, 300), ("โรบาหลัง_1", 2500, 300), ("กล่องหลัง_1", 2550, -100))), encoding="utf-8")
     model = tab.import_files([str(obj)])
-    assert len(model.steps) == 7 and a3.tray_sequence_fits(model) == 6  # an OBJ comes in with a step per group
+    assert len(model.steps) == 13 and a3.tray_sequence_fits(model) == 6  # an OBJ is sorted like a STEP file
     tab.go(2, animate=False)
     tab.done.setChecked(True)
     where = tab.use_tray_sequence(ask=False)
@@ -1468,7 +1507,7 @@ def test_the_chassis_under_a_dump_body_is_put_where_its_brackets_are():
     for _again in range(2):  # put on again: not twice
         a3.apply_dump_sequence(model, _job(product="dump_body"), tidy=True)
         ref = [p for p in model.parts if p.group == a3.REF_GROUP]
-        assert len(ref) == 15 and all(p.step == 0 for p in ref)
+        assert len(ref) == 16 and all(p.step == 0 for p in ref)
     rail = next(p for p in ref if "ราง" in p.name).bounds()
     assert rail[1][2] == -19  # the top of the frame of BEMM, 12 mm under the first brackets
     tyres = [p.bounds() for p in ref if p.name == "ล้อหลัง – ยาง LT275/70R18"]  # the tyre of BEMM 5.1.3
@@ -1517,3 +1556,67 @@ def test_the_names_given_to_a_dump_body_say_the_same_step_by_themselves():
     assert [p.name for p in model.parts[:3]] == ["บานพับหัวอัดจารบี ตัวบน ขวา", "บานพับหัวอัดจารบี ตัวล่าง ขวา", "เหล็กคั่นราวบน ขวา"]
     assert {p.step for p in model.parts[:4]} == {11}
     assert a3._with_side("5.โครงชิ้นล่าง( พาดกลางหลังซ้าย+ขวา )_1_Mirror", "ขวา") == "5.โครงชิ้นล่าง( พาดกลางหลังขวา )"
+
+
+def test_the_paint_of_the_body_is_picked_on_the_page(window):
+    tab = window.pages["install"].assembly
+    side = next(p for p in tab.model.parts if p.name == "ฝาข้าง ซ้าย")
+    tab.view.resize(700, 500)
+    tab.view.set_view("iso")
+
+    def seen() -> tuple:
+        image = tab.view.render_image(700, 500, fit=True)
+        x, y = next((x, y) for x in range(0, 700, 7) for y in range(0, 500, 7) if tab.view.pick(x, y) == side.id)
+        return image.pixelColor(x, y).getRgb()[:3]
+
+    white = seen()
+    assert max(white) - min(white) < 25 and tab.paint.currentText() == "ขาว"
+    tab.paint.setCurrentIndex(tab.paint.findText("แดง"))
+    tab.set_paint(tab.paint.currentData())
+    red = seen()
+    assert tab.model.paint == "#A81C22" and red[0] > 2 * red[1]
+    # a colour of the user's own stands in the list, and another model starts white
+    tab.set_paint("#12AB34")
+    assert tab.paint.currentText() == "สี #12AB34"
+    tab.rebuild(force=True)
+    assert tab.model.paint == "" and tab.paint.currentText() == "ขาว"
+
+
+def test_the_page_fits_a_laptop_and_shows_the_whole_model_at_first(window, app):
+    """1920 × 1080 at 125 %: no scrolling to reach the step buttons, whatever a step has to say; the first picture is of
+    the whole model, and so is that of another product."""
+    import numpy as np
+    from PySide6.QtWidgets import QScrollArea
+
+    page = window.pages["install"]
+    tab = page.assembly
+    window.resize(1536, 800)
+    window.show()
+    page.tabs.setCurrentWidget(tab)
+    app.processEvents()
+    scroll = next(x for x in window.findChildren(QScrollArea) if x.widget() is not None and x.widget().isAncestorOf(tab))
+    for product in ("flat_tray", "trailer_box"):
+        page.inputs["product"].setCurrentIndex(page.inputs["product"].findData(product))
+        page.apply_product()
+        view = tab.view
+        r, u, _d = view._basis()
+        lo, hi = tab.model.bounds([p for p in tab.model.parts if p.step])
+        half = (np.array(hi) - np.array(lo)) / 2
+        assert 2 * view.zoom * float(np.abs(r) @ half) <= view.width() and 0.5 < 2 * view.zoom * float(np.abs(u) @ half) / view.height() <= 1.0
+        for n in range(1, len(tab.model.steps) + 1):
+            tab.go(n, animate=False)
+            app.processEvents()
+            assert scroll.verticalScrollBar().maximum() == 0, (product, n)
+            low = view.mapTo(tab, view.rect().bottomLeft()).y()
+            assert low < tab.explode.mapTo(tab, tab.explode.rect().topLeft()).y() + 8, (product, n)  # nothing lies over the picture
+
+
+def test_a_model_prepared_by_a_worker_is_the_same(app):
+    from partlist_studio.ui.assembly_view import Assembly3DView, prepare
+
+    model = a3.build_for_job(_job())
+    ready = prepare(model)
+    model.parts[3].mesh = [list(f) for f in model.parts[3].mesh]  # changed since: made again
+    view = Assembly3DView()
+    view.set_model(model, ready=ready)
+    assert view._meshes[model.parts[0].id] is ready[model.parts[0].id] and view._meshes[model.parts[3].id] is not ready[model.parts[3].id]

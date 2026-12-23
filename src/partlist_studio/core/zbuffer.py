@@ -26,19 +26,25 @@ def depth_of(buffer: np.ndarray) -> np.ndarray:
     return (buffer >> np.uint64(INDEX_BITS)).astype(float) / STEPS - FAR
 
 
-def fill(buffer: np.ndarray, width: int, height: int, tri: np.ndarray, first: int = 0, bias: np.ndarray | None = None) -> None:
-    """Draw triangles (n, 3, 3) - x and y in pixels, z the distance from the camera in mm - into the buffer; the
-    k-th is number `first` + k. A pixel belongs to the triangle its middle is in, and an edge shared by two triangles
-    is worked out the same way for both: no gap and no overlap between them. `bias`: mm added to the depth of each."""
-    if not len(tri):
-        return
-    # seen as a whole a fine mesh is mostly triangles with no middle of a pixel in them: gone before the real work
+def with_pixels(tri: np.ndarray, width: int, height: int) -> np.ndarray:
+    """The triangles (their numbers) that can have the middle of a pixel of the picture in them."""
     x, y = tri[:, :, 0], tri[:, :, 1]
     x0, x1 = np.minimum(np.minimum(x[:, 0], x[:, 1]), x[:, 2]), np.maximum(np.maximum(x[:, 0], x[:, 1]), x[:, 2])
     y0, y1 = np.minimum(np.minimum(y[:, 0], y[:, 1]), y[:, 2]), np.maximum(np.maximum(y[:, 0], y[:, 1]), y[:, 2])
-    which = np.nonzero((np.ceil(x1 - 0.5) > np.ceil(x0 - 0.5)) & (np.ceil(y1 - 0.5) > np.ceil(y0 - 0.5))
+    return np.nonzero((np.ceil(x1 - 0.5) > np.ceil(x0 - 0.5)) & (np.ceil(y1 - 0.5) > np.ceil(y0 - 0.5))
                       & (x1 > 0) & (x0 < width) & (y1 > 0) & (y0 < height))[0]
-    tri = tri[which]
+
+
+def fill(buffer: np.ndarray, width: int, height: int, tri: np.ndarray, first: int = 0, bias: np.ndarray | None = None,
+         picked: bool = False) -> None:
+    """Draw triangles (n, 3, 3) - x and y in pixels, z the distance from the camera in mm - into the buffer; the
+    k-th is number `first` + k. A pixel belongs to the triangle its middle is in, and an edge shared by two triangles
+    is worked out the same way for both: no gap and no overlap between them. `bias`: mm added to the depth of each.
+    `picked`: `with_pixels` was already done."""
+    if not len(tri):
+        return
+    which = np.arange(len(tri)) if picked else with_pixels(tri, width, height)
+    tri = tri[which].astype(np.float64)
     if not len(tri):
         return
     bias = bias[which] if bias is not None else None

@@ -9,15 +9,15 @@ from struct import error as struct_error
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QSpinBox,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSpinBox,
                                QPlainTextEdit, QSlider, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import assembly3d as a3
-from ...core import cad_import, fixings
+from ...core import cad_import, fixings, sequences
 from ...core import install_manual as im
 from ...core import z3_model
-from ..assembly_view import Assembly3DView
+from ..assembly_view import Assembly3DView, prepare
 from ..part_popup import PartPopup, encode_photo
 from ..state import AppState
 from ..studio_view import StudioDialog
@@ -29,6 +29,7 @@ BOM_HEADERS = ["#", "ชิ้นส่วน", "ขนาด", "Part No.", "จ
 MODEL_FILTER = ("โมเดล 3 มิติ (*.step *.stp *.igs *.iges *.z3 *.z3asm *.obj *.stl);;CAD: STEP / IGES (*.step *.stp *.igs *.iges);;"
                 "ZW3D (*.z3 *.z3asm *.z3prt);;Mesh: OBJ / STL (*.obj *.stl)")
 ALL_GROUPS = "ทุกกลุ่ม"
+BODY_PAINTS = (("ขาว", ""), ("ดำ", "#2B2D31"), ("เทา", "#7C8289"), ("เงิน", "#C3C7CC"), ("แดง", "#A81C22"), ("น้ำเงิน", "#1E3F7A"))
 JOB_KEYS = ("product", "cab", "body_length", "body_width", "body_height", "cab_gap", "bolt_size", "bolt_grade",
             "rigid_subframe", "lamp_low", "lamp_high", "lamp_from_edge")
 
@@ -39,13 +40,41 @@ class _CadProgress(QObject):
     changed = Signal(str, float)  # stage, 0 … 1
 
 
+class _TextRoom(QScrollArea):
+    """A wrapped text that is as tall as its lines while there is room, and scrolls by itself when there is not: a step
+    with many notes used to push the step buttons below the edge of the screen."""
+
+    def __init__(self, label: QLabel):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        self.setWidget(label)
+        self.viewport().setAutoFillBackground(False)
+        label.setAutoFillBackground(False)
+
+    def sizeHint(self) -> QSize:
+        label = self.widget()
+        return QSize(200, label.heightForWidth(max(self.viewport().width(), 160)) if label.text() else 0)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(120, min(self.sizeHint().height(), 42))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()
+
+
 class AssemblyTab(QWidget):
     def __init__(self, state: AppState, get_job, parent=None):
         super().__init__(parent)
         self.state, self.get_job = state, get_job
-        self.model: a3.AssemblyModel | None = None
+        self._model: a3.AssemblyModel | None = None
         self.step = 0  # 0 = the whole assembly · 1 … = that step
         self._key = None
+        self._waiting = False  # the job changed while this tab was out of sight: see job_changed
         self._loading = False
         self._playing = False
         self._cad_busy = ""  # the STEP / IGES file a worker is reading ('' = none)
@@ -88,7 +117,7 @@ class AssemblyTab(QWidget):
         self._play_timer = QTimer(self)
         self._play_timer.setSingleShot(True)
         self._play_timer.timeout.connect(self._play_next)
-        self.rebuild(force=True)
+        self._waiting = True  # the first model is built when somebody looks at it
 
     # ---- size: the whole tab on one screen ---------------------------------
     def sizeHint(self) -> QSize:
@@ -193,6 +222,14 @@ class AssemblyTab(QWidget):
         self.explode.setToolTip("เลื่อนเพื่อแยกชิ้นส่วนออกจากกัน (exploded view) – 0 = ประกอบแล้ว")
         self.explode.valueChanged.connect(lambda v: self.view.set_explode(v / 100))
         bar.addWidget(self.explode, 1)
+        bar.addWidget(QLabel("สีตัวถัง"))
+        self.paint = QComboBox()
+        for text, colour in BODY_PAINTS:
+            self.paint.addItem(text, colour)
+        self.paint.addItem("เลือกสี…", "?")
+        self.paint.setToolTip("สีของตัวกระบะ / ตัวตู้ ในภาพ 3 มิติและภาพเสมือนจริง – โครงดำและชิ้นชุบซิงค์คงเดิม · เก็บในไฟล์คู่มือประกอบ")
+        self.paint.activated.connect(lambda _i: self.set_paint(self.paint.currentData()))
+        bar.addWidget(self.paint)
         self.labels = QCheckBox("หมายเลข")
         self.labels.setChecked(True)
         self.labels.toggled.connect(self._options_changed)
@@ -242,13 +279,16 @@ class AssemblyTab(QWidget):
         lay.addWidget(self.step_title)
         self.step_detail = QPlainTextEdit()
         self.step_detail.setPlaceholderText("วิธีประกอบ / ตำแหน่ง")
+        self.step_detail.setMinimumHeight(44)  # on a low screen it gives its room to the buttons below
         self.step_detail.setMaximumHeight(96)
         self.step_detail.textChanged.connect(self._step_text_edited)
         lay.addWidget(self.step_detail)
         self.step_info = QLabel()
         self.step_info.setWordWrap(True)
         self.step_info.setTextFormat(Qt.RichText)
-        lay.addWidget(self.step_info)
+        self.step_info.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.info_box = _TextRoom(self.step_info)
+        lay.addWidget(self.info_box)
         self.media_btn = button("วิดีโอ / รูปงานจริง…", tooltip="วิดีโอหรือรูปถ่ายงานประกอบจริงของขั้นนี้ – แนบครั้งเดียวแล้วเปิดดูได้ทุกครั้ง\n"
                                 "(ไฟล์อยู่ที่เดิม คู่มือประกอบเก็บเฉพาะที่อยู่ไฟล์ · รูปถ่ายออกในคู่มือ PDF)")
         self.media_btn.clicked.connect(self._media_menu)
@@ -334,30 +374,52 @@ class AssemblyTab(QWidget):
 
     # ---- model ------------------------------------------------------------
     def job_changed(self) -> None:
-        """The job was edited: a model built from the job follows it; an imported or edited one stays."""
-        self.rebuild(force=False)
+        """The job was edited: a model built from the job follows it; an imported or edited one stays. Out of sight (the
+        program starts, the sizes are typed digit by digit on another tab) it waits until somebody looks at the model."""
+        self._waiting = True
+        if self.isVisible():
+            self.rebuild(force=False)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._waiting:
+            self.rebuild(force=False)
+
+    @property
+    def model(self) -> a3.AssemblyModel | None:
+        """The model shown, up to date with the job."""
+        if self._waiting:
+            self.rebuild(force=False)
+        return self._model
+
+    @model.setter
+    def model(self, model: a3.AssemblyModel | None) -> None:
+        self._model = model
 
     def rebuild(self, force: bool = False) -> None:
+        self._waiting = False
         job = self.get_job()
         key = tuple(getattr(job, k) for k in JOB_KEYS)
         if not force and (self.model is not None and self.model.source != "auto" or key == self._key):
             self._show_step()  # the done marks may have changed (a job opened)
             return
         self._key = key
-        self.set_model(a3.build_for_job(job), keep_step=not force)
+        old, model = self._model, a3.build_for_job(job)
+        same = bool(old and model) and old.name.split(" ")[0] == model.name.split(" ")[0]  # the same product
+        self.set_model(model, keep_step=not force and same)
 
-    def set_model(self, model: a3.AssemblyModel | None, keep_step: bool = False) -> None:
+    def set_model(self, model: a3.AssemblyModel | None, keep_step: bool = False, ready: dict | None = None) -> None:
         self.stop_play()
         self.popup.put_away()
         self._close_studio()
         self.model = model
         self.step = min(self.step, len(model.steps)) if (model and keep_step) else 0
         self.view.hidden_groups, self.view.hidden_parts = set(), set()
-        self.view.set_model(model, keep_view=keep_step and model is not None)
+        self.view.set_model(model, keep_view=keep_step and model is not None, ready=ready)
         self.title.setText(model.name if model else "ยังไม่มีโมเดล 3 มิติสำหรับผลิตภัณฑ์นี้")
         problems = model.problems() if model else []
-        self._show_note((model.note if model else
-                         "หางลากยังไม่มีโมเดลตัวอย่าง – นำเข้าแบบจริงจาก CAD (ไฟล์ ZW3D .Z3 ของหาง หรือ STEP / IGES / OBJ / STL)"), problems)
+        self._show_note(model.note if model else a3.why_no_model(self.get_job()), problems)
+        self._show_paint()
         self._fill_groups()
         self._fill_parts()
         self._options_changed()
@@ -549,6 +611,28 @@ class AssemblyTab(QWidget):
                      | model.SelectionFlag.Rows)
         self.parts.scrollToItem(self.parts.item(row, 0))
 
+    def set_paint(self, colour: str) -> None:
+        """The colour of the body in all pictures ('' = white, '?' = the user picks one)."""
+        if not self.model:
+            return
+        if colour == "?":
+            picked = QColorDialog.getColor(QColor(self.model.paint or "#EDEFF1"), self, "สีตัวถัง")
+            if not picked.isValid():
+                self._show_paint()
+                return
+            colour = picked.name().upper()
+        self.model.paint = colour
+        self._show_paint()
+        self.view.update()
+
+    def _show_paint(self) -> None:
+        paint = self.model.paint if self.model else ""
+        at = self.paint.findData(paint)
+        if at < 0:
+            self.paint.insertItem(self.paint.count() - 1, f"สี {paint}", paint)
+            at = self.paint.findData(paint)
+        self.paint.setCurrentIndex(at)
+
     # ---- nuts, bolts, screws ------------------------------------------------
     def _bolts_clicked(self, on: bool) -> None:
         if on and self.model and not fixings.fixings(self.model):
@@ -631,7 +715,7 @@ class AssemblyTab(QWidget):
         self.stop_play()
         step = f"ขั้นที่ {self.step} – {self.model.steps[self.step - 1].title}" if self.step else self.model.name
         window = self._studio_window()
-        window.show_view(parts, self.view.yaw, self.view.pitch, step)
+        window.show_view(parts, self.view.yaw, self.view.pitch, step, self.model.paint, self.step)
         window.show()
         window.raise_()
         return True
@@ -778,7 +862,8 @@ class AssemblyTab(QWidget):
             info += [f"<b>ชิ้นซื้อสำเร็จ:</b> {len(step.items)} รายการ (ในตารางด้านล่าง)"] if step.items else []
             info += ["<span style='color:#6B7A90'>ขั้นนี้เป็นงาน / การตรวจ – ไม่มีชิ้นส่วนใหม่</span>"] if step.no_parts else []
         self.step_info.setText("<br>".join(info))
-        self.step_info.setVisible(not self.edit_btn.isChecked())
+        self.info_box.updateGeometry()
+        self.info_box.setVisible(not self.edit_btn.isChecked())
         self.editor.setEnabled(step is not None)
         for key, edit in self.step_fields.items():
             edit.setText(getattr(step, key) if step else "")
@@ -907,7 +992,7 @@ class AssemblyTab(QWidget):
 
     def _edit_toggled(self, on: bool) -> None:
         self.editor.setVisible(on)
-        self.step_info.setVisible(not on)
+        self.info_box.setVisible(not on)
         if on and self.model and self.step == 0 and self.model.steps:
             self.go(1, animate=False)
 
@@ -1044,7 +1129,7 @@ class AssemblyTab(QWidget):
             return {}
         unsorted = len(a3.tray_unsorted(self.model, levels))
         imported = any(p.shape == "mesh" for p in self.model.parts)
-        where = a3.apply_tray_sequence(self.model, self.get_job(), levels=levels, tidy=imported)
+        where = self._sorted_again(sequences.TRAY, levels) if imported else a3.apply_tray_sequence(self.model, self.get_job(), levels=levels)
         self._remap_done({n: None for n in range(1, 200)})
         self.step = 0
         self._edited(keep_rows=False)
@@ -1063,14 +1148,21 @@ class AssemblyTab(QWidget):
             return {}
         unsorted = len(a3.dump_unsorted(self.model))
         imported = any(p.shape == "mesh" for p in self.model.parts)
-        where = a3.apply_dump_sequence(self.model, self.get_job(), tidy=imported)
-        if imported:
-            fixings.find(self.model, self.get_job())
+        where = self._sorted_again(sequences.DUMP) if imported else a3.apply_dump_sequence(self.model, self.get_job())
         self._remap_done({n: None for n in range(1, 200)})
         self.step = 0
         self._edited(keep_rows=False)
         self.state.notify("ใช้ลำดับดั้มพ์ 15 ขั้นแล้ว" + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else ""))
         return where
+
+    def _sorted_again(self, kind: str, levels: dict[str, str] | None = None) -> dict[str, int]:
+        """The steps of that kind of body on the model that is open. Returns {group: the step most of its parts went to}."""
+        sequences.sort_model(self.model, self.get_job(), kind, levels=levels)
+        where: dict[str, dict[int, int]] = {}
+        for p in (p for p in self.model.parts if p.group != a3.REF_GROUP and not p.fix):
+            count = where.setdefault(p.group, {})
+            count[p.step] = count.get(p.step, 0) + 1
+        return {g: max(c, key=c.get) for g, c in where.items()}
 
     def adopt_levels(self, path: str = "") -> bool:
         """The same assembly from another file gives its groups to the parts that lie where its parts lie – the
@@ -1209,13 +1301,22 @@ class AssemblyTab(QWidget):
             return None
         try:
             model = a3.model_from_files(paths)
+            made = sequences.sort_model(model, self.get_job())
         except (OSError, ValueError, IndexError, struct_error) as e:
             QMessageBox.warning(self, "นำเข้าโมเดล", f"อ่านไฟล์ไม่ได้: {e}")
             return None
         self.set_model(model)
-        self.state.notify(f"นำเข้า {len(model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} กลุ่ม/ขั้น – "
-                          "แก้ชื่อ กลุ่ม และขั้นในตารางได้")
+        self.state.notify(self._imported(model, made, "ไฟล์"))
         return model
+
+    @staticmethod
+    def _imported(model: a3.AssemblyModel, made: sequences.Sorted, name: str) -> str:
+        """What was read, what was made of it, and what a person can still do."""
+        count = sum(p.step > 0 and not p.fix for p in model.parts)
+        return (f"นำเข้า {name}: {count} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} {'ขั้น' if made.kind else 'กลุ่ม/ขั้น'}"
+                + (f" ({made.title} จัดตามชื่อชิ้นและกลุ่ม" + (f" · ยังไม่ได้จัด {made.unsorted} ชิ้น" if made.unsorted else "") + ")" if made.title else "")
+                + (f" · จุดยึด {made.points} จุด (น็อต โบลต์ สกรู ที่เสนอ รอยืนยัน)" if made.points else "")
+                + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")
 
     def import_z3(self, path: str, ignored: int = 0) -> bool:
         """A ZW3D file: its parts as boxes where the file places them, the design's faults in the note. Read on a
@@ -1223,6 +1324,11 @@ class AssemblyTab(QWidget):
         if self._cad_busy:
             self.state.notify(f"กำลังนำเข้า {self._cad_busy} อยู่ – รอให้เสร็จก่อน")
             return False
+        shapes = next((p for ext in (".stp", ".step", ".STP", ".STEP") if (p := Path(path).with_suffix(ext)).is_file()), None)
+        if shapes and cad_import.have_ocp() and QMessageBox.question(
+                self, "นำเข้าโมเดล", f"พบ {shapes.name} ชื่อเดียวกันในโฟลเดอร์นี้\n\nไฟล์ .Z3 ไม่มีรูปทรง ทุกชิ้นจะเป็นกล่อง – "
+                "ไฟล์ STEP มีรูปทรงจริง ได้ภาพละเอียดสมจริงและจุดยึดครบ\n\nเปิดไฟล์ STEP แทน?") == QMessageBox.Yes:
+            return self.import_cad(str(shapes))
         name, note = Path(path).name, self.note.text()
         self._cad_busy = name
         self.note.setText(f"กำลังอ่านไฟล์ ZW3D {name} …")
@@ -1234,7 +1340,7 @@ class AssemblyTab(QWidget):
             model, check = got
             self.set_model(model)
             warn = len(check.lines())
-            self.state.notify(f"เปิด {name}: {len(model.parts)} ชิ้น (กล่องตามตำแหน่งในแบบ) · {len(model.steps)} ขั้น"
+            self.state.notify(f"เปิด {name}: {len(model.parts)} ชิ้น · {len(model.steps)} ขั้น – ไฟล์ .Z3 ไม่มีรูปทรง ชิ้นจึงเป็นกล่อง ถ้าต้องการภาพละเอียดสมจริงให้ส่งออก STEP จาก ZW3D แล้วนำเข้าไฟล์นั้น"
                               + (f" · คำเตือนของแบบ {warn} ข้อ – ชี้เมาส์ที่บันทึกใต้ชื่อโมเดลเพื่อดู" if warn else ""))
 
         def failed(message: str) -> None:
@@ -1266,37 +1372,33 @@ class AssemblyTab(QWidget):
             self._cad_busy = ""
             self._cad_timer.stop()
 
-        def done(model: a3.AssemblyModel) -> None:
+        job = self.get_job()
+
+        def read() -> tuple:
+            model = cad_import.read_cad_isolated(path, progress=self._cad_progress.changed.emit)
+            if use is not None:
+                return model, None, None
+            self._cad_progress.changed.emit("จัดลำดับ ทิศประกอบ และหาจุดยึด", 0.96)
+            made = sequences.sort_model(model, job)
+            self._cad_progress.changed.emit("เตรียมภาพ 3 มิติ", 0.99)
+            return model, made, prepare(model)
+
+        def done(got: tuple) -> None:
             finish()
+            model, made, ready = got
             if use is not None:
                 self.note.setText(note)
                 use(model)
                 return
-            dump = a3.dump_sequence_fits(model) >= 3  # a hoist and a rear pivot: a dump body, not a flat tray
-            fits = 0 if dump else a3.tray_sequence_fits(model)
-            unsorted, which, points = 0, "", 0
-            if dump:
-                unsorted = len(a3.dump_unsorted(model))
-                a3.apply_dump_sequence(model, self.get_job(), tidy=True)
-                points = fixings.find(model, self.get_job())
-                which = "ลำดับกระบะดั้มพ์ 15 ขั้น (ร่าง)"
-            elif fits >= 4:  # the names are those of the parts of a flat tray: start from the 13 steps
-                unsorted = len(a3.tray_unsorted(model))
-                a3.apply_tray_sequence(model, self.get_job(), tidy=True)
-                which = "ลำดับกระบะพื้นเรียบ 13 ขั้น"
-            self.set_model(model)
-            self.state.notify(f"นำเข้า {name}: {sum(p.step > 0 and not p.fix for p in model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
-                              + (f" ({which} จัดตามชื่อชิ้นและกลุ่ม" if which else "")
-                              + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else "") + (")" if which else "")
-                              + (f" · จุดยึด {points} จุด (น็อต โบลต์ สกรู ที่เสนอ รอยืนยัน)" if points else "")
-                              + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")
+            self.set_model(model, ready=ready)
+            self.state.notify(self._imported(model, made, name))
 
         def failed(message: str) -> None:
             finish()
             self.note.setText(note)
             QMessageBox.warning(self, "นำเข้าโมเดล", f"นำเข้า {name} ไม่ได้\n\n{message}")
 
-        run_async(cad_import.read_cad_isolated, done, failed, path, progress=self._cad_progress.changed.emit)
+        run_async(read, done, failed)
         return True
 
     def _cad_progressed(self, stage: str, fraction: float) -> None:

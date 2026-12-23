@@ -43,9 +43,9 @@ def corner_normals(tri: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, np
         return none
     size, start = size[bent], start[bent]
     area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
-    sides = np.roll(tri, -1, axis=1) - tri
+    sides = tri[:, [1, 2, 0]] - tri
     sides /= np.maximum(np.linalg.norm(sides, axis=2), 1e-12)[:, :, None]
-    angle = np.arccos(np.clip(-np.einsum("ijk,ijk->ij", sides, np.roll(sides, 1, axis=1)), -1, 1)).ravel()[order]
+    angle = np.arccos(np.clip(-np.einsum("ijk,ijk->ij", sides, sides[:, [2, 0, 1]]), -1, 1)).ravel()[order]
     count = np.repeat(size, size)  # each corner is compared with all the corners at its point
     out = n.astype(np.float64)
     cos = math.cos(ROUND)
@@ -102,20 +102,37 @@ MATERIALS = {
     "ชุบซิงค์": ("#C3C8CD", 0.45, 0.35),
     "โครเมียม": ("#D9DEE3", 0.8, 0.9),
     "ยาง": ("#3A3C40", 0.05, 0.0),
+    "เหล็ก": ("#A3A8AE", 0.35, 0.3),  # bare or not yet painted
+    "อะลูมิเนียม": ("#C2C6CB", 0.35, 0.4),
+    "แผ่นตีนไก่": ("#B4B9BF", 0.35, 0.35),  # chequered plate
+    "เงิน": ("#D3D7DB", 0.4, 0.1),  # silver paint: rims
+    "พลาสติกดำ": ("#34373C", 0.2, 0.0),
+    "เลนส์แดง": ("#C8141C", 0.8, 0.0),
+    "เลนส์ส้ม": ("#F08A12", 0.8, 0.0),
 }
+BODY = "ขาว"  # the paint of the body: what AssemblyModel.paint changes
 
 
-def material(part, group: str = "") -> tuple[str, float, float]:
-    """(colour, shine, metal) of a part of a dump body as RRS paints it; of any other part its own colour."""
-    kind = material_name(part, group)
-    return MATERIALS.get(kind, (kind, 0.2, 0.0))
+def material(part, group: str = "", paint: str = "") -> tuple[str, float, float]:
+    """(colour, shine, metal) of a part as RRS paints it; where nothing tells, its own colour. `paint`: the colour of the body."""
+    kind = material_name(part, group, paint)
+    return MATERIALS.get(kind, (kind, 0.22, 0.0))
 
 
-def material_name(part, group: str = "") -> str:
-    """What a part of a dump body is made of, as RRS builds it (a key of MATERIALS); of any other part its colour."""
+def material_name(part, group: str = "", paint: str = "") -> str:
+    """What a part is made of (a key of MATERIALS), told by the kind of body it belongs to; else its colour."""
+    kind = _material_name(part, group)
+    return paint if paint and kind == BODY else kind
+
+
+def _material_name(part, group: str) -> str:
     name, group = part.name, group or part.group
+    if part.look:
+        return part.look
     if part.fix:
         kind = "ชุบซิงค์"
+    elif not name:
+        return part.color
     elif _CHROME.search(name):
         kind = "โครเมียม"
     elif _ZINC.search(name) or group in ("บานพับหัวอัดจารบี", "คันกลอน", "ตะขอผ้าใบ") or group.startswith("สลัก"):

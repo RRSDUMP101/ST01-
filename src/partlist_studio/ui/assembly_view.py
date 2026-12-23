@@ -20,19 +20,28 @@ from . import step_callouts, theme
 VIEWS = {"iso": (38.0, 26.0), "iso2": (142.0, 26.0), "top": (90.0, 89.9), "front": (180.0, 0.0), "rear": (0.0, 0.0),
          "side": (90.0, 0.0)}
 CURRENT, SELECTED, EDGE = QColor("#5DBB63"), QColor(theme.ACCENT), QColor("#2B3440")
-FAST_FACES = 900000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
-SMOOTH_FACES = 600000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
+QUICK_FACES = 250000  # more than so many: the picture is drawn with fewer pixels while the mouse turns it
+FAST_FACES = 1200000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
+SMOOTH_FACES = 900000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
 SOLO_STEP = 0.02  # a part played by itself travels for 50 frames (1.5 s) …
 SOLO_HOLD = 45  # … and its place stays marked for so many frames after (1.3 s)
 DETAIL_PIXELS = 8.0  # a part drawn as a box shows its real shape once its longest side is this long on the screen:
 #                       smaller than that a bolt and its box look the same, bigger and the box is a strange cube
 
 
+def _finish(piece) -> None:
+    """What the picture needs again and again: the size of a piece, and its triangles in single precision."""
+    flat = piece.tri.reshape(-1, 3)
+    piece.lo, piece.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
+    piece.middle, piece.span = (piece.lo + piece.hi) / 2, float(np.linalg.norm(piece.hi - piece.lo))
+    piece.tri32, piece.normals32 = piece.tri.astype(np.float32), piece.normals.astype(np.float32)
+
+
 class _Piece:
     """A convex piece of a part, ready to draw: its faces as triangles in one array, and its outlines."""
 
     is_mesh = False
-    other_side = False
+    other_side = fastener = False
     cull = True  # a closed skin: the faces turned away are never seen
 
     def __init__(self, faces: list):
@@ -57,8 +66,7 @@ class _Piece:
         self.edge_normals = np.array(edge_normals, dtype=float).reshape(-1, 1, 3)
         self.bent = np.zeros((0, 3, 3), np.float32)
         self.count = len(faces)
-        flat = self.tri.reshape(-1, 3)
-        self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
+        _finish(self)
 
 
 class _MeshPiece:
@@ -66,7 +74,7 @@ class _MeshPiece:
     (Part3D.cull) both sides of a face can be seen."""
 
     is_mesh = True
-    other_side = False  # goes in against the way of its part: the nut of a bolt
+    other_side = fastener = False  # goes in against the way of its part: the nut of a bolt
     def __init__(self, mesh: list, cull: bool):
         try:
             tri = np.asarray(mesh, dtype=float)
@@ -85,11 +93,10 @@ class _MeshPiece:
         which, self.bent = surface.corner_normals(tri, self.normals)  # the round surfaces: their normals at the corners
         self.bent_row = np.full(len(tri), -1, np.int64)
         self.bent_row[which] = np.arange(len(which))
-        self.length = np.linalg.norm(tri - np.roll(tri, -1, axis=1), axis=2).max(axis=1) if len(tri) else np.zeros(0)
+        self.length = np.linalg.norm(tri - tri[:, [1, 2, 0]], axis=2).max(axis=1) if len(tri) else np.zeros(0)
         self.edges, self.edge_normals = surface.crease_edges(tri, self.normals)
         self.edge_length = np.linalg.norm(self.edges[:, 1] - self.edges[:, 0], axis=1)
-        flat = tri.reshape(-1, 3)
-        self.lo, self.hi = (flat.min(axis=0), flat.max(axis=0)) if len(flat) else (np.zeros(3), np.ones(3))
+        _finish(self)
 
 
 class _Item:
@@ -116,6 +123,13 @@ class _Camera:
         self.busy = busy
         self.key = (*r, *u, *target, self.zoom, width, height, busy)
         self.cx = self.cy = 0.0
+        self.d32, self.light32 = d.astype(np.float32), light.astype(np.float32)
+
+    def on_screen(self, tri: np.ndarray, off: np.ndarray) -> np.ndarray:
+        """`at` for a mesh in single precision, moved by `off`: half the time, and good to a thousandth of a mm."""
+        turn = np.stack((self.r * self.zoom, -self.u * self.zoom, self.d), axis=1)
+        move = (off - self.target) @ turn + (self.cx, self.cy, 0.0)
+        return (tri.reshape(-1, 3) @ turn.astype(np.float32) + move.astype(np.float32)).reshape(-1, 3, 3)
 
     def at(self, points: np.ndarray) -> np.ndarray:
         """Points of the model → x and y in the image, and the distance along the view."""
@@ -137,22 +151,33 @@ class _Layer:
         self.round_no = [under.round_no] if under else []  # number of the triangle → row in the two lists, or -1
         self.round_xyz, self.round_n = ([*under.round_xyz], [*under.round_n]) if under else ([], [])
         rows = sum(len(x) for x in self.round_xyz)
+        far = float(np.hypot(w, h)) / 2
         for n, item in enumerate(items, n_first):
             piece = item.piece
-            facing = piece.normals @ camera.d
+            span = piece.span * camera.zoom
+            if camera.busy and piece.is_mesh and span < (24.0 if piece.fastener else 4.0) * camera.scale:
+                continue  # turning: hundreds of screws of a few pixels each take longer than everything else
+            middle = camera.at(piece.middle + item.off)
+            if np.hypot(middle[0] - w / 2, middle[1] - h / 2) > far + span:
+                continue  # beside the picture
+            facing = piece.normals32 @ camera.d32
             seen = np.nonzero(facing < -1e-6)[0] if piece.cull else np.arange(len(facing))
             if camera.busy and len(seen) > 2000 and item.piece.is_mesh:  # turning: nothing smaller than a pixel
                 seen = seen[piece.length[seen] * camera.zoom > 1.0]
-            if not len(seen):
+            xyz = camera.on_screen(piece.tri32[seen] if len(seen) < len(piece.tri32) else piece.tri32, item.off)
+            # seen as a whole a fine mesh is mostly triangles with no middle of a pixel in them: gone before the real work
+            some = zbuffer.with_pixels(xyz, w, h)
+            if not len(some):
                 continue
-            tri, normals = piece.tri[seen], piece.normals[seen]
+            seen, xyz = seen[some], xyz[some]
+            normals = piece.normals32[seen]
             away = facing[seen] > 0  # the inside of an open skin
-            normals = np.where(away[:, None], -normals, normals)
-            xyz = camera.at(tri + item.off)
+            if not piece.cull:
+                normals = np.where(away[:, None], -normals, normals)
             tris.append(xyz)
             size = len(seen)
-            colours.append(surface.shade(normals, np.array(item.rgb, dtype=float), np.full(size, item.shine), np.full(size, item.metal),
-                                         camera.light, camera.d).astype(np.uint32))
+            colours.append(surface.shade(normals, np.array(item.rgb, dtype=np.float32), np.float32(item.shine), np.float32(item.metal),
+                                         camera.light32, camera.d32).astype(np.uint32))
             owners.append(np.full(size, n, dtype=np.int32))
             # two parts in exactly the same place (a plate drawn twice) must not flicker into one another: one wins
             bias.append(np.full(size, -0.5 if item.chosen else (n % 8) * 0.05))
@@ -164,8 +189,9 @@ class _Layer:
                 if len(on):
                     row[on] = np.arange(rows, rows + len(on))
                     rows += len(on)
-                    self.round_xyz.append(xyz[on].astype(np.float32))
-                    self.round_n.append(np.where(away[on][:, None, None], -piece.bent[mine[on]], piece.bent[mine[on]]))
+                    self.round_xyz.append(xyz[on])
+                    bent = piece.bent[mine[on]]
+                    self.round_n.append(bent if piece.cull else np.where(away[on][:, None, None], -bent, bent))
             self.round_no.append(row)
         self.round_no = np.concatenate(self.round_no) if self.round_no else np.zeros(0, np.int32)
         rgb = np.concatenate(colours) if colours else np.zeros((0, 3), np.uint32)
@@ -174,7 +200,7 @@ class _Layer:
         self.colours = np.concatenate([under.colours, mine]) if under else mine
         self.owners = np.concatenate([under.owners, own]) if under else own
         if tris:
-            zbuffer.fill(self.buffer, w, h, np.concatenate(tris), first, np.concatenate(bias))
+            zbuffer.fill(self.buffer, w, h, np.concatenate(tris), first, np.concatenate(bias), picked=True)
 
     def fits(self, items: list[_Item], camera: _Camera) -> bool:
         return self.key == camera.key and len(items) == len(self.items) and all(a.same(b) for a, b in zip(items, self.items))
@@ -306,8 +332,8 @@ class _Mesh:
         self.source = part.mesh  # what it was made from: another list, another shape
         if part.fix:  # a bolt, and its nut that is put on from the other side
             self.pieces = [_MeshPiece(t, False) for t in fixings.pieces(part) if len(t)]
-            for piece in self.pieces[1:]:
-                piece.other_side = True
+            for n, piece in enumerate(self.pieces):
+                piece.fastener, piece.other_side = True, n > 0
         elif part.shape == "mesh":
             self.pieces = [_MeshPiece(part.mesh, bool(getattr(part, "cull", False)))]
         else:
@@ -316,6 +342,11 @@ class _Mesh:
         self.hi = np.max([c.hi for c in self.pieces], axis=0)
         self.centre = (self.lo + self.hi) / 2
         self.faces = int(sum(c.count for c in self.pieces))
+
+
+def prepare(model: AssemblyModel) -> dict[str, _Mesh]:
+    """The shapes of a model ready to be drawn. For a worker thread: a big model takes seconds."""
+    return {p.id: _Mesh(p) for p in model.parts}
 
 
 class Assembly3DView(QWidget):
@@ -327,13 +358,14 @@ class Assembly3DView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(QSize(420, 320))
+        self.setMinimumSize(QSize(420, 200))  # a laptop at 125 %: the slider and the ticks below must fit as well
         self.setMouseTracking(False)
         self.setFocusPolicy(Qt.StrongFocus)
         self.model: AssemblyModel | None = None
         self.yaw, self.pitch = VIEWS["iso"]
         self.zoom = 0.2  # pixels per mm
         self.target = np.zeros(3)  # the point of the model in the middle of the picture
+        self._fitted: tuple | None = None  # what was made to fit last: (its box, margin, the zoom and the target that gave)
         self.explode = 0.0  # 0 = assembled … 1 = every part at its waiting position
         self.step: int | None = None  # None = the whole assembly · n = parts up to step n, those of n highlighted
         self.show_labels = True
@@ -384,15 +416,17 @@ class Assembly3DView(QWidget):
         self._solo_timer.timeout.connect(self._solo_tick)
 
     # ---- model ------------------------------------------------------------
-    def set_model(self, model: AssemblyModel | None, keep_view: bool = False) -> None:
+    def set_model(self, model: AssemblyModel | None, keep_view: bool = False, ready: dict[str, _Mesh] | None = None) -> None:
+        """`ready`: from `prepare`."""
         self.model = model
-        self._meshes = {p.id: _Mesh(p) for p in model.parts} if model else {}
+        ready = ready or {}
+        self._meshes = {p.id: ready[p.id] if p.id in ready and ready[p.id].source is p.mesh else _Mesh(p) for p in model.parts} if model else {}
         self._details = {}
         self._layers, self._picture, self._picture_kept = {}, None, None
         self.focus, self.picked_line, self._kept, self._sig, self._hidden = set(), 0, {}, None, {}
         self.stop_part()
         self.selected = ""
-        if not keep_view:
+        if not keep_view or self._untouched():  # the sizes of the job may have changed
             self.fit()
         self.update()
 
@@ -446,14 +480,31 @@ class Assembly3DView(QWidget):
             return
         lo = np.min([self._meshes[p.id].lo for p in parts], axis=0)
         hi = np.max([self._meshes[p.id].hi for p in parts], axis=0)
+        self._fit_box(lo, hi, margin, size or (max(self.width(), 200), max(self.height(), 150)))
+        if size is None:
+            self._fitted = (lo, hi, margin, self.zoom, self.target)
+        self.update()
+
+    def _fit_box(self, lo: np.ndarray, hi: np.ndarray, margin: float, size: tuple[int, int]) -> None:
         corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         r, u, _d = self._basis()
         sx, sy = corners @ r, corners @ u
-        w, h = size or (max(self.width(), 200), max(self.height(), 150))
         span_x, span_y = max(sx.max() - sx.min(), 1.0), max(sy.max() - sy.min(), 1.0)
-        self.zoom = margin * min(w / span_x, h / span_y)
+        self.zoom = margin * min(size[0] / span_x, size[1] / span_y)
         self.target = (lo + hi) / 2
-        self.update()
+
+    def _untouched(self) -> bool:
+        """Still as `fit` left it: the user has not zoomed or moved the picture since."""
+        return bool(self._fitted) and self.zoom == self._fitted[3] and self.target is self._fitted[4]
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        """What was made to fit still fits when the picture gets another size (the window, a step with more to say) – unless
+        the user has zoomed or moved it since."""
+        super().resizeEvent(event)
+        if self._untouched():
+            lo, hi, margin = self._fitted[:3]
+            self._fit_box(lo, hi, margin, (max(self.width(), 200), max(self.height(), 150)))
+            self._fitted = (lo, hi, margin, self.zoom, self.target)
 
     def zoom_to(self, part_ids: list[str]) -> None:
         parts = [p for p in (self.model.parts if self.model else []) if p.id in part_ids]
@@ -602,14 +653,14 @@ class Assembly3DView(QWidget):
             return ""
         if p.step == 0:
             now = self._now()
-            return "" if now is not None and now.phase.startswith("จิ๊ก –") else "ref"  # work on the jig: no vehicle there
+            return "" if now is not None and "จิ๊ก" in now.phase else "ref"  # work on the jig: no vehicle there
         if self.step is None:
             return "normal"
         if p.step < self.step:
             now = self._now()
-            if now is not None and now.without and self.model.phase_of(p) == now.without:
+            if now is not None and now.without and now.without in (self.model.phase_of(p), p.group):
                 return "ghost" if self.ghost_later else ""  # not here yet: the body is still on its jig
-            if now is not None and now.brings and self._anim and self.model.phase_of(p) == now.brings:
+            if now is not None and now.brings and self._anim and now.brings in (self.model.phase_of(p), p.group):
                 return "brought"
             return "done"
         if p.step == self.step:
@@ -645,6 +696,8 @@ class Assembly3DView(QWidget):
         f = self.explode
         if state == "brought":  # it comes down in one piece, at the pace of the parts of the step
             t = self._anim
+            if self._now() is not None and self._now().brings == p.group:
+                return np.array(p.explode, dtype=float) * max(f, t * t * (3 - 2 * t))
             return np.array(p.explode, dtype=float) * f + np.array([0.0, 0.0, BRING]) * (t * t * (3 - 2 * t))
         if state == "current":
             t = self._turn(p)
@@ -712,7 +765,7 @@ class Assembly3DView(QWidget):
                 # in on it: a row of bolts seen from near must not be a row of boxes
                 mesh = self._details.get(p.id) or self._details.setdefault(p.id, _Mesh(p.detailed()))
                 self.detailed.add(p.id)
-            colour, shine, metal = surface.material(p) if self.real_colours else (p.color, 0.2, 0.0)
+            colour, shine, metal = surface.material(p, paint=self.model.paint) if self.real_colours else (p.color, 0.2, 0.0)
             base = QColor(colour)
             if state == "current":
                 base, metal = QColor(CURRENT), 0.0
@@ -769,8 +822,9 @@ class Assembly3DView(QWidget):
         dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0  # a screen at 125 %: its real pixels
         busy = self._moving or bool(flying) or (self._settling.isActive() and not self._static)
         smooth = 2 if not busy and dpr < 2 and self.face_total() <= SMOOTH_FACES else 1
-        scale = dpr * smooth
-        width, height = math.ceil(w * dpr) * smooth, math.ceil(h * dpr) * smooth
+        # … and a big one that is being turned a little coarser: the hand needs a quick picture, the eye a sharp one at rest
+        scale = dpr * (0.65 if busy and self._moving and self.face_total() > QUICK_FACES else smooth)
+        width, height = math.ceil(w * scale), math.ceil(h * scale)
         camera = _Camera(r, u, d, light, self.target.copy(), self.zoom, width, height, scale, busy)
         camera.cx, camera.cy = w * scale / 2, h * scale / 2
 

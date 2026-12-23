@@ -87,6 +87,7 @@ class Part3D:
     detail: list = field(default_factory=list)  # a small part drawn as a box to save faces: its real shape (a mesh),
     #                                             shown when the part is looked at by itself or is the selected one
     fix: dict = field(default_factory=dict)  # a fastening point read from the holes (core.fixings), not a part of the file
+    look: str = ""  # what it is made of (a key of surface.MATERIALS), told by the kind of body it belongs to
     turn: int = 0  # inside its step: 0 is fitted first; the bolts come when all the rest is there
     level: str = ""  # the designer's level, taken from another file of the same assembly (adopt_groups)
     file_group: str = ""  # the group before the 13 steps gave the part the group the technician reads …
@@ -150,8 +151,9 @@ class Step:
     no_parts: bool = False  # a step of work or checking that fits no new part (it is not a mistake that it is empty)
     phase: str = ""  # the part of the work the step belongs to: 'งานบนจิ๊ก' · 'ยกขึ้นรถ' · 'งานบนรถ'
     items: list = field(default_factory=list)  # bought-in items with no CAD shape: [{'name': …, 'qty': 2 or ''}]
-    without: str = ""  # a phase whose parts are somewhere else during this step (the body still on its jig): not shown
-    brings: str = ""  # a phase whose parts come with this step in one piece (the body lowered onto the sub-frame)
+    without: str = ""  # a phase, or a group, whose parts are somewhere else during this step (the body still on its jig)
+    brings: str = ""  # a phase whose parts come with this step in one piece (the body lowered onto the sub-frame), or a
+    #                   group whose parts do, each the way it goes in (the leaves of the doors)
     media: list = field(default_factory=list)  # videos / photos of the real work of this step: paths, kept where they are
 
     @classmethod
@@ -179,6 +181,7 @@ class AssemblyModel:
     note: str = ""
     photos: dict = field(default_factory=dict)  # part name → a photo of the real part (JPEG, base64) for its detail card
     drawing_files: dict = field(default_factory=dict)  # 2D drawing name → a PDF / picture of it exported from the CAD
+    paint: str = ""  # the colour the body is painted in, '#RRGGBB' ('' = white, as RRS paints)
 
     def groups(self) -> list[str]:
         out: list[str] = []
@@ -268,6 +271,7 @@ class AssemblyModel:
                 "steps": [asdict(s) for s in self.steps],
                 # the triangles go in as they are: asdict would copy every corner of half a million of them
                 "parts": [{**asdict(replace(p, mesh=[], detail=[])), "mesh": [] if p.fix else p.mesh, "detail": p.detail} for p in self.parts],
+                **({"paint": self.paint} if self.paint else {}),
                 **({"photos": self.photos} if self.photos else {}),
                 **({"drawing_files": self.drawing_files} if self.drawing_files else {})}
 
@@ -285,7 +289,7 @@ class AssemblyModel:
         return cls(str(d.get("name", "")), parts,
                    [Step.from_dict(s) for s in d.get("steps", [])], str(d.get("source", "file")), str(d.get("note", "")),
                    {str(k): str(v) for k, v in (d.get("photos") or {}).items()},
-                   {str(k): str(v) for k, v in (d.get("drawing_files") or {}).items()})
+                   {str(k): str(v) for k, v in (d.get("drawing_files") or {}).items()}, str(d.get("paint", "")))
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), ensure_ascii=False), encoding="utf-8")
@@ -621,7 +625,28 @@ class Sorting:
     units: dict = field(default_factory=dict)  # the name of a product of several bodies → its `Known.file`
 
 
-TRAY_SORTING = Sorting(TRAY_NAMED, TRAY_RULES, TRAY_OTHER, FASTENER_GROUPS)
+# The parts of 'พื้นเรียบ Ford.stp' that the designer left without a telling name, looked at one by one where they are
+# (23 Dec 2026; for RRS to confirm)
+TRAY_KNOWN = tuple(Known(*row) for row in (
+    ("พื้น ซ้าย2", (86, 99, 2670), "คานข้างกรอบพื้น", "โครงตัวบน", 2), ("part5^พื้นเรีบบ champ", (77, 109, 1954), "คานขวางใต้พื้น", "โครงตัวบน", 2),
+    *((f"part8^พื้นเรีบบ champ{tail}", (75.5, 110.3, length), "คานซอยกลางใต้พื้น", "โครงตัวบน", 2)
+      for tail, length in (("", 485.5), (" หน้า", 124.9), (" หลัง", 202.6), ("3", 671.7), ("4", 454.7))),
+    ("part015", (45, 167, 177), "ขารับโครงในขาเต้า", "รองขาเต้า", 4), ("part020", (45, 142, 177), "ขารับโครงในขาเต้า (ตัวหน้า)", "รองขาเต้า", 4),
+    ("part016", (41, 66, 113), "แผ่นปิดหน้าขาเต้า", "รองขาเต้า", 4), ("part017", (4, 136, 208), "ถาดช่องตะขอผูกรัดใต้พื้น", "ช่องตะขอผูกรัด", 4),
+    ("ท้าย", (180, 184, 244), "แผ่นมุมท้ายใต้พื้น (โลโก้ RRS)", "แผ่นมุมใต้พื้น", 4), ("ท้าย2", (191, 247, 250), "แผ่นมุมหน้าใต้พื้น (ช่องเหยียบ)", "แผ่นมุมใต้พื้น", 4),
+    ("layer0000", (74, 861, 1960), "โครงกันหัว", "ตะแกรงกันหัว", 7), ("layer0000", (7, 37, 74), "แผ่นฐานเสาโครงกันหัว", "ตะแกรงกันหัว", 7),
+    ("part002", (25, 25, 534), "เสาตั้งกลางตะแกรงกันหัว", "ตะแกรงกันหัว", 7), ("part002", (3, 25, 80), "แผ่นยึดปลายเสาตั้งกลาง", "ตะแกรงกันหัว", 7),
+    ("part003", (25, 325, 536), "เสาเฉียงตะแกรงกันหัว", "ตะแกรงกันหัว", 7), ("part003", (3, 25, 84), "แผ่นยึดปลายเสาเฉียง", "ตะแกรงกันหัว", 7),
+    ("part004", (37, 50, 2584.5), "แผ่นยึดคอกกับขอบบนฝาข้าง", "คอกเสริม (รางพับ)", 8), ("part023", (38.6, 51, 2581), "แผ่นยึดคอกกับขอบบนฝาข้าง", "คอกเสริม (รางพับ)", 8),
+    ("part006", (37, 50, 1859), "แผ่นยึดคอกกับขอบบนฝาท้าย", "คอกเสริม (รางพับ)", 8), ("part005", (1.2, 346, 1853), "แผ่นเจาะรูคอกท้าย", "คอกเสริม (รางพับ)", 8),
+    ("part007", (20, 20, 95), "สลักเสียบมุมคอก", "คอกเสริม (รางพับ)", 8), ("part014", (20, 28, 34), "หูสลักมุมคอก ตัวล่าง", "คอกเสริม (รางพับ)", 8),
+    ("part025", (20, 28, 34.6), "หูสลักมุมคอก ตัวบน", "คอกเสริม (รางพับ)", 8),
+    ("part009", (68, 120, 298), "แผ่นกลอนมุมฝาท้าย", "กลอนฝาข้าง / ฝาท้าย", 8), ("ล้อ", (68, 120, 298), "แผ่นกลอนมุมฝาท้าย", "กลอนฝาข้าง / ฝาท้าย", 8),
+    ("part011", (59, 126, 285), "แผ่นกลอนมุมหน้าฝาข้าง", "กลอนฝาข้าง / ฝาท้าย", 8), ("part026", (16, 84, 162), "มือจับกลอนฝา", "กลอนฝาข้าง / ฝาท้าย", 8),
+    ("part001", (81, 855.5, 1797), "เสาโรบาท้าย", "โรบาหลัง", 9), ("part024", (4, 124, 130), "แผ่นรองใต้พื้นของโรบาหลัง", "โรบาหลัง", 9),
+    ("part018", (75, 172, 433), "กรอบรองไฟท้าย", "กล่องหลัง", 12), ("part022", (49, 146, 290), "ฝาครอบโคมไฟท้าย Ford", FORD_GROUP, 12),
+))
+TRAY_SORTING = Sorting(TRAY_NAMED, TRAY_RULES, TRAY_OTHER, FASTENER_GROUPS, known=TRAY_KNOWN)
 
 
 def tray_step_of(group: str) -> int:
@@ -705,6 +730,20 @@ def known_part(sorting: Sorting, p: Part3D) -> Known | None:
     size = sorted(hi[i] - lo[i] for i in range(3))
     near = [k for k in rows if all(abs(a - b) <= max(2.5, 0.01 * b) for a, b in zip(size, k.size))]
     return min(near, key=lambda k: math.dist(size, k.size), default=None)  # the two halves of a clamp are 1 mm apart
+
+
+def _name_known(model: AssemblyModel, sorting: Sorting, parts: list[Part3D], base: dict[str, str]) -> set[str]:
+    """The parts whose name in the file says nothing get the name of what they are (see Known). Returns their ids. Every
+    part is back in the group of its file: that and the name tell the side."""
+    fresh = set()
+    for p in parts:
+        p.group = base[p.id]
+        known = known_part(sorting, p)
+        if known and IN_FILE not in p.note:  # a name the user gives later stays
+            p.note = f"{p.note} · {IN_FILE}{p.name}".strip(" ·")
+            rename_part(model, p, known.name + ("_Mirror" if MIRROR.search(p.name) else ""))
+            fresh.add(p.id)
+    return fresh
 
 
 def tray_steps(model: AssemblyModel, levels: dict[str, str] | None = None,
@@ -898,9 +937,8 @@ def apply_tray_sequence(model: AssemblyModel, job=None, explode: bool = True,
     if tidy:
         sorted_parts = [p for p in model.parts if p.id in found]
         base = {p.id: _base_group(p) for p in sorted_parts}
-        for p in sorted_parts:
-            p.group = base[p.id]  # the sides are told from what the file calls a part and its sub-assembly …
-        tidy_names(model, rear)
+        fresh = _name_known(model, TRAY_SORTING, sorted_parts, base)  # the sides are told from what the file calls a part …
+        tidy_names(model, rear, fresh)
         for p in sorted_parts:  # … and only then does the part get the group the technician reads
             p.file_group, p.group, p.auto_group = base[p.id], found[p.id][1], found[p.id][1]
     where: dict[str, dict[int, int]] = {}
@@ -1256,10 +1294,12 @@ TYRE = ("LT275/70R18", 421.0, 137.5, 229.0)  # BEMM 5.1.3: the tyre, its radius 
 TYRE_LOADED = 400.0  # mm from the middle of the wheel to the ground with the vehicle standing on it (about 95 %)
 
 
-def _wheel_meshes(x: float, y: float, z: float, side: int) -> dict[str, list]:
-    """A rear wheel standing on the ground, outside towards `side`: the tyre with its walls, flat where it stands, and
-    the 18 inch rim with its dish, hub and eight nuts. As a plain disc it looked far bigger than it is."""
-    _size, radius, half, rim = TYRE
+def wheel_meshes(x: float, y: float, z: float, side: int, radius: float = TYRE[1], half: float = TYRE[2], rim: float = TYRE[3],
+                 ground: float | None = None, nuts: int = 8) -> tuple[list, list]:
+    """(the tyre with its walls, the steel rim with its dish, hub and nuts) of a wheel with its middle there, outside
+    towards `side`. `ground`: it stands on it and is flat there. As a plain disc a wheel looks far bigger than it is."""
+    def deep(r: float) -> float:  # the profile is that of the Ranger's wheel, stretched to this one
+        return rim + (r - TYRE[3]) * (radius - rim) / (TYRE[1] - TYRE[3]) if r >= TYRE[3] else r * rim / TYRE[3]
 
     def turned(profile: list[tuple[float, float]], sides: int = 64, at=(0.0, 0.0)) -> list:
         """A profile (towards the outside, radius) turned round the axle, or round a point of the wheel."""
@@ -1267,28 +1307,30 @@ def _wheel_meshes(x: float, y: float, z: float, side: int) -> dict[str, list]:
         for (w0, r0), (w1, r1) in zip(profile, profile[1:]):
             for k in range(sides):
                 a, b = 2 * math.pi * k / sides, 2 * math.pi * (k + 1) / sides
-                p, q, s, t = ([x + at[0] + r * math.cos(c), y + side * w, z + at[1] + r * math.sin(c)]
+                p, q, s, t = ([x + at[0] + r * math.cos(c), y + side * w * half / TYRE[2], z + at[1] + r * math.sin(c)]
                               for w, r, c in ((w0, r0, a), (w1, r1, a), (w1, r1, b), (w0, r0, b)))
                 out += [[p, q, s]] if r0 < 1e-6 else [[p, q, t]] if r1 < 1e-6 else [[p, q, s], [p, s, t]]
         return out
 
-    wall = [(half - 38, rim), (half - 14, rim + 22), (half - 2, rim + 70), (half, rim + 100), (half - 7, radius - 48), (half - 20, radius - 17),
-            (half - 38, radius - 4)]
-    tyre = turned([(-w, r) for w, r in wall] + [(0.0, radius)] + wall[::-1])
-    ground = z - TYRE_LOADED
-    tyre = [[[a, b, max(c, ground)] for a, b, c in f] for f in tyre]
-    lip = half - 38
-    dish = turned([(-lip, rim), (-lip, rim - 14), (lip - 60, rim - 22), (lip, rim - 14), (lip, rim)]) + turned(
-        [(lip - 60, rim - 22), (lip - 45, 178), (lip - 20, 150), (lip - 20, 92), (lip - 4, 84), (lip + 6, 62), (lip + 6, 0)])
-    for k in range(8):
-        a = 2 * math.pi * (k + 0.5) / 8
-        dish += turned([(lip - 20, 13), (lip - 2, 13), (lip, 0)], 10, (116 * math.cos(a), 116 * math.sin(a)))
-    return {f"ล้อหลัง – ยาง {_size}": [tyre, "#33363B"], "ล้อหลัง – กระทะ 18 นิ้ว": [dish, "#D3D7DB"]}
+    full, rim_, big = TYRE[2], TYRE[3], TYRE[1]
+    wall = [(full - 38, rim_), (full - 14, rim_ + 22), (full - 2, rim_ + 70), (full, rim_ + 100), (full - 7, big - 48), (full - 20, big - 17), (full - 38, big - 4)]
+    tyre = turned([(w, deep(r)) for w, r in [(-w, r) for w, r in wall] + [(0.0, big)] + wall[::-1]])
+    if ground is not None:
+        tyre = [[[a, b, max(c, ground)] for a, b, c in f] for f in tyre]
+    lip = full - 38
+    dish = turned([(w, deep(r)) for w, r in ((-lip, rim_), (-lip, rim_ - 14), (lip - 60, rim_ - 22), (lip, rim_ - 14), (lip, rim_))]) + turned(
+        [(w, deep(r)) for w, r in ((lip - 60, rim_ - 22), (lip - 45, 178), (lip - 20, 150), (lip - 20, 92), (lip - 4, 84), (lip + 6, 62), (lip + 6, 0))])
+    scale = rim / rim_
+    for k in range(nuts):
+        a = 2 * math.pi * (k + 0.5) / nuts
+        dish += turned([(lip - 20, 13 * scale), (lip - 2, 13 * scale), (lip, 0)], 10, (116 * scale * math.cos(a), 116 * scale * math.sin(a)))
+    return tyre, dish
 
 
 def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
     """The chassis under an imported dump body, for the position only: Ford's mounts are where the body's own brackets
     are (`feet`), so they tell where the rails, the rear axle and the back of the cab must be (BEMM 5.1.4, 1.11.1)."""
+    from . import samples
     from .install_manual import CABS, VEHICLE as FORD
 
     model.parts = [p for p in model.parts if not (p.group == REF_GROUP and p.id.startswith("ford"))]
@@ -1317,9 +1359,11 @@ def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
                                   color=color, step=0, note=note, **kw))
 
     for side in (-1, 1):
-        add("แชสซีรถ (รางข้าง)", "box", (end - front + 300, 70, 160), (front - 300, mid + side * rail - 35, top - 160))
-        for name, (mesh, color) in _wheel_meshes(axle, mid + side * FORD.track / 2, top + 12 - cab.pad_height_mro + TYRE_LOADED, side).items():
-            add(name, "mesh", (), (), color, mesh=mesh)
+        add("แชสซีรถ (รางข้าง)", "mesh", (), (), mesh=samples.rail_shape(front - 300, mid + side * rail - 35, top - 160, end - front + 300, 160, side), cull=True)
+        middle = top + 12 - cab.pad_height_mro + TYRE_LOADED
+        tyre, rim = wheel_meshes(axle, mid + side * FORD.track / 2, middle, side, ground=middle - TYRE_LOADED)
+        add(f"ล้อหลัง – ยาง {TYRE[0]}", "mesh", (), (), "#33363B", mesh=tyre, look="ยาง")
+        add("ล้อหลัง – กระทะ 18 นิ้ว", "mesh", (), (), "#D3D7DB", mesh=rim, look="เงิน")
         for pair in at:
             for p in pair:
                 (x0, y0, z0), (x1, y1, _z1) = p.bounds()
@@ -1327,7 +1371,8 @@ def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
                     inner = mid + side * (rail + 35)
                     outer = y1 if side > 0 else y0
                     add("แท่นยึดบนแชสซี", "box", (x1 - x0 + 20, abs(outer - inner), 10), (x0 - 10, min(inner, outer), z0 - 10), "#7C8894")
-    add("ผนังหลังเก๋ง", "box", (30, 1850, 1130), (front - 30, mid - 925, top))
+    for name, mesh, color in samples.cab_back(front, mid, top, top + 1130):
+        add(name, "mesh", (), (), color, mesh=mesh, cull=True)
     return True
 
 
@@ -1358,14 +1403,7 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
     if tidy:
         sorted_parts = [p for p in model.parts if p.id in found]
         base = {p.id: _base_group(p) for p in sorted_parts}
-        fresh = set()
-        for p in sorted_parts:
-            p.group = base[p.id]
-            known = known_part(DUMP_SORTING, p)
-            if known and IN_FILE not in p.note:  # a name the user gives later stays
-                p.note = f"{p.note} · {IN_FILE}{p.name}".strip(" ·")
-                rename_part(model, p, known.name + ("_Mirror" if MIRROR.search(p.name) else ""))
-                fresh.add(p.id)
+        fresh = _name_known(model, DUMP_SORTING, sorted_parts, base)
         tidy_names(model, rear, fresh)
         for p in sorted_parts:
             p.file_group, p.group, p.auto_group = base[p.id], found[p.id][1], found[p.id][1]
@@ -1667,7 +1705,7 @@ def build_box(job) -> AssemblyModel:
 
 
 SAMPLE_NOTE = ("โมเดลตัวอย่างสร้างจากขนาดในงาน เพื่อแสดงลำดับและตำแหน่งประกอบ – หน้าตัดเหล็ก จำนวนคาน ตำแหน่งแท่นยึด "
-               "ไม่ใช่แบบผลิตจริงของ RRS · นำเข้าโมเดลจริง (OBJ/STL จาก CAD) เพื่อใช้งานจริง")
+               "ไม่ใช่แบบผลิตจริงของ RRS · นำเข้าโมเดลจริง (STEP จาก CAD ละเอียดที่สุด) เพื่อใช้งานจริง")
 
 
 def _torque_text(job) -> str:
@@ -1797,8 +1835,35 @@ def fixing_rows(model: AssemblyModel, part: Part3D) -> list[tuple[str, str]]:
 
 
 def build_for_job(job) -> AssemblyModel | None:
+    """The sample model of the job's product: its parts as they are made in a workshop (see `samples`)."""
+    from . import samples, sequences
+
     kind = job.product_spec.kind
-    return build_tray(job) if kind == "tray" else build_box(job) if kind == "box" else None
+    if why_no_model(job):
+        return None
+    if kind == "trailer":
+        model = samples.build_trailer(job)
+    elif kind in ("tray", "box"):
+        model = build_tray(job) if kind == "tray" else build_box(job)
+        samples.detail(model, job)
+    else:
+        return None
+    for n, step in enumerate(model.steps, 1):
+        step.no_parts = not model.parts_of_step(n)
+    sequences.fit_ways(model)
+    return model
+
+
+def why_no_model(job) -> str:
+    """Why the job has no sample model ('' = it has one)."""
+    kind = job.product_spec.kind
+    if kind not in ("tray", "box", "trailer"):
+        return f"{job.product_spec.name}ยังไม่มีโมเดลตัวอย่าง – นำเข้าแบบจริงจาก CAD (STEP / IGES ละเอียดที่สุด หรือ OBJ / STL)"
+    least = {"ยาว": (job.body_length, 600), "กว้าง": (job.body_width, 800)}
+    if kind != "tray":
+        least["สูง"] = (job.body_height, 500)
+    small = [f"{name} {float(size):,.0f} (อย่างน้อย {low})" for name, (size, low) in least.items() if float(size or 0) < low]
+    return "ขนาดตัวถังในแท็บ “ข้อมูลงาน” ยังไม่ครบหรือเล็กเกินไป: " + " · ".join(small) + " มม. – แก้ขนาดแล้วโมเดลตัวอย่างจะขึ้นเอง" if small else ""
 
 
 # --------------------------------------------------------------------------- printable

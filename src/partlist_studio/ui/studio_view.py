@@ -34,6 +34,9 @@ FAMILY = "Tahoma"
 INK, BLUE, AMBER = QColor("#1E2A3A"), QColor("#1F5FA8"), QColor("#C46A00")
 
 
+MOST_LINES = 24  # more than so many lines under a saved picture nobody reads
+
+
 class Darkroom(QObject):
     """Has one picture made at a time in a worker thread; what was asked for meanwhile waits, and only the last of it is
     made (someone who taps through the parts wants the one that is open now)."""
@@ -204,7 +207,9 @@ def with_list(pixmap: QPixmap, scene: pictures.Scene) -> QPixmap:
     title.setBold(True)
     text.setPixelSize(round(17 * unit))
     width = pixmap.width() - 40 * unit
-    lines = [(f"{no}   " if no else "") + words.replace("\n", "\n      " if no else "\n") for no, words, _id in scene.lines]
+    lines = [(f"{no}   " if no else "") + words.replace("\n", "\n      " if no else "\n") for no, words, _id in scene.lines[:MOST_LINES]]
+    if len(scene.lines) > MOST_LINES:
+        lines.append(f"… อีก {len(scene.lines) - MOST_LINES} รายการ – ดูในตารางน็อต โบลต์ (Excel)")
     if scene.waiting:
         lines.append(pictures.TO_CONFIRM)
     metrics = QFontMetricsF(text)
@@ -339,9 +344,17 @@ class StudioDialog(QDialog):
         self._point = part_id if part.fix else ""
         self._show(lambda: pictures.of_part(self.model, part), keep, part.name)
 
-    def show_view(self, parts: list, yaw: float, pitch: float, title: str) -> None:
+    def show_view(self, parts: list, yaw: float, pitch: float, title: str, paint: str = "", step: int = 0) -> None:
+        """What the 3D view shows; beside it the bolts of the `step`."""
         self._point = ""
-        self._show(lambda: pictures.of_view(parts, yaw, pitch, title), False, title)
+        shown = {p.id for p, _off in parts}
+
+        def scene() -> pictures.Scene:
+            s = pictures.of_view(parts, yaw, pitch, title, paint)
+            s.lines = pictures.lines_of_step(self.model, step, shown)
+            return s
+
+        self._show(scene, False, title)
 
     def _show(self, make, keep: bool, title: str, turn: float = 0.0) -> None:
         if keep and self._make is not None:
@@ -388,7 +401,7 @@ class StudioDialog(QDialog):
                 item.setForeground(AMBER)
             self.list.addItem(item)
         if not lines and self.scene is not None and not self.bar.isVisible():
-            self.list.addItem("ไม่มีจุดยึดที่อ่านได้จากรูในแบบของชิ้นนี้")
+            self.list.addItem("ไม่มีจุดยึดที่อ่านได้จากรูในแบบของชิ้นในภาพนี้")
 
     def _ask_buttons(self) -> None:
         self.back_btn.setEnabled(bool(self._back))

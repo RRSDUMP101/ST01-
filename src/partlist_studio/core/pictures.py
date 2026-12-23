@@ -68,7 +68,7 @@ def of_part(model: AssemblyModel, part: Part3D) -> Scene:
     real = part.detailed()
     tri = shapes.tri(real)
     found = fixings.lines(model, part=part)
-    scene = Scene(part.name, [studio.Solid(tri, surface.material_name(part))])
+    scene = Scene(part.name, [studio.Solid(tri, surface.material_name(part, paint=model.paint))])
     lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
     heads = np.zeros(3)
     few = sum(len(points) for _fix, points in found) <= 16
@@ -155,7 +155,7 @@ def of_point(model: AssemblyModel, point: Part3D) -> Scene:
     where = []
     for _place, q, t, face in sheets:
         move = along * shift
-        scene.solids += [studio.Solid(t + move, surface.material_name(q)), studio.Solid(face + move, "รอยตัด")]
+        scene.solids += [studio.Solid(t + move, surface.material_name(q, paint=model.paint)), studio.Solid(face + move, "รอยตัด")]
         corner = np.where(np.arange(3) == ahead, 0.0, 1.0) * half * np.array((0.0, -0.55, 0.9) if ahead == 0 else (0.75, -0.75, 0.0))
         mid = along * ((t.reshape(-1, 3) @ along).max() + (t.reshape(-1, 3) @ along).min()) / 2
         where.append(Mark(fixings.plain_name(q.name), tuple(corner + mid + move)))
@@ -181,7 +181,18 @@ def _uneven(ahead: int) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- what the 3D view shows
-def of_view(parts: list[tuple[Part3D, np.ndarray]], yaw: float, pitch: float, title: str = "") -> Scene:
+def lines_of_step(model: AssemblyModel, step: int, shown: set[str]) -> list[tuple]:
+    """The list beside the picture of a step: the bolts to be put in there, as far as they are in the picture. Beside a
+    picture of the whole body: how many there are, and where to find them."""
+    found = [(fix, [p for p in points if p.id in shown]) for fix, points in fixings.lines(model, step=step or None)]
+    found = [(fix, points) for fix, points in found if points]
+    if step or not found:
+        return [(0, line_text(fix, len(points)), points[0].id) for fix, points in found]
+    count = sum(len(points) for _fix, points in found)
+    return [(0, f"ทั้งคันมีจุดยึด {count:,} จุด {len(found):,} รายการ – เปิดขั้นประกอบแล้วถ่ายภาพของขั้นนั้นเพื่อดูรายการ หรือกด “ตารางน็อต โบลต์…”", None)]
+
+
+def of_view(parts: list[tuple[Part3D, np.ndarray]], yaw: float, pitch: float, title: str = "", paint: str = "") -> Scene:
     """The parts that are seen now, each with how far it is pulled off its place, from where the 3D view looks at them."""
     shapes = fitting.Shapes()
     solids = []
@@ -192,7 +203,7 @@ def of_view(parts: list[tuple[Part3D, np.ndarray]], yaw: float, pitch: float, ti
             continue
         tri = shapes.tri(p.detailed())
         if len(tri):
-            solids.append(studio.Solid(tri + off, surface.material_name(p)))
+            solids.append(studio.Solid(tri + off, surface.material_name(p, paint=paint)))
     scene = Scene(title, solids, yaw, pitch, floor=pitch > 2.0, waiting=any(p.fix and not p.fix["confirmed"] for p, _off in parts))
     if sum(len(s.tri) for s in solids) > 60_000:
         scene.lamps = 40

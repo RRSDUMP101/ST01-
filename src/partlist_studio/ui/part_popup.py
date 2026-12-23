@@ -289,7 +289,7 @@ class PartPopup(QFrame):
         if part is None:
             return
         points = [part] if part.fix else [p for p in fixings.fixings(model) if part.id in p.fix["holds"]]
-        key = (id(model), part.id, part.name, part.group, part.color, tuple((p.id, *fixings.key_of(p.fix)) for p in points))
+        key = (id(model), part.id, part.name, part.group, part.color, part.look, model.paint, tuple((p.id, *fixings.key_of(p.fix)) for p in points))
         self._shot_key = key
         if key in self._shots:
             self.studio.setText("")

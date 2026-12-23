@@ -14,12 +14,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QPlainTextEdit, QSlider, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import assembly3d as a3
-from ...core import cad_import
+from ...core import cad_import, fixings
 from ...core import install_manual as im
 from ...core import z3_model
 from ..assembly_view import Assembly3DView
 from ..part_popup import PartPopup, encode_photo
 from ..state import AppState
+from ..studio_view import StudioDialog
 from ..widgets import FlowLayout, button, fill, run_async, table
 
 PART_HEADERS = ["แสดง", "ชิ้นส่วน", "กลุ่ม", "ขั้น", "ขนาด", "Part No."]
@@ -165,6 +166,8 @@ class AssemblyTab(QWidget):
         self.popup.attach_photo.connect(lambda part_id: self.attach_photo(part_id))
         self.popup.remove_photo.connect(lambda part_id: self.attach_photo(part_id, remove=True))
         self.popup.open_drawing.connect(lambda part_id, change: self.open_drawing(part_id, change=change))
+        self.popup.open_studio.connect(self.open_studio)
+        self.studio: StudioDialog | None = None
         bar_box = QWidget()
         bar = FlowLayout(bar_box, h_spacing=6)  # wraps on a narrow window instead of making the page wider
         for text, name in (("ISO", "iso"), ("ISO 2", "iso2"), ("บน", "top"), ("หน้า", "front"), ("ท้าย", "rear"), ("ข้าง", "side")):
@@ -178,6 +181,9 @@ class AssemblyTab(QWidget):
             b = button(text, tooltip=tip)
             b.clicked.connect(slot)
             bar.addWidget(b)
+        self.studio_btn = button("ภาพเสมือนจริง…", "accent", "ถ่ายภาพจำลองเสมือนจริงของสิ่งที่เห็นในภาพ 3 มิติตอนนี้ (ขั้น มุม และกลุ่มที่เลือก) – บันทึกเป็นไฟล์ได้")
+        self.studio_btn.clicked.connect(lambda: self.open_studio_view())
+        bar.addWidget(self.studio_btn)
         lay.addWidget(bar_box)
         lay.addWidget(self.view, 1)
         bar = QHBoxLayout()
@@ -207,8 +213,16 @@ class AssemblyTab(QWidget):
         self.painted.setChecked(True)
         self.painted.setToolTip("กระบะขาว โครงดำ บานพับและสลักชุบซิงค์ ก้านสูบโครเมียม ตามงานจริงของ RRS\nไม่ติ๊ก = สีจากไฟล์แบบ")
         self.painted.toggled.connect(self._options_changed)
-        for c in (self.labels, self.ghost, self.vehicle, self.painted, self.detail_on):
+        self.bolts = QCheckBox("น็อต โบลต์ (แนะนำ)")
+        self.bolts.setToolTip("น็อต โบลต์ สกรู ที่แต่ละจุดต้องใช้ อ่านจากรูในแบบ – เป็นข้อเสนอ รอ RRS ยืนยัน\n"
+                              "แตะที่โบลต์ในภาพ = ดูใกล้ ๆ แก้ขนาด และยืนยัน")
+        self.bolts.setChecked(True)
+        self.bolts.clicked.connect(self._bolts_clicked)
+        for c in (self.labels, self.ghost, self.vehicle, self.painted, self.bolts, self.detail_on):
             opts.addWidget(c)
+        self.fix_btn = button("ตารางน็อต โบลต์…", tooltip="ตาราง Excel ของทุกจุดยึด ให้ RRS ตรวจและยืนยัน: ขนาด จำนวน แรงขัน รูในแบบ ข้อสังเกต และสรุปจำนวนที่ต้องซื้อ")
+        self.fix_btn.clicked.connect(lambda: self.export_fixings())
+        opts.addWidget(self.fix_btn)
         lay.addWidget(opt_box)
         hint = QLabel("ลากซ้าย = หมุน · ลากขวา / Shift+ลาก = เลื่อน · ล้อเมาส์ = ซูม · ดับเบิลคลิกชิ้น = ซูมเข้า")
         hint.setObjectName("Hint")
@@ -335,6 +349,7 @@ class AssemblyTab(QWidget):
     def set_model(self, model: a3.AssemblyModel | None, keep_step: bool = False) -> None:
         self.stop_play()
         self.popup.put_away()
+        self._close_studio()
         self.model = model
         self.step = min(self.step, len(model.steps)) if (model and keep_step) else 0
         self.view.hidden_groups, self.view.hidden_parts = set(), set()
@@ -370,7 +385,7 @@ class AssemblyTab(QWidget):
         self.groups.blockSignals(False)
 
     def _fill_parts(self) -> None:
-        parts = [p for p in (self.model.parts if self.model else []) if p.step > 0]
+        parts = [p for p in (self.model.parts if self.model else []) if p.step > 0 and (self.bolts.isChecked() or not p.fix)]
         self._loading = True
         fill(self.parts, [["", p.name, p.group, p.step, p.size, p.part_no] for p in parts], data=[p.id for p in parts])
         for r, p in enumerate(parts):
@@ -534,6 +549,93 @@ class AssemblyTab(QWidget):
                      | model.SelectionFlag.Rows)
         self.parts.scrollToItem(self.parts.item(row, 0))
 
+    # ---- nuts, bolts, screws ------------------------------------------------
+    def _bolts_clicked(self, on: bool) -> None:
+        if on and self.model and not fixings.fixings(self.model):
+            count = self.find_fixings()
+            if not count:
+                self.state.notify("อ่านจุดยึดจากแบบนี้ไม่ได้ – ต้องเป็นโมเดลจริงจาก CAD (STEP / IGES) ที่เจาะรูไว้ในแบบ")
+        self.popup.put_away()
+        self._fill_parts()
+        self._options_changed()
+
+    def find_fixings(self) -> int:
+        """Work out again which nuts, bolts and screws each point needs. What was confirmed or changed stays."""
+        if not self.model or not any(p.shape == "mesh" and p.mesh for p in self.model.parts):
+            return 0
+        count = fixings.find(self.model, self.get_job())
+        self._edited()
+        if count:
+            self.state.notify(f"พบจุดยึด {count} จุด จากรูในแบบ – ข้อเสนอ รอยืนยัน (แตะที่โบลต์ในภาพเพื่อดูและแก้)")
+        return count
+
+    def change_fixing(self, part_id: str, values: dict, all_same: bool) -> int:
+        part = self.model.part(part_id) if self.model else None
+        if part is None or not part.fix:
+            return 0
+        count = fixings.change(self.model, part, all_same=all_same, **values)
+        self._edited()
+        self._describe(part)
+        done = sum(p.fix["confirmed"] for p in fixings.fixings(self.model))
+        self.state.notify(f"{'ยืนยัน' if values['confirmed'] else 'แก้'} {part.name} แล้ว {count} จุด · ยืนยันแล้ว {done} / {len(fixings.fixings(self.model))} จุด"
+                          " – กด บันทึก… เพื่อเก็บลงไฟล์คู่มือประกอบ")
+        return count
+
+    def export_fixings(self, path: str = "") -> str:
+        """The list of all fastening points as a workbook for RRS to confirm."""
+        if not self.model or not (fixings.fixings(self.model) or self.find_fixings()):
+            self.state.notify("อ่านจุดยึดจากแบบนี้ไม่ได้ – ต้องเป็นโมเดลจริงจาก CAD (STEP / IGES) ที่เจาะรูไว้ในแบบ")
+            return ""
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "ตารางน็อต โบลต์ สกรู", f"จุดยึด_{self.get_job().job_no or 'ประกอบ'}.xlsx", "Excel (*.xlsx)")
+        if path:
+            try:
+                n = fixings.to_xlsx(self.model, path)
+            except OSError as e:
+                QMessageBox.warning(self, "ตารางน็อต โบลต์ สกรู", f"บันทึกไม่ได้ (ไฟล์เปิดอยู่ใน Excel?)\n\n{e}")
+                return ""
+            self.state.notify(f"บันทึก {Path(path).name} แล้ว ({n} รายการ) – ช่องสีเหลืองให้ใส่สเปกจริงของ RRS")
+        return path
+
+    # ---- simulated pictures -------------------------------------------------
+    def _studio_window(self) -> StudioDialog:
+        if self.studio is None:
+            self.studio = StudioDialog(self.window(), self.model)
+            self.studio.changed.connect(self.change_fixing)
+            self.studio.destroyed.connect(self._studio_gone)
+        return self.studio
+
+    def _studio_gone(self) -> None:
+        self.studio = None
+
+    def _close_studio(self) -> None:
+        window, self.studio = getattr(self, "studio", None), None
+        if window is not None:
+            window.destroyed.disconnect(self._studio_gone)
+            window.close()
+
+    def open_studio(self, part_id: str) -> None:
+        if self.model and self.model.part(part_id):
+            window = self._studio_window()
+            window.show_part(part_id)
+            window.show()
+            window.raise_()
+
+    def open_studio_view(self) -> bool:
+        """What the 3D view shows now, photographed."""
+        self.view.stop_part()
+        parts = self.view.shown_parts()
+        if not parts:
+            self.state.notify("ไม่มีชิ้นส่วนในภาพ")
+            return False
+        self.stop_play()
+        step = f"ขั้นที่ {self.step} – {self.model.steps[self.step - 1].title}" if self.step else self.model.name
+        window = self._studio_window()
+        window.show_view(parts, self.view.yaw, self.view.pitch, step)
+        window.show()
+        window.raise_()
+        return True
+
     # ---- the chosen parts ---------------------------------------------------
     def _edited(self, keep_rows: bool = True, keep_card: bool = False) -> None:
         """The model was changed by hand: it stops following the job, and the table and the picture show it.
@@ -542,6 +644,7 @@ class AssemblyTab(QWidget):
             self.popup.put_away()
         ids = {p.id for p in self.selected_parts()} if keep_rows else set()
         self.model.source = "file"
+        self.view.sync_parts()
         self._fill_groups()
         self._fill_parts()
         selection = self.parts.selectionModel()
@@ -625,6 +728,11 @@ class AssemblyTab(QWidget):
             self.view.hidden_groups.discard(a3.REF_GROUP)
         else:
             self.view.hidden_groups.add(a3.REF_GROUP)
+        chosen = self.groups.currentData()  # the group that is looked at by itself
+        if self.bolts.isChecked() and chosen in (None, fixings.GROUP):
+            self.view.hidden_groups.discard(fixings.GROUP)
+        else:
+            self.view.hidden_groups.add(fixings.GROUP)
         self.view.update()
 
     # ---- steps ------------------------------------------------------------
@@ -956,6 +1064,8 @@ class AssemblyTab(QWidget):
         unsorted = len(a3.dump_unsorted(self.model))
         imported = any(p.shape == "mesh" for p in self.model.parts)
         where = a3.apply_dump_sequence(self.model, self.get_job(), tidy=imported)
+        if imported:
+            fixings.find(self.model, self.get_job())
         self._remap_done({n: None for n in range(1, 200)})
         self.step = 0
         self._edited(keep_rows=False)
@@ -1164,19 +1274,21 @@ class AssemblyTab(QWidget):
                 return
             dump = a3.dump_sequence_fits(model) >= 3  # a hoist and a rear pivot: a dump body, not a flat tray
             fits = 0 if dump else a3.tray_sequence_fits(model)
-            unsorted, which = 0, ""
+            unsorted, which, points = 0, "", 0
             if dump:
                 unsorted = len(a3.dump_unsorted(model))
                 a3.apply_dump_sequence(model, self.get_job(), tidy=True)
+                points = fixings.find(model, self.get_job())
                 which = "ลำดับกระบะดั้มพ์ 15 ขั้น (ร่าง)"
             elif fits >= 4:  # the names are those of the parts of a flat tray: start from the 13 steps
                 unsorted = len(a3.tray_unsorted(model))
                 a3.apply_tray_sequence(model, self.get_job(), tidy=True)
                 which = "ลำดับกระบะพื้นเรียบ 13 ขั้น"
             self.set_model(model)
-            self.state.notify(f"นำเข้า {name}: {sum(p.step > 0 for p in model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
+            self.state.notify(f"นำเข้า {name}: {sum(p.step > 0 and not p.fix for p in model.parts)} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} ขั้น"
                               + (f" ({which} จัดตามชื่อชิ้นและกลุ่ม" if which else "")
                               + (f" · ยังไม่ได้จัด {unsorted} ชิ้น อยู่ที่ขั้น 4" if unsorted else "") + (")" if which else "")
+                              + (f" · จุดยึด {points} จุด (น็อต โบลต์ สกรู ที่เสนอ รอยืนยัน)" if points else "")
                               + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")
 
         def failed(message: str) -> None:

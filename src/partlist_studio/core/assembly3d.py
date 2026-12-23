@@ -86,6 +86,7 @@ class Part3D:
     cull: bool = False  # shape 'mesh': a closed skin whose faces all wind outwards – the view hides its back faces
     detail: list = field(default_factory=list)  # a small part drawn as a box to save faces: its real shape (a mesh),
     #                                             shown when the part is looked at by itself or is the selected one
+    fix: dict = field(default_factory=dict)  # a fastening point read from the holes (core.fixings), not a part of the file
     turn: int = 0  # inside its step: 0 is fitted first; the bolts come when all the rest is there
     level: str = ""  # the designer's level, taken from another file of the same assembly (adopt_groups)
     file_group: str = ""  # the group before the 13 steps gave the part the group the technician reads …
@@ -266,7 +267,7 @@ class AssemblyModel:
         return {"format": "rrs-assembly/1", "name": self.name, "source": self.source, "note": self.note,
                 "steps": [asdict(s) for s in self.steps],
                 # the triangles go in as they are: asdict would copy every corner of half a million of them
-                "parts": [{**asdict(replace(p, mesh=[], detail=[])), "mesh": p.mesh, "detail": p.detail} for p in self.parts],
+                "parts": [{**asdict(replace(p, mesh=[], detail=[])), "mesh": [] if p.fix else p.mesh, "detail": p.detail} for p in self.parts],
                 **({"photos": self.photos} if self.photos else {}),
                 **({"drawing_files": self.drawing_files} if self.drawing_files else {})}
 
@@ -274,7 +275,14 @@ class AssemblyModel:
     def from_dict(cls, d: dict) -> AssemblyModel:
         if not isinstance(d.get("parts"), list):
             raise ValueError("ไม่ใช่ไฟล์โมเดลประกอบ (ไม่มี parts)")
-        return cls(str(d.get("name", "")), [Part3D.from_dict(p) for p in d["parts"]],
+        parts = [Part3D.from_dict(p) for p in d["parts"]]
+        if any(p.fix for p in parts):  # their shape is not in the file: it follows from the bolt
+            from .fixings import refresh
+
+            for p in parts:
+                if p.fix:
+                    refresh(p)
+        return cls(str(d.get("name", "")), parts,
                    [Step.from_dict(s) for s in d.get("steps", [])], str(d.get("source", "file")), str(d.get("note", "")),
                    {str(k): str(v) for k, v in (d.get("photos") or {}).items()},
                    {str(k): str(v) for k, v in (d.get("drawing_files") or {}).items()})
@@ -842,6 +850,7 @@ def apply_tray_sequence(model: AssemblyModel, job=None, explode: bool = True,
     are fitted from. With `tidy` (a model from a CAD file) the parts also get the groups the technician reads and
     names without misspellings and '_Mirror'. Returns {group: the step most of its parts went to}."""
     levels = levels or {}
+    model.parts = [p for p in model.parts if not p.fix]  # the bolts read from the holes: found again in the new steps
     found = tray_steps(model, levels)
     for p in model.parts:
         if p.id in found:
@@ -1324,6 +1333,8 @@ def add_vehicle(model: AssemblyModel, feet: list[Part3D]) -> bool:
 
 def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, tidy: bool = False) -> dict[str, int]:
     """The 15 steps of a dump body put on a model, as apply_tray_sequence does for a flat tray."""
+    points = [p for p in model.parts if p.fix]  # the bolts read from the holes are no parts of the file to be sorted
+    model.parts = [p for p in model.parts if not p.fix]
     found = tray_steps(model, sorting=DUMP_SORTING)
     for p in model.parts:
         if p.id in found:
@@ -1361,8 +1372,9 @@ def apply_dump_sequence(model: AssemblyModel, job=None, explode: bool = True, ti
     if explode and real:
         _dump_ways(model, {p.id: found[p.id][1] for p in model.parts if p.id in found}, rear or 1.0)
     add_vehicle(model, [p for p in model.parts if p.id in found and found[p.id][1] == "ขายึดแชสซี"])
+    model.parts += points
     where: dict[str, dict[int, int]] = {}
-    for p in (p for p in model.parts if not p.id.startswith("ford")):
+    for p in (p for p in model.parts if not p.id.startswith("ford") and not p.fix):
         count = where.setdefault(p.group, {})
         count[p.step] = count.get(p.step, 0) + 1
     return {g: max(c, key=c.get) for g, c in where.items()}
@@ -1453,6 +1465,10 @@ def swap_up_axis(model: AssemblyModel) -> None:
             p.mesh = [[[x, -z, y] for x, y, z in f] for f in p.mesh]
             ex, ey, ez = p.explode
             p.explode = [ex, -ez, ey]
+        if p.fix:
+            for key in ("at", "axis"):
+                x, y, z = p.fix[key]
+                p.fix[key] = [x, -z, y]
 
 
 def face_count(model: AssemblyModel) -> int:
@@ -1702,7 +1718,8 @@ def fastener_spec(name: str) -> dict[str, str]:
 
 def part_details(model: AssemblyModel, part: Part3D, job=None) -> dict:
     """Everything the detail card of a part shows. {'title', 'subtitle', 'description', 'rows': [(label, value)],
-    'step': its step number, 'count': how many parts of this name the model has, 'photo': base64 JPEG or ''}."""
+    'fixings': the nuts, bolts and screws that hold it, 'step': its step number, 'count': how many parts of this name
+    the model has, 'photo': base64 JPEG or ''}."""
     from .install_manual import torque_for
 
     same = [p for p in model.parts if p.name == part.name and p.size == part.size]
@@ -1711,17 +1728,19 @@ def part_details(model: AssemblyModel, part: Part3D, job=None) -> dict:
     box = sorted((hi[i] - lo[i] for i in range(3)), reverse=True)
     c = part.centre()
     rows: list[tuple[str, str]] = [("กลุ่ม", part.group)]
+    held = fixing_rows(model, part)
+    rows += held if part.fix else []
     if step is not None:
         phase = f" · {step.phase}" if step.phase else ""
         rows.append(("ขั้นประกอบ", f"ขั้นที่ {part.step} / {len(model.steps)}{phase} – {step.title}"))
     else:
         rows.append(("ขั้นประกอบ", "ของรถ (อ้างอิง) – ไม่ต้องประกอบ" if part.group == REF_GROUP else "ยังไม่ได้จัดเข้าขั้น"))
-    if part.size:
+    if part.size and not part.fix:
         rows.append(("ขนาด / หน้าตัด", part.size))
     rows.append(("ขนาดกรอบชิ้น", f"{box[0]:,.0f} × {box[1]:,.0f} × {box[2]:,.0f} มม."))
     in_step = len([p for p in same if p.step == part.step])
     rows.append(("จำนวนในโมเดล", f"{len(same)} ชิ้น" + (f" (ขั้นนี้ {in_step} ชิ้น)" if step is not None and in_step != len(same) else "")))
-    spec = fastener_spec(part.name)
+    spec = fastener_spec(part.name) if not part.fix else {}
     if spec:
         thread = " × ".join(x for x in (spec.get("thread", ""), spec.get("pitch", "")) if x)
         if spec["kind"] == "แหวนรอง" and thread:
@@ -1747,8 +1766,34 @@ def part_details(model: AssemblyModel, part: Part3D, job=None) -> dict:
     rows.append(("ตำแหน่งกลางชิ้น", f"X {c[0]:,.0f} · Y {c[1]:,.0f} · Z {c[2]:,.0f} มม."))
     subtitle = " · ".join(x for x in (part.group, f"ขั้นที่ {part.step}" if step is not None else "", part.part_no) if x)
     return {"title": part.name, "subtitle": subtitle, "description": step.detail if step is not None else "", "rows": rows,
+            "fixings": held[0][1] if held and not part.fix else "",
             "step": part.step if step is not None else 0, "count": len(same), "photo": model.photos.get(part.name, ""),
             "drawing": part.drawing, "drawing_file": model.drawing_files.get(part.drawing, "") if part.drawing else ""}
+
+
+def fixing_rows(model: AssemblyModel, part: Part3D) -> list[tuple[str, str]]:
+    """What the card says about nuts, bolts and screws: of a point, all that is known of it; of any other part, every
+    point that holds it."""
+    from . import fixings
+
+    if part.fix:
+        fix = part.fix
+        rows = [("สถานะ", fixings.CONFIRMED if fix["confirmed"] else "รอยืนยัน – โปรแกรมเสนอจากรูในแบบ"), ("ยึดอะไร", fix["what"])]
+        if fix.get("grade") and fix["kind"] in ("โบลต์", fixings.SUNK):
+            rows.append(("เกรด", fix["grade"]))
+        rows += [(k, v) for k, v in (("แรงขันตามคู่มือ Ford", fixings.torque_text(fix)), ("รูในแบบ", fix["holes"]),
+                                     ("หนารวมที่ยึด", f"{fix['grip']:g} มม."), ("ที่มา", fix["from"]), ("ข้อสังเกต", fix["warn"])) if v]
+        return rows
+    lines = fixings.lines(model, part=part)
+    if not lines:
+        return []
+    out = []
+    for n, (fix, points) in enumerate(lines, 1):
+        other = " ↔ ".join(x for x in fix["what"].split(" ↔ ") if x != fixings.plain_name(part.name)) or fix["what"]
+        torque = fixings.torque_text(fix)
+        out.append(f"{n}. {fixings.text_of(fix)} × {len(points)} จุด – ยึดกับ {other}" + (f" · ขัน {torque}" if torque else "")
+                   + f" · {fixings.CONFIRMED if fix['confirmed'] else fixings.WAITING}" + (" ⚠" if fix["warn"] else ""))
+    return [("น็อต โบลต์ สกรู", "\n".join(out))]
 
 
 def build_for_job(job) -> AssemblyModel | None:
@@ -1762,6 +1807,8 @@ def render_steps_html(model: AssemblyModel, images: dict, job_no: str = "", done
     its picture, or for a crowded step [(picture, the groups numbered in it)] - the first the picture of all groups
     (no groups), then the detail pictures."""
     import html
+
+    from . import fixings
 
     e = html.escape
     done = done or set()
@@ -1780,6 +1827,23 @@ def render_steps_html(model: AssemblyModel, images: dict, job_no: str = "", done
         return ("<tr><td colspan='5' bgcolor='#FFF4E5'><b>ชิ้นซื้อสำเร็จ (ไม่มีแบบ CAD)</b></td></tr>"
                 + "".join(f"<tr><td align='center'>ซ</td><td colspan='3'>{e(i['name'])}</td>"
                           f"<td align='center'>{e(str(i.get('qty', '')) or 'ระบุ')}</td></tr>" for i in step.items))
+
+    def points_of(n: int) -> str:
+        """The fastening points of a step: the bolt, what it holds, how tight, and whether RRS has confirmed it."""
+        found = fixings.lines(model, n)
+        if not found:
+            return ""
+        out = ["<h3>จุดยึดของขั้นนี้ – น็อต โบลต์ สกรู</h3>", table,
+               "<tr><th width='29%'>ใช้</th><th width='24%'>ยึดอะไรกับอะไร</th><th width='7%'>จุด</th><th width='11%'>แรงขัน</th>"
+               "<th width='13%'>รูในแบบ</th><th width='16%'>สถานะ</th></tr>"]
+        for fix, points in found:
+            ok = fix["confirmed"]
+            out.append(f"<tr><td>{e(fixings.text_of(fix))}{' เกรด ' + e(fix['grade']) if fix.get('grade') else ''}</td><td>{e(fix['what'])}</td>"
+                       f"<td align='center'>{len(points)}</td><td align='center'>{e(fixings.torque_text(fix)) or '–'}</td><td>{e(fix['holes'])}</td>"
+                       f"<td align='center' bgcolor='{'#E2F3E5' if ok else '#FFF4E5'}'>{fixings.CONFIRMED if ok else fixings.WAITING}</td></tr>")
+            if fix["warn"] and not ok:
+                out.append(f"<tr><td colspan='6' style='color:#B4411B'>⚠ {e(fix['warn'])}</td></tr>")
+        return "".join(out) + "</table>"
 
     for n, s in enumerate(model.steps, 1):
         plan = step_plan(model, n)
@@ -1804,7 +1868,7 @@ def render_steps_html(model: AssemblyModel, images: dict, job_no: str = "", done
             rows = rows_of(model.bom(n))
             if not rows and s.no_parts and not s.items:
                 rows = "<tr><td colspan='5' style='color:#6B7A90'>ขั้นนี้เป็นงาน / การตรวจ – ไม่มีชิ้นส่วนใหม่</td></tr>"
-            blocks.append(head + table + cols + rows + bought(s) + "</table>" + ref)
+            blocks.append(head + table + cols + rows + bought(s) + "</table>" + points_of(n) + ref)
             continue
         # a crowded step: the picture of all groups, a table of the groups, then the groups with their numbers
         summary = (f"<p><b>ขั้นนี้มี {len(plan.groups)} กลุ่ม · {len(plan.lines)} รายการ · {sum(plan.pieces.values())} ชิ้น</b> – "
@@ -1824,9 +1888,10 @@ def render_steps_html(model: AssemblyModel, images: dict, job_no: str = "", done
                 out.append(f"<tr><td bgcolor='{plan.colour[g]}'></td><td colspan='4' bgcolor='#EEF2F7'><b>{e(g)}</b> – "
                            f"{len(plan.of_group[g])} รายการ · {plan.pieces[g]} ชิ้น</td></tr>" + rows_of(plan.of_group[g]))
             out.append("</table>")
-        blocks.append("".join(out))
+        blocks.append("".join(out) + points_of(n))
     return (f"<html><head><meta charset='utf-8'><style>body{{font-size:10.5pt;color:#1E2A3A}}h1{{color:#1F4E79;font-size:16pt}}"
             f"h2{{color:#1F4E79;font-size:12pt;margin-top:16px}}h3{{color:#1F4E79;font-size:11pt}}th{{background:#E8EEF6}}</style></head><body>"
             f"<h1>คู่มือประกอบ 3 มิติ – {e(model.name)}</h1><p style='color:#6B7A90'>งาน {e(job_no) or '-'} · "
-            f"{len(model.steps)} ขั้นตอน · {sum(b.qty for b in model.bom())} ชิ้น</p>"
+            f"{len(model.steps)} ขั้นตอน · {sum(p.step > 0 and not p.fix for p in model.parts)} ชิ้น"
+            + (f" · จุดยึด {points} จุด (ข้อเสนอจากรูในแบบ – ดูสถานะในตารางของแต่ละขั้น)" if (points := sum(bool(p.fix) for p in model.parts)) else "") + "</p>"
             + (f"<p style='color:#E08A1E'>{e(model.note)}</p>" if model.note else "") + "".join(blocks) + "</body></html>")

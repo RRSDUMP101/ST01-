@@ -24,10 +24,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import assembly3d as a3
+from ..core import fixings, pictures
 from . import theme
 from .assembly_view import Assembly3DView
+from .studio_view import Darkroom, picture
 from .widgets import FlowLayout, button
 
+TAB_3D, TAB_PHOTO, TAB_STUDIO = range(3)
+KEPT_SHOTS = 40  # pictures kept for parts that are opened again
 PHOTO_SIDE = 900  # px: the longer side of a photo kept in the model
 MEDIA_HEIGHT = 190
 STYLE = f"""
@@ -38,6 +42,7 @@ STYLE = f"""
 #PopupKey {{ color: {theme.MUTED}; }}
 #PopupMedia {{ background: #EEF2F7; border: 1px solid {theme.BORDER}; border-radius: 8px; }}
 #PopupWarn {{ color: #B4411B; font-weight: 600; }}
+#PopupHeld {{ background: #FFF6DE; border: 1px solid #F0D9A0; border-radius: 6px; padding: 5px 7px; }}
 QPushButton#PopupClose {{ border: none; font-size: 18px; color: {theme.MUTED}; padding: 0; }}
 QPushButton#PopupClose:hover {{ color: {theme.NAVY_DEEP}; background: #E6EBF2; border-radius: 16px; }}
 QPushButton#PopupTab {{ padding: 3px 12px; border-radius: 6px; }}
@@ -69,6 +74,18 @@ def decode_photo(text: str) -> QPixmap:
     return pixmap
 
 
+class _Picture(QLabel):
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        event.accept()  # not the start of a drag of the card
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        event.accept()
+
+
 class PartPopup(QFrame):
     """A card over the 3D picture for the part that was tapped. It changes nothing by itself: the page listens."""
 
@@ -79,6 +96,7 @@ class PartPopup(QFrame):
     attach_photo = Signal(str)  # part id
     remove_photo = Signal(str)
     open_drawing = Signal(str, bool)  # part id, choose another file
+    open_studio = Signal(str)  # part id: the big picture with the list of its bolts
     closed = Signal()
 
     WIDTH = 380
@@ -138,10 +156,12 @@ class PartPopup(QFrame):
         tabs = QHBoxLayout()
         tabs.setSpacing(6)
         self.media_tabs = QButtonGroup(self)
-        self.tab_3d = self._tab("โมเดล 3 มิติ", 0)
-        self.tab_photo = self._tab("รูปจริง", 1)
-        tabs.addWidget(self.tab_3d)
-        tabs.addWidget(self.tab_photo)
+        self.tab_3d = self._tab("โมเดล 3 มิติ", TAB_3D)
+        self.tab_photo = self._tab("รูปจริง", TAB_PHOTO)
+        self.tab_studio = self._tab("ภาพเสมือนจริง", TAB_STUDIO)
+        self.tab_studio.setToolTip("ภาพจำลองจากแบบ CAD พร้อมน็อต โบลต์ สกรู ที่ใช้ยึดชิ้นนี้แต่ละจุด – คลิกที่ภาพ = ภาพใหญ่")
+        for tab in (self.tab_3d, self.tab_studio, self.tab_photo):
+            tabs.addWidget(tab)
         tabs.addStretch(1)
         lay.addLayout(tabs)
         self.media = QStackedWidget()
@@ -154,8 +174,23 @@ class PartPopup(QFrame):
         self.photo = QLabel()
         self.photo.setAlignment(Qt.AlignCenter)
         self.photo.setWordWrap(True)
+        self.studio = _Picture()
+        self.studio.setAlignment(Qt.AlignCenter)
+        self.studio.setWordWrap(True)
+        self.studio.setCursor(Qt.PointingHandCursor)
+        self.studio.setToolTip("คลิก = ภาพใหญ่ พร้อมรายการน็อต โบลต์ สกรู แต่ละจุด")
+        self.studio.clicked.connect(lambda: self.open_studio.emit(self.part_id))
+        self.room = Darkroom(self)
+        self.room.ready.connect(self._developed)
+        self.room.going.connect(self._developing)
+        self.room.failed.connect(lambda key, message: self.studio.setText(f"ทำภาพไม่สำเร็จ: {message}") if key == self._shot_key else None)
+        self._shots: dict = {}  # what a picture was made of → the picture
+        self._shot_key = None
+        self._prefer_studio = False  # the tab that was chosen last: the next part opens with it
+        self._model: a3.AssemblyModel | None = None
         self.media.addWidget(self.mini)
         self.media.addWidget(self.photo)
+        self.media.addWidget(self.studio)
         lay.addWidget(self.media)
 
         # ---- content: what to do with it, and its data
@@ -167,6 +202,11 @@ class PartPopup(QFrame):
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 4, 0)
         body.setSpacing(6)
+        self.held = QLabel()  # first of all: what holds this part
+        self.held.setObjectName("PopupHeld")
+        self.held.setWordWrap(True)
+        self.held.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        body.addWidget(self.held)
         self.description = QLabel()
         self.description.setWordWrap(True)
         body.addWidget(self.description)
@@ -203,6 +243,9 @@ class PartPopup(QFrame):
         self.play_btn.clicked.connect(self._play)
         self.zoom_btn = button("ซูมที่ชิ้น", tooltip="ซูมภาพใหญ่เข้าที่ชิ้นนี้")
         self.zoom_btn.clicked.connect(lambda: self.zoom.emit(self.part_id))
+        self.studio_btn = button("ภาพใหญ่ + น็อต โบลต์…", tooltip="ภาพเสมือนจริงขนาดใหญ่ พร้อมรายการน็อต โบลต์ สกรู แต่ละจุด – "
+                                                                  "ดูใกล้ ๆ ทีละจุด แก้สเปก และยืนยันได้")
+        self.studio_btn.clicked.connect(lambda: self.open_studio.emit(self.part_id))
         self.photo_btn = button("แนบรูปจริง…", tooltip="รูปถ่ายชิ้นส่วน / วัสดุจริง – เก็บไว้ในไฟล์คู่มือประกอบ (.rrsasm)")
         self.photo_btn.clicked.connect(lambda: self.attach_photo.emit(self.part_id))
         self.remove_btn = button("ลบรูป", tooltip="เอารูปจริงของชิ้นนี้ออก")
@@ -214,7 +257,7 @@ class PartPopup(QFrame):
         self.redraw_btn.clicked.connect(lambda: self.open_drawing.emit(self.part_id, True))
         self.cancel_btn = button("ยกเลิก", tooltip="ปิดโดยไม่บันทึก")
         self.cancel_btn.clicked.connect(self.dismiss)
-        for b in (self.save_btn, self.play_btn, self.step_btn, self.zoom_btn, self.photo_btn, self.remove_btn,
+        for b in (self.save_btn, self.play_btn, self.studio_btn, self.step_btn, self.zoom_btn, self.photo_btn, self.remove_btn,
                   self.drawing_btn, self.redraw_btn, self.cancel_btn):
             row.addWidget(b)
         lay.addWidget(row_box)
@@ -225,9 +268,51 @@ class PartPopup(QFrame):
         b = QPushButton(text)
         b.setObjectName("PopupTab")
         b.setCheckable(True)
-        b.clicked.connect(lambda: self.media.setCurrentIndex(index))
+        b.clicked.connect(lambda: self._choose(index))
         self.media_tabs.addButton(b, index)
         return b
+
+    def _choose(self, index: int) -> None:
+        """A tab was tapped."""
+        self._prefer_studio = index == TAB_STUDIO
+        self._open_tab(index)
+
+    def _open_tab(self, index: int) -> None:
+        self.media.setCurrentIndex(index)
+        if index == TAB_STUDIO:
+            self._develop()
+
+    # ---- the simulated picture ----------------------------------------------------
+    def _develop(self) -> None:
+        """The simulated picture of the part and its bolts: made in the background the first time it is looked at."""
+        model, part = self._model, self._model.part(self.part_id) if self._model else None
+        if part is None:
+            return
+        points = [part] if part.fix else [p for p in fixings.fixings(model) if part.id in p.fix["holds"]]
+        key = (id(model), part.id, part.name, part.group, part.color, tuple((p.id, *fixings.key_of(p.fix)) for p in points))
+        self._shot_key = key
+        if key in self._shots:
+            self.studio.setText("")
+            self.studio.setPixmap(self._shots[key])
+            return
+        self.studio.setPixmap(QPixmap())
+        self.studio.setText("กำลังสร้างภาพเสมือนจริง…")
+        self.room.ask(key, lambda: pictures.of_part(model, part), *pictures.SMALL)
+
+    def _developing(self, done: float) -> None:
+        if self._shot_key is not None and self._shot_key not in self._shots:
+            self.studio.setText(f"กำลังสร้างภาพเสมือนจริง… {done:.0%}")
+
+    def _developed(self, key, scene, shot) -> None:
+        ratio = 2.0  # sharp on any screen
+        pixmap = picture(scene, shot, round((self.WIDTH - 32) * ratio), words=False)
+        pixmap.setDevicePixelRatio(ratio)
+        self._shots[key] = pixmap
+        while len(self._shots) > KEPT_SHOTS:
+            self._shots.pop(next(iter(self._shots)))
+        if key == self._shot_key:
+            self.studio.setText("")
+            self.studio.setPixmap(pixmap)
 
     @staticmethod
     def _key(text: str) -> QLabel:
@@ -245,6 +330,8 @@ class PartPopup(QFrame):
         self.part_id, self._step = part.id, info["step"]
         self.title.setText(info["title"])
         self.subtitle.setText(info["subtitle"])
+        self.held.setText("น็อต โบลต์ สกรู ของชิ้นนี้\n" + info["fixings"] if info["fixings"] else "")
+        self.held.setVisible(bool(info["fixings"]))
         self.description.setText(info["description"])
         self.description.setVisible(bool(info["description"]))
         while self.form.rowCount():
@@ -253,7 +340,7 @@ class PartPopup(QFrame):
             text = QLabel(value)
             text.setWordWrap(True)
             text.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            if key == "คำเตือน":
+            if key in ("คำเตือน", "ข้อสังเกต"):
                 text.setObjectName("PopupWarn")
             self.form.addRow(self._key(key), text)
         self._opened = (part.part_no, part.note)
@@ -281,15 +368,20 @@ class PartPopup(QFrame):
         pixmap = decode_photo(info["photo"])
         if pixmap.isNull():
             self.photo.setPixmap(QPixmap())
-            self.photo.setText("ยังไม่มีรูปจริงของชิ้นนี้\nกด “แนบรูปจริง…” เพื่อใส่รูปถ่ายชิ้นส่วนหรือวัสดุ")
+            self.photo.setText("ยังไม่มีรูปจริงของชิ้นนี้\nกด “แนบรูปจริง…” เพื่อใส่รูปถ่ายชิ้นส่วนหรือวัสดุ\n"
+                               "ระหว่างนี้ดูแท็บ “ภาพเสมือนจริง” ได้")
         else:
             self.photo.setText("")
             self.photo.setPixmap(pixmap.scaled(self.WIDTH - 40, MEDIA_HEIGHT - 8, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self.remove_btn.setVisible(not pixmap.isNull())
         self.photo_btn.setText("เปลี่ยนรูปจริง…" if not pixmap.isNull() else "แนบรูปจริง…")
-        index = media if media is not None else (1 if not pixmap.isNull() else 0)  # a real photo first when there is one
-        self.media.setCurrentIndex(index)
+        self._model = model
+        self._shot_key = None
+        # a real photo first when there is one; else the tab that was looked at last
+        index = media if media is not None else TAB_PHOTO if not pixmap.isNull() else TAB_STUDIO if self._prefer_studio else TAB_3D
+        self.studio_btn.setText("แก้ / ยืนยันสเปก…" if part.fix else "ภาพใหญ่ + น็อต โบลต์…")
         self.media_tabs.button(index).setChecked(True)
+        self._open_tab(index)
         if at is not None:
             self._at = QPoint(at)
         self.place()

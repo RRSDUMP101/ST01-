@@ -107,8 +107,16 @@ MATERIALS = {
 
 def material(part, group: str = "") -> tuple[str, float, float]:
     """(colour, shine, metal) of a part of a dump body as RRS paints it; of any other part its own colour."""
+    kind = material_name(part, group)
+    return MATERIALS.get(kind, (kind, 0.2, 0.0))
+
+
+def material_name(part, group: str = "") -> str:
+    """What a part of a dump body is made of, as RRS builds it (a key of MATERIALS); of any other part its colour."""
     name, group = part.name, group or part.group
-    if _CHROME.search(name):
+    if part.fix:
+        kind = "ชุบซิงค์"
+    elif _CHROME.search(name):
         kind = "โครเมียม"
     elif _ZINC.search(name) or group in ("บานพับหัวอัดจารบี", "คันกลอน", "ตะขอผ้าใบ") or group.startswith("สลัก"):
         kind = "ชุบซิงค์"
@@ -119,8 +127,8 @@ def material(part, group: str = "") -> tuple[str, float, float]:
     elif group in WHITE:
         kind = "ขาว"
     else:
-        return part.color, 0.2, 0.0
-    return MATERIALS[kind]
+        return part.color
+    return kind
 
 
 _CHROME = re.compile("ก้านลูกสูบ|^แกน$")

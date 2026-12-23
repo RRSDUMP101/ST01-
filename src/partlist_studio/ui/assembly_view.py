@@ -13,7 +13,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
-from ..core import surface, zbuffer
+from ..core import fixings, surface, zbuffer
 from ..core.assembly3d import BRING, AssemblyModel, Part3D, StepPlan, step_plan
 from . import step_callouts, theme
 
@@ -32,6 +32,7 @@ class _Piece:
     """A convex piece of a part, ready to draw: its faces as triangles in one array, and its outlines."""
 
     is_mesh = False
+    other_side = False
     cull = True  # a closed skin: the faces turned away are never seen
 
     def __init__(self, faces: list):
@@ -65,6 +66,7 @@ class _MeshPiece:
     (Part3D.cull) both sides of a face can be seen."""
 
     is_mesh = True
+    other_side = False  # goes in against the way of its part: the nut of a bolt
     def __init__(self, mesh: list, cull: bool):
         try:
             tri = np.asarray(mesh, dtype=float)
@@ -301,7 +303,12 @@ def _scale(argb: np.ndarray, at: np.ndarray, f: np.ndarray) -> None:
 
 class _Mesh:
     def __init__(self, part: Part3D):
-        if part.shape == "mesh":
+        self.source = part.mesh  # what it was made from: another list, another shape
+        if part.fix:  # a bolt, and its nut that is put on from the other side
+            self.pieces = [_MeshPiece(t, False) for t in fixings.pieces(part) if len(t)]
+            for piece in self.pieces[1:]:
+                piece.other_side = True
+        elif part.shape == "mesh":
             self.pieces = [_MeshPiece(part.mesh, bool(getattr(part, "cull", False)))]
         else:
             self.pieces = [_Piece(faces) for faces in part.chunks()]
@@ -387,6 +394,25 @@ class Assembly3DView(QWidget):
         self.selected = ""
         if not keep_view:
             self.fit()
+        self.update()
+
+    def sync_parts(self) -> None:
+        """Parts were added to the model, taken from it, or given another shape (the vehicle under a dump body, the
+        bolts read from the holes): the view takes them over and keeps looking at what it looks at."""
+        parts = self.model.parts if self.model else []
+        new = [p for p in parts if p.id not in self._meshes or self._meshes[p.id].source is not p.mesh]
+        gone = set(self._meshes) - {p.id for p in parts}
+        if not new and not gone:
+            return
+        for part_id in gone:
+            del self._meshes[part_id]
+        for p in new:
+            self._meshes[p.id] = _Mesh(p)
+        for part_id in gone | {p.id for p in new}:
+            self._details.pop(part_id, None)
+        self._layers, self._picture, self._picture_kept, self._kept, self._sig = {}, None, None, {}, None
+        if self.selected in gone:
+            self.selected = ""
         self.update()
 
     def refresh_part(self, part: Part3D) -> None:
@@ -557,6 +583,17 @@ class Assembly3DView(QWidget):
             self.animation_done.emit()
         self.update()
 
+    def shown_parts(self) -> list[tuple[Part3D, np.ndarray]]:
+        """What is in the picture now, without the faint parts of later steps: (part, how far it is from its place)."""
+        out = []
+        moving, self._anim = self._anim, 0.0  # as it stands when all have arrived
+        for p in self.model.parts if self.model else []:
+            state = self._state(p)
+            if state and state != "ghost":
+                out.append((p, np.array(self._offset(p, state), dtype=float)))
+        self._anim = moving
+        return out
+
     def _state(self, p: Part3D) -> str:
         """'' hidden · ref · done · brought · current · ghost · normal"""
         if p.id == self._solo:
@@ -692,7 +729,7 @@ class Assembly3DView(QWidget):
                 if fast and mesh.faces > 400 and piece.is_mesh:
                     boxes.append((piece, off, base))
                 else:
-                    into.append(_Item(piece, off, base, p.id, state != "ghost", p.id == self.selected or p.id in self.marked,
+                    into.append(_Item(piece, off * -0.6 if piece.other_side else off, base, p.id, state != "ghost", p.id == self.selected or p.id in self.marked,
                                       shine, metal))
             if plan is not None:
                 if state == "current" or p.id == self.selected:

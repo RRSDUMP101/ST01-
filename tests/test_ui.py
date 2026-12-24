@@ -59,8 +59,8 @@ def test_the_menu_has_a_side_for_the_production_and_one_for_the_store(window, ap
         if item.data(0x0100):
             sides.setdefault(side, []).append(item.data(0x0100))
         colours.setdefault(side, set()).add(item.data(SIDE))
-    assert sides["ฝั่งงานผลิต"] == ["drawings", "parts", "production", "nesting", "models"]
-    assert sides["ฝั่งงานสโตร์"] == ["today", "stock", "movements", "board"]
+    assert sides["ฝั่งงานผลิต"] == ["drawings", "nesting"]
+    assert sides["ฝั่งงานสโตร์"] == ["today", "parts", "production", "models", "stock", "movements", "board"]
     assert set(sum(sides.values(), [])) == set(window.pages)
     assert len(colours["ฝั่งงานผลิต"]) == len(colours["ฝั่งงานสโตร์"]) == 1 and colours["ฝั่งงานผลิต"] != colours["ฝั่งงานสโตร์"]
     for size in ((1366, 690), (1366, 768), (1500, 961)):  # a laptop with its taskbar, and bigger: nothing to scroll

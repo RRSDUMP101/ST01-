@@ -43,19 +43,20 @@ from .widgets import StepBar, fit_to_screen
 from .work_dialogs import CompareDialog
 from .workflow import STEP_PAGES, next_action, workflow_steps
 
-# The sidebar: the side of the production and the side of the store, each in the order of its work. ① – ⑥ is the one work path
-# through both (the bar on top of the pages, Ctrl+1 … Ctrl+6).  (heading, colour of the block, [(page, words)])
+# The sidebar: the side of the production (who draws and cuts) and the side of the store (who keeps the Part Lists, the jobs and
+# the goods) - divided as the company works. ① – ⑥ is the one work path through both: the bar on top of the pages and
+# Ctrl+1 … Ctrl+6, so the numbers go on from one side to the other.  (heading, colour of the block, [(page, words)])
 NAV_GROUPS = [
     ("", "", [("dashboard", "▦   ภาพรวม / เริ่มงาน")]),
     ("ฝั่งงานผลิต", "#5FA8E8", [
         ("drawings", "①   แบบ 2D (DWG/DXF)"),
-        ("parts", "②   Part List"),
-        ("production", "③   งานผลิต (SO)"),
         ("nesting", "④   ตัดเลเซอร์"),
-        ("models", "▣   แบบกระบะมาตรฐาน"),
     ]),
     ("ฝั่งงานสโตร์", "#4FBF8B", [
         ("today", "☑   งานวันนี้ของสโตร์"),
+        ("parts", "②   Part List"),
+        ("production", "③   งานผลิต (SO)"),
+        ("models", "▣   แบบกระบะมาตรฐาน"),
         ("stock", "⑤   สโตร์ / พร้อมประกอบ"),
         ("movements", "⑥   เบิก / รับ สต็อก"),
         ("board", "◔   แดชบอร์ดสโตร์"),
@@ -78,7 +79,7 @@ HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
 <li><b>สโตร์</b> – สต็อก (ตาราง หรือการ์ดพร้อมรูป) ผลตรวจวัตถุดิบ Min/Max ชิ้นส่วนพร้อมประกอบ สต็อกเหล็ก</li>
 <li><b>เบิก / รับ</b> – ตรวจใบร่าง PD / FR / RR / AJ แล้วกด <i>บันทึก</i> เพื่อตัด/รับสต็อก แล้วคีย์เข้า Express</li>
 </ol>
-<p>เมนูซ้ายแบ่งเป็น 2 ฝั่ง: <b>ฝั่งงานผลิต</b> (① – ④ และแบบกระบะมาตรฐาน) กับ <b>ฝั่งงานสโตร์</b> (งานวันนี้ ⑤ ⑥ และแดชบอร์ด)</p>
+<p>เมนูซ้ายแบ่งเป็น 2 ฝั่ง: <b>ฝั่งงานผลิต</b> (① แบบ 2D และ ④ ตัดเลเซอร์) กับ <b>ฝั่งงานสโตร์</b> (งานวันนี้ ② ③ แบบกระบะมาตรฐาน ⑤ ⑥ และแดชบอร์ด)</p>
 <p>ปุ่ม <b>ขั้นต่อไป</b> (มุมขวาบน) พาไปทำสิ่งที่รออยู่ต่อทันที</p>
 <p><b>มือถือ & AR</b> – เปิดใช้งาน แล้วสแกน QR บนจอด้วยมือถือ: ติดตามการผลิต บันทึกเสร็จ/เสีย แจ้งปัญหา
 สแกน AR นับสต็อก หยิบของนำทางด้วย AR (Android · iPhone · iPad ผ่าน Wi-Fi)</p>
@@ -382,7 +383,6 @@ class MainWindow(QMainWindow):
                                                       self.pages["nesting"].run()))
         work.addAction("④ คิวเลเซอร์ / บันทึกตัดเสร็จ",
                        lambda: (self.go("nesting"), self.pages["nesting"].tabs.setCurrentIndex(2)))
-        work.addSeparator()  # the side of the production above, the side of the store below
         work.addAction("⑤ ชิ้นส่วนพร้อมประกอบ (แยกกลุ่ม)",
                        lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentWidget(self.pages["stock"].ready)))
         work.addAction("⑤ Min / Max & เตือนสั่งซื้อ", lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentIndex(2),

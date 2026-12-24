@@ -1,4 +1,4 @@
-"""The menu on the left: ฝั่งงานผลิต (from the drawing to the laser) and ฝั่งงานสโตร์ (what comes in, lies there and goes out)
+"""The menu on the left: ฝั่งงานผลิต (drawings, laser) and ฝั่งงานสโตร์ (Part Lists, jobs, stock, documents)
 are two blocks, each under its own heading, with its own colour down the side.
 
 Everything is painted here, the pictures too: as letters of a font (▦ ◔ ▣ …) they came out tiny on Windows, each from another

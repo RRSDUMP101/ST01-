@@ -5,7 +5,7 @@ name: mac-pictures
 # Runs when this file, those tests or the tool that takes the pictures is changed, and by hand.
 on:
   push:
-    paths: [".github/workflows/mac-pictures.yml", "tests/test_store_pc.py", "tools/store_shots.py"]
+    paths: [".github/workflows/mac-pictures.yml", "tests/test_store_pc.py", "tools/store_shots.py", "tools/picture_speed.py"]
   workflow_dispatch:
 
 permissions:
@@ -21,13 +21,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: sh scripts/macos_deps.sh
+      - name: How fast the pictures of the cards are drawn on this Mac
+        run: python tools/picture_speed.py
       - name: The store pages, used on this Mac
         shell: bash
         env:
           QT_QPA_PLATFORM: cocoa
         run: |
           set +e
-          python -m pytest -q -rfE --tb=line tests/test_store_pc.py tests/test_store_board.py > out.txt 2>&1
+          python -m pytest -q -rfE --tb=line --durations=8 tests/test_store_pc.py tests/test_store_board.py > out.txt 2>&1
           code=$?
           cat out.txt
           grep -E "^(FAILED|ERROR|E  )" out.txt | head -20 | cut -c1-400 | sed 's/^/::error::/'

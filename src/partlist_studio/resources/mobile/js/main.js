@@ -4,6 +4,7 @@ import { Coach } from './assistant.js';
 import { CameraHost } from './camera.js';
 import { Icon } from './icons.js';
 import { CountScreen } from './screens/count.js';
+import { BoardListScreen, BoardScreen } from './screens/board.js';
 import { HomeScreen } from './screens/home.js';
 import { PairScreen } from './screens/pair.js';
 import { PickJobScreen, PickListsScreen } from './screens/pick.js';
@@ -16,6 +17,7 @@ import { ItemScreen, StockScreen } from './screens/stock.js';
 import { TodayScreen } from './screens/today.js';
 import { countSession, pickSession } from './sessions.js';
 import { SheetHost, Spinner, ToastHost } from './ui.js';
+import { VoiceHost } from './voice.js';
 import {
   cls, go, html, local, render, store, unlockAudio, useEffect, useRoute, useStore,
 } from './lib.js';
@@ -38,6 +40,7 @@ function screenFor(route) {
     case 'pick': return b === 'job' ? html`<${PickJobScreen} route=${route} />` : html`<${PickListsScreen} route=${route} />`;
     case 'orders': return a && b ? html`<${OrderScreen} route=${route} key=${route.path} />` : html`<${OrdersScreen} route=${route} />`;
     case 'today': return html`<${TodayScreen} route=${route} />`;
+    case 'board': return b ? html`<${BoardListScreen} route=${route} key=${route.path + (route.params.which || '')} />` : html`<${BoardScreen} />`;
     case 'count': return html`<${CountScreen} />`;
     case 'scan': return html`<${ScanScreen} route=${route} key=${route.params.mode + (route.params.code || '') + (route.params.loc || '')} />`;
     case 'settings': return html`<${SettingsScreen} />`;
@@ -70,11 +73,11 @@ function App() {
   useEffect(() => { window.scrollTo(0, 0); }, [route.path]);
   if (!booted) return html`<div class="boot"><div class="boot-logo"></div><${Spinner} text="กำลังเชื่อมต่อโปรแกรมบนคอม…" /></div>`;
   const full = route.name === 'scan' || route.name === 'pair';
-  const tab = route.name === 'count' || route.name === 'docs' ? 'stock' : ['today', 'orders'].includes(route.name) ? 'home' : route.name;
+  const tab = route.name === 'count' || route.name === 'docs' ? 'stock' : ['today', 'orders', 'board'].includes(route.name) ? 'home' : route.name;
   return html`<div class=${cls('app', full && 'app-full')}>
     ${!full ? html`<${TabBar} current=${tab} />` : null}
     <main class="content">${screenFor(route)}</main>
-    <${SheetHost} /><${Coach} /><${CameraHost} /><${ToastHost} />
+    <${SheetHost} /><${Coach} /><${CameraHost} /><${VoiceHost} /><${ToastHost} />
   </div>`;
 }
 

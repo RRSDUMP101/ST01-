@@ -464,6 +464,8 @@ class _Handler(_Base):
             "locations": lambda: s.locations(q.get("q", ""), int(q.get("limit") or 40)),
             "today": s.today,
             "counttoday": s.count_today,
+            "board": s.board,
+            "boardlist": lambda: s.phone_board_list(q.get("kind", ""), q.get("which", ""), q.get("q", "")),
             "orders": lambda: s.phone_orders(device, q.get("q", ""), q.get("old") == "1"),
             "order": lambda: s.phone_order(device, q.get("no", "")),
             "assistant": lambda: s.assistant(device, q.get("q", ""), q.get("topic", ""), q.get("page", "")),
@@ -472,6 +474,7 @@ class _Handler(_Base):
         }
         posts = {
             "resolve": lambda: s.resolve(b.get("texts") or []),
+            "heard": lambda: s.heard(device, b.get("texts"), str(b.get("where") or "")),
             "record": lambda: s.record(device, b.get("job_no", ""), b.get("index"), b.get("step", ""), b.get("qty"),
                                        b.get("note", "")),
             "scrap": lambda: s.scrap(device, b.get("job_no", ""), b.get("index"), b.get("step", ""), b.get("qty"),

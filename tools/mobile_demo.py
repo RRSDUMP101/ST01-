@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from partlist_studio.core import dwg_io  # noqa: E402
 from partlist_studio.core.catalog import Catalog  # noqa: E402
 from partlist_studio.core.company_files import ModelBOM, ModelRow  # noqa: E402
+from partlist_studio.core.express_moves import MONTHS, ItemMoves, MoveData  # noqa: E402
 from partlist_studio.core.express_po import Bought, ExpressLine, ExpressPO, PoData, Usual  # noqa: E402
 from partlist_studio.core.laser import FlatLibrary, FlatPattern  # noqa: E402
 from partlist_studio.core.mobile import MobileService  # noqa: E402
@@ -47,6 +48,7 @@ class DemoState:
         self.models = []
         self.requests = RequestBook()
         self.po_data = None
+        self.move_data = None
         self.saved = 0
 
     def xref_lookup(self, code: str) -> list[str]:
@@ -162,6 +164,7 @@ def build_demo(data_dir: Path) -> tuple[DemoState, MobileService]:
         Rack("R-B", "เหล็กแผ่น", 3, "L", 1, levels=1, slots=6), Rack("R-P", "ท่อ/เพลา", 3, "R", 1),
     ])
     demo_orders(state)
+    demo_moves(state)
     return state, service
 
 
@@ -186,6 +189,35 @@ def demo_orders(state) -> None:
     state.po_data = data
     state.requests.new([RequestLine("RRS-T-003", "แผ่นปิดข้าง", 10, "ชิ้น")], (today - timedelta(days=1)).isoformat(), vendor="ร้านเหล็กตัวอย่าง",
                        created_by="จัดซื้อ")
+
+
+def demo_moves(state) -> None:
+    """The movements of two years as Express has them (made up): used every month, now and then, not for a long time; goods the
+    program does not know, one whose balance is below 0, a finished body that only goes out, a labour charge."""
+    today = date.today()
+    data = MoveData("demo", first=today.year * 12 + today.month - MONTHS)
+
+    def item(code, name, unit, ago, balance, out, came=True, plus=(3, 9)):
+        """out: pieces that leave in a month, repeated over the two years; what comes in: `plus` (every, more than went out)"""
+        months = [-float(out[i % len(out)]) for i in range(MONTHS)]
+        if came:
+            for i in range(plus[1] % plus[0], MONTHS, plus[0]):
+                months[i] += plus[0] * sum(out) / len(out) + 1
+        for i in range(ago // 30):  # nothing since then
+            months[MONTHS - 1 - i] = 0.0
+        data.items[_key(code)] = ItemMoves(code, name, unit, today - timedelta(days=ago), balance, came, {"01": balance}, months)
+
+    for n, i in enumerate(state.stock.items):
+        steady = i.code in ("RRS-A-033", "RRS-A-127", "01-B00-030", "04-B00-012", "RRS-T-004")
+        item(i.code, i.name, i.unit_name, (3, 12, 45, 70, 130, 210, 400)[n % 7] if not steady else 2 + n, i.on_hand,
+             (8, 14, 11, 9) if steady else (0, 2, 0, 1, 3))
+    item("ZZ-NUT-08", "น็อต M8", "ตัว", 5, 1200, (300, 250, 420))
+    item("ZZ-WASH-08", "แหวนอีแปะ M8", "ตัว", 8, -140, (200, 260))
+    item("ZZ-PAINT-01", "สีรองพื้นแดง", "กระป๋อง", 520, 14, (0,))
+    item("ZZ-BELT-02", "สายพานเก่า B52", "เส้น", 900, 6, (0,))
+    item("ZZ-BODY-3R", "กระบะดั้มพ์ 3 ราว (ขาย)", "คัน", 9, -46, (2, 3, 1), came=False)
+    item("ZZ-LABOUR", "ค่าแรงติดตั้ง", "ครั้ง", 9, -80, (4,), came=False)
+    state.move_data = data
 
 
 def demo_phones(service: MobileService, code: str) -> str:
@@ -219,6 +251,7 @@ def main() -> int:
     ap.add_argument("--token-file", default="")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--shots", default="", help="run tools/mobile_e2e.js with a fake camera and save the screenshots here")
+    ap.add_argument("--part", default="", help="with --shots: only this part of the test (board)")
     args = ap.parse_args()
     if args.shots:
         args.port = args.http_port = 0
@@ -245,7 +278,7 @@ def main() -> int:
 
         video = write(data_dir / "shelf.mjpeg", "portrait")
         run = subprocess.run([shutil.which("node") or "node", str(ROOT / "tools" / "mobile_e2e.js"), "--info", args.token_file,
-                              "--video", str(video), "--shots", args.shots], cwd=ROOT, check=False)
+                              "--video", str(video), "--shots", args.shots, *(["--part", args.part] if args.part else [])], cwd=ROOT, check=False)
         server.stop()
         _shrink(Path(args.shots))
         return run.returncode

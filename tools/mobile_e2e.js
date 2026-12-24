@@ -47,6 +47,126 @@ async function waitFor(page, fn, ms = 12000) {
   const go = async (page, route, wait = 1500) => { await page.evaluate((r) => { location.hash = r; }, `#/${route}`); await sleep(wait); };
   const texts = (page, sel) => page.$$eval(sel, (els) => els.map((e) => `${e.className} :: ${e.innerText.replace(/\s+/g, ' ').trim()}`));
 
+  // แดชบอร์ดสโตร์ and ค้นหาด้วยเสียง (a speech recognition of our own: what it "hears" is set by the test)
+  const hear = (page, guesses, error = '') => page.evaluate(([g, e]) => { window.testSaid = { g, e }; }, [guesses, error]);
+  const boardAndVoice = async () => {
+    const { ctx, page } = await open();
+    await ctx.addInitScript(() => {
+      window.testStarts = 0;
+      window.webkitSpeechRecognition = window.SpeechRecognition = class {
+        start() {
+          window.testStarts += 1;
+          window.testLang = this.lang;
+          setTimeout(() => {
+            const { g = [], e = '' } = window.testSaid || {};
+            if (e === 'silent') return;
+            if (e) { if (this.onerror) this.onerror({ error: e }); if (this.onend) this.onend(); return; }
+            const part = Object.assign([{ transcript: g[0].slice(0, 6) }], { isFinal: false });
+            if (this.onresult) this.onresult({ results: [part] });
+            setTimeout(() => {
+              if (this.onresult) this.onresult({ results: [Object.assign(g.map((transcript) => ({ transcript })), { isFinal: true })] });
+              if (this.onend) this.onend();
+            }, window.testSlow || 120);
+          }, 60);
+        }
+
+        abort() { this.onresult = null; }
+      };
+    });
+    await page.goto(`${info.app}#/home`);
+    check(await waitFor(page, () => !!document.querySelector('.board-link')), 'home: the way to the dashboard');
+    await page.click('.board-link');
+    check(await waitFor(page, () => document.querySelectorAll('.board-tile').length === 6 && document.querySelectorAll('.month').length === 12), 'dashboard: six tiles, twelve months');
+    check(!/บาท|฿|มูลค่า|ราคา/.test(await page.innerText('.page')), 'dashboard: no money anywhere');
+    await sleep(400);
+    await shot(page, 'm28_board');
+    const read = await page.innerText('.month-read');
+    await page.locator('.month').nth(6).click();
+    check(await page.innerText('.month-read') !== read, 'dashboard: a month tells its numbers');
+    await page.evaluate(() => document.querySelector('.months').scrollIntoView({ block: 'center' }));
+    await sleep(300);
+    await shot(page, 'm28b_board_months');
+    await page.click('.month-read');
+    check(await waitFor(page, () => location.hash.startsWith('#/board/month') && document.querySelectorAll('.item-row').length > 0), 'dashboard: … and opens its list');
+    await page.goBack();
+    await waitFor(page, () => document.querySelectorAll('.board-tile').length === 6);
+    await page.click('.board-tile[data-key=minus]');
+    check(await waitFor(page, () => /ZZ-WASH-08/.test(document.body.innerText) && !/ZZ-BODY-3R|ZZ-LABOUR/.test(document.body.innerText)), 'dashboard: below 0, without what never came in');
+    await page.getByRole('tab', { name: 'ไม่เคยรับเข้า' }).click();
+    check(await waitFor(page, () => /ZZ-BODY-3R/.test(document.body.innerText) && !/ZZ-LABOUR/.test(document.body.innerText)), 'dashboard: … that is a list of its own, no labour in it');
+    await sleep(300);
+    await shot(page, 'm29_board_list');
+    await go(page, 'board/used');
+    await page.locator('.item-row').filter({ hasText: 'RRS-A-033' }).click();
+    check(await waitFor(page, () => location.hash === '#/stock/item/RRS-A-033'), 'dashboard: a row opens its item');
+
+    await go(page, 'stock');
+    await hear(page, ['อาร์อาร์เอส ที ศูนย์สองสอง แอล', 'อาหารที่ 022']);
+    await page.click('.search .mic');
+    check(/บริการของโทรศัพท์/.test(await page.innerText('.voice')), 'voice: says first where the sound goes');
+    check(await page.evaluate(() => window.testStarts) === 0, 'voice: does not listen before that is accepted');
+    await sleep(300);
+    await shot(page, 'm30_voice');
+    await page.evaluate(() => { window.testSlow = 1500; });
+    await page.getByRole('button', { name: 'เริ่มพูด' }).click();
+    check(await waitFor(page, () => document.querySelector('.v-listen h2').innerText.startsWith('อาร์')), 'voice: shows the words while they are said');
+    await shot(page, 'm31_voice_listen');
+    check(await waitFor(page, () => !document.querySelector('.voice') && document.querySelectorAll('.item-row').length === 1 && /RRS-T-022-L-84/.test(document.querySelector('.item-row').innerText)), 'voice: a code said letter by letter finds its part');
+    check(await page.evaluate(() => window.testLang) === 'th-TH', 'voice: listens in Thai');
+    await page.evaluate(() => { window.testSlow = 0; });
+    await hear(page, ['เสาหน้าแปดสิบสี่ขวา']);
+    await page.click('.search .mic');
+    check(await waitFor(page, () => document.querySelector('.search input').value === 'เสาหน้า 84 ขวา' && document.querySelectorAll('.item-row').length === 1), 'voice: a name with a number in words; not asked again');
+    await hear(page, ['ช้างบินได้']);
+    await page.click('.search .mic');
+    check(await waitFor(page, () => /ไม่พบรายการ/.test((document.querySelector('.v-none') || {}).innerText || '')), 'voice: says when nothing is found');
+    await page.click('.voice-close');
+    check(await page.inputValue('.search input') === 'เสาหน้า 84 ขวา', 'voice: closed, the field is as it was');
+    await hear(page, [], 'no-speech');
+    await page.click('.search .mic');
+    check(await waitFor(page, () => !!document.querySelector('.v-nothing')), 'voice: nothing said → once more');
+    await hear(page, [], 'network');
+    await page.getByRole('button', { name: 'พูดใหม่' }).click();
+    check(await waitFor(page, () => /อินเทอร์เน็ต/.test((document.querySelector('.v-keyboard') || {}).innerText || '')), 'voice: no internet → the microphone of the keyboard');
+    await sleep(200);
+    await shot(page, 'm32_voice_keyboard');
+    await page.getByRole('button', { name: 'เปิดแป้นพิมพ์' }).click();
+    check(await page.evaluate(() => document.activeElement === document.querySelector('.search input')), 'voice: … and the field is ready to be typed or dictated in');
+    await hear(page, [], 'service-not-allowed');
+    await page.click('.search .mic');
+    await waitFor(page, () => !!document.querySelector('.v-keyboard'));
+    await page.click('.voice-close');
+    const starts = await page.evaluate(() => window.testStarts);
+    await page.click('.search .mic');
+    check(await waitFor(page, () => !!document.querySelector('.v-keyboard')) && await page.evaluate(() => window.testStarts) === starts, 'voice: a phone that cannot is remembered');
+    await hear(page, ['ปะกับ']);
+    await page.getByRole('button', { name: 'ลองฟังในแอปอีกครั้ง' }).click();
+    check(await waitFor(page, () => /RRS-A-127/.test((document.querySelector('.item-row') || {}).innerText || '')), 'voice: … and may be tried again');
+    await page.click('.help-btn');
+    await page.waitForSelector('.assist-ask .mic');
+    await hear(page, ['เบิกของยังไง']);
+    await page.click('.assist-ask .mic');
+    check(await waitFor(page, () => document.querySelectorAll('.assist-body ol li').length === 3), 'voice: a question for the assistant is answered at once');
+    await ctx.close();
+    // a browser without speech recognition: only the keyboard
+    const bare = await open({ dark: true });
+    await bare.ctx.addInitScript(() => { delete window.webkitSpeechRecognition; delete window.SpeechRecognition; });
+    await bare.page.goto(`${info.app}#/stock`);
+    await bare.page.waitForSelector('.search .mic');
+    await bare.page.click('.search .mic');
+    check(await waitFor(bare.page, () => !!document.querySelector('.v-keyboard') && !/ลองฟัง/.test(document.querySelector('.voice').innerText)), 'voice: a browser without it → the keyboard');
+    await go(bare.page, 'board');
+    await shot(bare.page, 'm33_board_dark');
+    await bare.ctx.close();
+  };
+  if (args.part === 'board') {
+    await boardAndVoice();
+    await browser.close();
+    check(!errors.length, `no errors in the page ${[...new Set(errors)].slice(0, 5).join(' | ')}`);
+    process.exit(failures.length ? 1 : 0);
+  }
+  await boardAndVoice();
+
   const { ctx, page } = await open();
   await page.goto(`${info.app}#/home`);
   check(await waitFor(page, () => document.querySelectorAll('.stat').length === 4), 'home: four numbers of today');
@@ -73,7 +193,7 @@ async function waitFor(page, fn, ms = 12000) {
     const { lead, findTarget } = await import('/js/assistant.js');
     const { api } = await import('/js/api.js');
     const out = [];
-    for (const key of ['record', 'scrap', 'find_item', 'issue', 'receive_buy', 'receive_made', 'order', 'count', 'pick', 'confirm', 'minmax', 'check', 'problem']) {
+    for (const key of ['record', 'scrap', 'find_item', 'voice', 'board', 'issue', 'receive_buy', 'receive_made', 'order', 'count', 'pick', 'confirm', 'minmax', 'check', 'problem']) {
       const topic = await api.get('assistant', { topic: key });
       const at = topic.steps.findIndex((s) => s.route && s.find);
       lead({ ...topic, steps: topic.steps.slice(at, at + 1) });

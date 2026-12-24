@@ -4,14 +4,14 @@ does it: confirm what the phones sent, pick for a job, receive finished pieces, 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QInputDialog, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...core.movements import ST_DRAFT
 from ...core.production import job_documents
 from ...core.purchasing import RequestLine
-from ...core.store_map import norm
 from ...core.store_today import EMPTY, TITLES
 from ..count_dialog import CountDialog, print_sheet
+from ..item_dialogs import ask_location
 from ..state import AppState
 from ..widgets import FlowLayout, PageHeader, button, empty_hint, fill, selected_rows, table
 
@@ -297,15 +297,4 @@ class TodayPage(QWidget):
         self.state.notify(f"ร่าง {doc.doc_no} แล้ว – ตรวจจำนวนแล้วกด บันทึก")
 
     def set_location(self, codes: list[str]) -> None:
-        known = [x["location"] for x in self.hub.service.locations("", 300)]
-        text, ok = QInputDialog.getItem(self, "ตั้งตำแหน่งเก็บ", f"{len(codes)} รหัสที่เลือก → ช่อง (เลือก หรือพิมพ์ เช่น P-POST-04):",
-                                        ["", *known], 0, True)
-        text = norm(text)
-        if not ok or not text:
-            return
-        for code in codes:
-            before = self.state.catalog.location_of(code)
-            self.state.catalog.set_location(code, text)
-            self.state.log("stock.location", "item", code, {"location": before}, {"location": text})
-        self.state.save_catalog()
-        self.state.notify(f"ตั้งตำแหน่ง {len(codes)} รหัส → {text}")
+        ask_location(self.state, self.hub.service, codes, self)

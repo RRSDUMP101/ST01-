@@ -4,6 +4,7 @@ import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { Button, Card, Chip, Empty, KV, Loader, Page, Section, Seg, StatusChip, Stepper } from '../ui.js';
 import { openConfirm } from './today.js';
+import { SearchBox } from '../voice.js';
 import { sees } from './orders.js';
 import { feedback, go, html, local, num, store, timeAgo, toast, useEffect, useState } from '../lib.js';
 
@@ -83,11 +84,8 @@ function NewDoc({ route, onSent }) {
         </select></label>
     </${Section}>
     <${Section} title=${`รายการ (${draft.lines.length})`}>
-      <div class="search">
-        <${Icon} name="search" size=${20} />
-        <input type="search" placeholder="ค้นหารหัส / ชื่อ เพื่อเพิ่มรายการ" value=${typed} onInput=${(e) => setTyped(e.target.value)} />
-        <button class="icon-btn solid" aria-label="สแกนป้าย" onClick=${() => go('scan?mode=info')}><${Icon} name="scan" /></button>
-      </div>
+      <${SearchBox} value=${typed} onText=${setTyped} placeholder="ค้นหารหัส / ชื่อ เพื่อเพิ่มรายการ">
+        <button class="icon-btn solid" aria-label="สแกนป้าย" onClick=${() => go('scan?mode=info')}><${Icon} name="scan" /></button></${SearchBox}>
       ${q ? html`<${Loader} state=${found} rows=${2}>${(rows) => (rows.length ? html`<div class="list">${rows.slice(0, 12).map((it) => html`
         <button class="item-row" onClick=${() => add(it)}><span class="ir-main"><b>${it.code}</b><span>${it.name}</span>
           <small>${it.location ? `📍 ${it.location}` : ''}</small></span>

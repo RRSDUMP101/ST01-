@@ -5,26 +5,33 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListWidget,
-                               QListWidgetItem, QMenu, QSplitter, QTableView, QTabWidget, QVBoxLayout,
+                               QListWidgetItem, QMenu, QPushButton, QSplitter, QStackedWidget, QTableView, QTabWidget, QVBoxLayout,
                                QWidget)
 
 from ...core.company_files import (SHEET_STEEL, export_steel_issue, export_stock_count, read_company_workbook,
                                    sheet_names)
 from ...core.express import read_express_file
 from ...core.part_match import CLOSE, M_NONE, M_STOCK_CODE, match_parts
-from ...core.stock import (ST_LOW, ST_MISSING, ST_OK, ST_SHORT, STOCK_KEYS, STOCK_NUMERIC, StockList,
+from ...core.purchasing import RequestLine
+from ...core.stock import (REQUIREMENT_HEADERS, ST_LOW, ST_MISSING, ST_OK, ST_SHORT, STOCK_KEYS, STOCK_NUMERIC, StockList,
                            apply_status_to_parts, check_requirements, export_requirements)
 from ..actions import TABLE_FILTER
+from ..item_dialogs import IN, OUT, CountOne, MoveDialog, ask_location
 from ..state import AppState
-from ..table_models import RequirementModel, SmartFilterProxy, StockTableModel
-from ..widgets import PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
+from ..stock_cards import CardView, ItemPanel, Pictures
+from ..table_models import RequirementModel, StockFilterProxy, StockTableModel
+from ..widgets import FlowLayout, PageHeader, PageTabs, StatusChipRow, button, empty_hint, fill, order_columns, selected_rows, table
 from .parts_ready import PartsReadyTab
 from .orders import OrdersTab
 from .replenish import ReplenishTab
 from .steel import SteelTab
+
+
+CARDS, TABLE = "cards", "table"
+VIEW_KEY = "stock/view"
 
 
 def _table(model) -> QTableView:
@@ -44,6 +51,8 @@ class StockPage(QWidget):
         super().__init__(parent)
         self.state = state
         self.actions = actions
+        self.hub = None  # given by the window once it exists (connect_to): the numbers, the pictures
+        self.cards = self.panel = self.pictures = None
         self._migrate_old_cache()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
@@ -61,15 +70,15 @@ class StockPage(QWidget):
         exp.setMenu(menu)
         lay.addWidget(header)
 
-        self.tabs = QTabWidget()
+        self.tabs = PageTabs()
         lay.addWidget(self.tabs, 1)
 
         # --- tab 1: stock master
         stock_tab = QWidget()
         sl = QVBoxLayout(stock_tab)
         sl.setContentsMargins(12, 12, 12, 12)
-        split = QSplitter(Qt.Horizontal)
-        src_box = QWidget()
+        split = self.split = QSplitter(Qt.Horizontal)
+        src_box = self.src_box = QWidget()
         src_lay = QVBoxLayout(src_box)
         src_lay.setContentsMargins(0, 0, 8, 0)
         cap = QLabel("แหล่งข้อมูลสต็อก (ติ๊ก = ใช้ตรวจวัตถุดิบ)")
@@ -86,19 +95,41 @@ class StockPage(QWidget):
         table_box = QWidget()
         tl = QVBoxLayout(table_box)
         tl.setContentsMargins(0, 0, 0, 0)
-        row = QHBoxLayout()
+        bar = QWidget()
+        row = FlowLayout(bar, 8, 6)
+        self.view_buttons: dict[str, QPushButton] = {}
+        group = QButtonGroup(self)
+        for key, text, tip in ((TABLE, "☰  ตาราง", "ทุกคอลัมน์ แก้ตัวเลขได้"), (CARDS, "▦  การ์ด", "รูปชิ้นงาน ยอดใช้ได้ ช่องเก็บ และปุ่มเบิก / รับ / นับ")):
+            b = QPushButton(text)
+            b.setObjectName("SegBtn")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, k=key: self.show_as(k))
+            group.addButton(b)
+            self.view_buttons[key] = b
+            row.addWidget(b)
+        self.view_buttons[TABLE].setChecked(True)
         self.stock_search = QLineEdit()
+        self.stock_search.setMinimumWidth(260)
         self.stock_search.setPlaceholderText("ค้นหา รหัส / ชื่อสินค้า / วัสดุ / ขนาด …")
         self.stock_search.setClearButtonEnabled(True)
         self.stock_search.setToolTip("พิมพ์บางส่วนของรหัสหรือชื่อ เช่น 01-B00, 3 มม., หูช้าง (Ctrl+F)")
         self.stock_search.textChanged.connect(self._filter_stock)
-        row.addWidget(self.stock_search, 2)
+        row.addWidget(self.stock_search)
+        self.show_what = QComboBox()
+        for key, text in StockFilterProxy.SHOW:
+            self.show_what.addItem(text, key)
+        self.show_what.currentIndexChanged.connect(lambda _i: self._show_filter())
+        row.addWidget(self.show_what)
+        self.edit_buttons = []
         for text, slot, tip in (("+ เพิ่มรายการ", self._add_item, "เพิ่มรายการสต็อกเอง (แหล่ง: เพิ่มเอง) แล้วพิมพ์ในตาราง"),
                                 ("ลบที่เลือก", self._remove_items, "ลบรายการที่เลือกออกจากสต็อกในโปรแกรม")):
             b = button(text, tooltip=tip)
             b.clicked.connect(slot)
             row.addWidget(b)
-        tl.addLayout(row)
+            self.edit_buttons.append(b)
+        tl.addWidget(bar)
         self.source_label = QLabel()
         self.source_label.setObjectName("Hint")
         self.source_label.setWordWrap(True)
@@ -106,7 +137,8 @@ class StockPage(QWidget):
         self.stock_model = StockTableModel(state.stock, self)
         self.stock_model.dataChanged.connect(self._stock_edited)
         # search and sort (click a column head) without changing the order of the stock itself
-        self.stock_proxy = SmartFilterProxy(self, [i for i, k in enumerate(STOCK_KEYS) if k not in STOCK_NUMERIC])
+        self.stock_proxy = StockFilterProxy(self, [i for i, k in enumerate(STOCK_KEYS) if k not in STOCK_NUMERIC],
+                                            lambda item: self.state.catalog.location_of(item.code, item))
         self.stock_proxy.setSourceModel(self.stock_model)
         self.stock_proxy.setSortRole(Qt.EditRole)  # numbers sort as numbers
         self.stock_view = _table(self.stock_proxy)
@@ -115,9 +147,14 @@ class StockPage(QWidget):
         self.stock_view.horizontalHeader().setSortIndicatorClearable(True)
         empty_hint(self.stock_view, lambda: "ไม่พบรายการที่ตรงกับการค้นหา / ตัวกรอง – ล้างช่องค้นหาเพื่อดูทั้งหมด" if self.state.stock.items else
                    "ยังไม่มีสต็อก – กด นำเข้าไฟล์สต็อก (Express Excel/CSV/รายงาน, ไฟล์นับสต๊อค, สต็อกเหล็ก)")
-        for i, w in enumerate([130, 230, 50, 70, 90, 80, 50, 80, 90, 50, 50, 50, 60]):
+        for i, w in enumerate([160, 230, 50, 70, 90, 80, 50, 80, 90, 50, 50, 50, 60, 120, 70, 60, 110]):
             self.stock_view.setColumnWidth(i, w)
-        tl.addWidget(self.stock_view, 1)
+        # what is looked for first, first: how many there are, how many are free, how many the jobs lack
+        at = {k: i for i, k in enumerate([*STOCK_KEYS, *(k for k, _t in StockTableModel.EXTRA)])}
+        order_columns(self.stock_view, [at[k] for k in ("code", "name", "on_hand", "free", "short", "status", "unit")])
+        self.views = QStackedWidget()
+        self.views.addWidget(self.stock_view)
+        tl.addWidget(self.views, 1)
         split.addWidget(table_box)
         split.setSizes([260, 1000])
         sl.addWidget(split, 1)
@@ -146,6 +183,8 @@ class StockPage(QWidget):
         empty_hint(self.req_view, "กด ตรวจวัตถุดิบเทียบสต็อก – เทียบสิ่งที่ Part List × จำนวนคันต้องใช้กับยอดคงเหลือ")
         for i, w in enumerate([140, 210, 55, 80, 80, 110, 60, 60, 100, 100, 75, 200, 160, 120]):
             self.req_view.setColumnWidth(i, w)
+        order_columns(self.req_view, [REQUIREMENT_HEADERS.index(x) for x in ("รหัสสินค้า", "รายการ", "สถานะ", "ต้องใช้", "คงเหลือ",
+                                                                             "คงเหลือหลังเบิก", "แนะนำสั่งซื้อ", "หน่วย")])
         self.check_tabs = QTabWidget()
         self.check_tabs.addTab(self.req_view, "ผลตรวจวัตถุดิบ")
         match_page = QWidget()
@@ -218,6 +257,124 @@ class StockPage(QWidget):
         self._stock_replaced()
         self._sync_build()
         self._show_requirements()
+
+    # ---- the cards, and what is done with one item --------------------------------------------------------------------
+    def connect_to(self, hub) -> None:
+        self.hub = hub
+        self.stock_model.numbers = self._numbers
+        self.pictures = Pictures(hub.service, self)
+        self.cards = CardView(self.stock_proxy, self.pictures, self._numbers)
+        empty_hint(self.cards, self.stock_view._empty_hint.text)
+        self.cards.selectionModel().currentChanged.connect(lambda now, _old: self._chosen(now))
+        self.cards.clicked.connect(self._chosen)
+        self.views.addWidget(self.cards)
+        self.panel = ItemPanel(hub.service, self.pictures)
+        self.panel.act.connect(self.act)
+        self.split.addWidget(self.panel)
+        self.panel.hide()
+        self._known: dict[int, dict] = {}
+        QTimer.singleShot(60_000, self.pictures, self.pictures.tidy)
+        self._due = QTimer(self)
+        self._due.setSingleShot(True)
+        self._due.setInterval(150)
+        self._due.timeout.connect(self._numbers_changed)
+        for signal in (self.state.jobs_changed, self.state.stock_changed, self.state.ledger_changed, self.state.orders_changed,
+                       self.state.catalog_changed, self.state.models_changed, hub.changed):
+            signal.connect(self._later)
+        self.show_as(self.state.settings.get(VIEW_KEY, TABLE), save=False)
+
+    def _later(self, *_args) -> None:
+        self._known.clear()
+        self._due.start()
+
+    def _numbers(self, item) -> dict:
+        """{free, short, status, place} of an item, as the phones show it; what is short but ordered says so."""
+        known = self._known.get(id(item))
+        if known is None or known["of"] is not item or known["on_hand"] != item.on_hand:
+            service = self.hub.service
+            known = {**service.stock_numbers(item), "of": item, "on_hand": item.on_hand, "place": service._location(item.code, item)}
+            ordered = service.ordered_text(item.code) if known["status"] in ("ขาด", "ต่ำกว่า Min") and item.code else ""
+            if ordered:
+                known["status"] = "สั่งแล้ว รอรับ" if ordered.startswith("สั่ง") else "ขอซื้อแล้ว"
+            self._known[id(item)] = known
+        return known
+
+    def _numbers_changed(self) -> None:
+        self._known.clear()
+        self.pictures.forget()
+        self.stock_model.numbers_changed()
+        if self.is_cards():
+            self.cards.viewport().update()
+            self.panel.show_item(self.panel.item if self.panel.item in self.state.stock.items else self._again())
+
+    def _again(self):
+        """The item chosen, after the stock was built again."""
+        old = self.panel.item
+        return next((i for i in self.state.stock.items if old is not None and i.code == old.code and i.name == old.name), None)
+
+    def is_cards(self) -> bool:
+        return self.cards is not None and self.views.currentWidget() is self.cards
+
+    def show_as(self, view: str, save: bool = True) -> None:
+        cards = view == CARDS and self.cards is not None
+        index = (self.stock_view if cards else self.cards or self.stock_view).currentIndex()
+        self.views.setCurrentIndex(1 if cards else 0)
+        self.view_buttons[CARDS if cards else TABLE].setChecked(True)
+        self.src_box.setVisible(not cards)
+        for b in self.edit_buttons:
+            b.setVisible(not cards)
+        if self.panel is not None:
+            self.panel.setVisible(cards)
+        if cards:
+            self.split.setSizes([0, max(400, self.split.width() - 340), 330])
+        now = self.views.currentWidget()
+        if index.isValid():
+            now.setCurrentIndex(index.siblingAtColumn(0))
+            now.scrollTo(index.siblingAtColumn(0), QAbstractItemView.PositionAtCenter)
+        elif cards and self.stock_proxy.rowCount():
+            now.setCurrentIndex(self.stock_proxy.index(0, 0))
+        if cards:
+            self._chosen(self.cards.currentIndex())
+        self._count_stock()
+        if save:
+            self.state.settings.set(VIEW_KEY, view)
+
+    def _chosen(self, index) -> None:
+        if self.panel is not None and self.is_cards():
+            self.panel.show_item(index.data(StockTableModel.ITEM) if index.isValid() else None)
+
+    def show_item(self, code: str) -> None:
+        """This item, as a card (the dashboard, the assistant)."""
+        self.tabs.setCurrentIndex(0)
+        self.show_what.setCurrentIndex(0)
+        self.stock_search.setText(code)
+        self.show_as(CARDS, save=False)
+        row = next((r for r in range(self.stock_proxy.rowCount())
+                    if code in (self.stock_proxy.index(r, 0).data(), self.stock_proxy.index(r, 1).data())), 0)
+        self.cards.setCurrentIndex(self.stock_proxy.index(row, 0))
+
+    def act(self, what: str):
+        """A button of the item panel. Answers the dialog (it is open, not run)."""
+        item, service = self.panel.item, self.hub.service
+        if item is None or not item.code:
+            return None
+        if what == "buy":
+            free = service.stock_numbers(item)["free"]
+            need = max(1, (item.max_qty or item.min_qty) - free) if item.min_qty else 1
+            return self.orders.new_request([RequestLine(item.code, item.name, need, item.unit_name)])
+        if what == "place":
+            if ask_location(self.state, service, [item.code], self):
+                self._later()
+            return None
+        dlg = CountOne(self.state, service, item, self) if what == "count" else \
+            MoveDialog(self.state, service, item, OUT if what == "out" else IN, self._receive_order, self)
+        dlg.open()
+        return dlg
+
+    def _receive_order(self, no: str) -> None:
+        self.tabs.setCurrentWidget(self.orders)
+        self.orders.show_order(no)
+        self.orders.receive()
 
     # ---- stock -------------------------------------------------------------
     def _migrate_old_cache(self) -> None:
@@ -300,7 +457,9 @@ class StockPage(QWidget):
         if item:
             self.state.remove_stock_source(item.data(Qt.UserRole))
 
-    def _stock_edited(self, *args) -> None:
+    def _stock_edited(self, first=None, *_args) -> None:
+        if first is not None and first.column() >= len(STOCK_KEYS):  # the numbers that are worked out
+            return
         self.state.save_library()
 
     def _add_item(self) -> None:
@@ -313,10 +472,20 @@ class StockPage(QWidget):
     def _filter_stock(self, text: str = "") -> None:
         self.stock_proxy.set_query(self.stock_search.text())
         self._count_stock()
+        if self.is_cards() and not self.cards.currentIndex().isValid() and self.stock_proxy.rowCount():
+            self.cards.setCurrentIndex(self.stock_proxy.index(0, 0))
+
+    def _show_filter(self) -> None:
+        self.stock_proxy.set_show(self.show_what.currentData())
+        self._filter_stock()
 
     def _count_stock(self) -> None:
         total, shown = len(self.state.stock.items), self.stock_proxy.rowCount()
-        found = f"พบ {shown} จาก {total} รายการ · " if self.stock_search.text().strip() else f"{total} รายการ · "
+        narrow = self.stock_search.text().strip() or self.show_what.currentData()
+        found = f"พบ {shown:,} จาก {total:,} รายการ · " if narrow else f"{total:,} รายการ · "
+        if self.is_cards():
+            self.source_label.setText(f"{found}แตะการ์ดเพื่อดูรูปใหญ่ และเบิก / รับ / นับ / ขอซื้อ ทางขวา")
+            return
         self.source_label.setText(
             f"{found}จาก {len(self.state.active_sources)} แหล่ง (รหัสซ้ำกันใช้แหล่งที่อยู่บนก่อน · ตัวเลขคงเหลือมาจาก"
             "ไฟล์ของสโตร์ ตรวจว่าเป็นรายงานล่าสุดก่อนใช้ · คลิกหัวคอลัมน์เพื่อเรียง · ดับเบิลคลิกเพื่อแก้)")

@@ -166,7 +166,7 @@ class AppState(QObject):
     laser_changed = Signal()  # flat pattern library or cut programs changed
     catalog_changed = Signal()  # assembly groups / shelf locations set by hand
     actor_changed = Signal()  # someone signed in / out
-    orders_changed = Signal()  # ใบขอซื้อ, or the POs of Express were read again
+    orders_changed = Signal()  # ใบขอซื้อ, or the POs / the movements of Express were read again
     went_low = Signal(list)  # a saved document took these items (codes) below their Min
     message = Signal(str)
 
@@ -188,6 +188,7 @@ class AppState(QObject):
         self.counts = CountBook()  # ทยอยนับสต็อก: when each item was counted last, the list of today
         self.requests = RequestBook()  # ใบขอซื้อ made here
         self.po_data = None  # the POs of Express (core/express_po.PoData), read in the background - never saved
+        self.move_data = None  # what moved in Express and when (core/express_moves.MoveData), read with them
         self.requirements: list[RequirementLine] = []
         self.part_matches: list = []  # (Part, part_match.PartMatch) of the last material check
         self.drawing_cache: dict[str, DrawingData] = {}

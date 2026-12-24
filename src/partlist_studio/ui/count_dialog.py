@@ -29,6 +29,34 @@ def print_sheet(state, service, actions) -> None:
         state.notify("บันทึกใบนับแล้ว – พิมพ์แล้วนำไปนับ")
 
 
+def save_counts(state, service, good: list[tuple]) -> str:
+    """good: (stock item, counted, the balance it was compared with). An AJ for what differs - saved, or a draft for
+    accounting when this person may not adjust; every count is remembered. Answers what was done, in words."""
+    who = state.who()
+    doc = cycle_count.adjustment([(item, v) for item, v, _b in good], who)
+    for item, v, before in good:
+        service.counts.record(item.code, v, before, who or "คอม")
+    message = f"บันทึกยอดนับ {len(good)} รายการ – ตรงกับระบบทั้งหมด"
+    if doc is not None:
+        for ln in doc.lines:
+            ln.warehouse = service._warehouse()
+        doc.created_by = who
+        if state.can(Perm.DOC_POST_AJ):
+            state.post_doc(doc)
+            message = f"บันทึกยอดนับ {len(good)} รายการ · ปรับยอด {len(doc.lines)} รายการแล้ว ({doc.doc_no})"
+        else:
+            doc.doc_no = state.ledger.next_no(doc.doc_type, doc.date)
+            state.ledger.docs.append(doc)
+            message = f"บันทึกยอดนับ {len(good)} รายการ · ไม่ตรง {len(doc.lines)} – ทำใบร่าง {doc.doc_no} ให้บัญชีบันทึก"
+    state.save_library()
+    state.log("stock.count", "count", doc.doc_no if doc else "", None,
+              {"items": [{"code": item.code, "counted": v, "on_hand": b} for item, v, b in good]})
+    service.bump("counted")
+    state.ledger_changed.emit()
+    state.notify(message)
+    return message
+
+
 class CountDialog(QDialog):
     def __init__(self, state, service, actions, parent=None):
         super().__init__(parent)
@@ -127,7 +155,7 @@ class CountDialog(QDialog):
 
     def save(self) -> None:
         """An AJ for what differs (saved, or a draft for accounting when this person may not adjust); every count is remembered."""
-        find, who = code_finder(self.state.stock), self.state.who()
+        find = code_finder(self.state.stock)
         good, left, changed = [], {}, set()
         for i, r in enumerate(self.rows):
             text = self.table.item(i, COUNTED).text()
@@ -140,27 +168,7 @@ class CountDialog(QDialog):
                 continue
             good.append((item, v, item.on_hand))
         if good:
-            doc = cycle_count.adjustment([(item, v) for item, v, _b in good], who)
-            for item, v, before in good:
-                self.service.counts.record(item.code, v, before, who or "คอม")
-            self.message = f"บันทึกยอดนับ {len(good)} รายการ – ตรงกับระบบทั้งหมด"
-            if doc is not None:
-                for ln in doc.lines:
-                    ln.warehouse = self.service._warehouse()
-                doc.created_by = who
-                if self.state.can(Perm.DOC_POST_AJ):
-                    self.state.post_doc(doc)
-                    self.message = f"บันทึกยอดนับ {len(good)} รายการ · ปรับยอด {len(doc.lines)} รายการแล้ว ({doc.doc_no})"
-                else:
-                    doc.doc_no = self.state.ledger.next_no(doc.doc_type, doc.date)
-                    self.state.ledger.docs.append(doc)
-                    self.message = f"บันทึกยอดนับ {len(good)} รายการ · ไม่ตรง {len(doc.lines)} – ทำใบร่าง {doc.doc_no} ให้บัญชีบันทึก"
-            self.state.save_library()
-            self.state.log("stock.count", "count", doc.doc_no if doc else "", None,
-                           {"items": [{"code": item.code, "counted": v, "on_hand": b} for item, v, b in good]})
-            self.service.bump("counted")
-            self.state.ledger_changed.emit()
-            self.state.notify(self.message)
+            self.message = save_counts(self.state, self.service, good)
         self.load(left, changed)
         if not changed and not self.rows:
             self.accept()

@@ -25,6 +25,7 @@ from .pages.dashboard import DashboardPage
 from .pages.drawings import DrawingsPage
 from .mobile_hub import MobileHub
 from .orders_feed import OrdersFeed
+from .pages.board import BoardPage
 from .pages.express import ExpressPage
 from .pages.gsheets import GoogleSheetsPage
 from .pages.mobile import MobilePage
@@ -43,7 +44,7 @@ from .workflow import STEP_PAGES, next_action, workflow_steps
 
 # The sidebar in the order of the work: start, the 6 steps from the drawing to the store, then the master data
 NAV_GROUPS = [
-    ("", [("dashboard", "▦   ภาพรวม / เริ่มงาน"), ("today", "☑   งานวันนี้ของสโตร์")]),
+    ("", [("dashboard", "▦   ภาพรวม / เริ่มงาน"), ("today", "☑   งานวันนี้ของสโตร์"), ("board", "◔   แดชบอร์ดสโตร์")]),
     ("ขั้นตอนงาน", [
         ("drawings", "①   แบบ 2D (DWG/DXF)"),
         ("parts", "②   Part List"),
@@ -68,7 +69,7 @@ HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
 <li><b>Part List</b> – ตรวจ/แก้รายการ ดับเบิลคลิกเพื่อแก้ แล้วกด <i>ตรวจวัตถุดิบเทียบสต็อก</i></li>
 <li><b>งานผลิต (SO)</b> – เปิดงานจาก Part List หรือแบบกระบะ บันทึกจำนวนที่ผ่านแต่ละขั้น พิมพ์ใบงาน QR</li>
 <li><b>ตัดเลเซอร์</b> – คำนวณแผนตัด เลือกแผ่นเหล็กในช่อง <i>แผ่นที่ใช้</i> สร้างโปรแกรมตัด บันทึกตัดเสร็จ</li>
-<li><b>สโตร์</b> – สต็อก ผลตรวจวัตถุดิบ Min/Max ชิ้นส่วนพร้อมประกอบ สต็อกเหล็ก</li>
+<li><b>สโตร์</b> – สต็อก (ตาราง หรือการ์ดพร้อมรูป) ผลตรวจวัตถุดิบ Min/Max ชิ้นส่วนพร้อมประกอบ สต็อกเหล็ก</li>
 <li><b>เบิก / รับ</b> – ตรวจใบร่าง PD / FR / RR / AJ แล้วกด <i>บันทึก</i> เพื่อตัด/รับสต็อก แล้วคีย์เข้า Express</li>
 </ol>
 <p>ปุ่ม <b>ขั้นต่อไป</b> (มุมขวาบน) พาไปทำสิ่งที่รออยู่ต่อทันที</p>
@@ -145,7 +146,7 @@ class MainWindow(QMainWindow):
             for key, label in entries:
                 item = QListWidgetItem(label)
                 item.setData(Qt.UserRole, key)
-                item.setSizeHint(QSize(200, 32))  # all 13 fit a 1366 x 768 screen without scrolling
+                item.setSizeHint(QSize(200, 30))  # all 14 fit a 1366 x 768 screen without scrolling
                 if key in STEP_KEYS:
                     item.setToolTip(f"{label.split('   ', 1)[-1]}  (Ctrl+{STEP_KEYS.index(key)})")
                 self.nav.addItem(item)
@@ -184,8 +185,10 @@ class MainWindow(QMainWindow):
         self.pages["express"] = ExpressPage(self.state, self.actions, self.pages["stock"], self.pages["sheets"])
         self.orders_feed = OrdersFeed(self.state, self)
         self.pages["stock"].orders.connect_to(self.mobile_hub, self.orders_feed)
+        self.pages["stock"].connect_to(self.mobile_hub)
         self.pages["mobile"] = MobilePage(self.state, self.actions, self.mobile_hub)
         self.pages["today"] = TodayPage(self.state, self.actions, self.mobile_hub, self.pages)
+        self.pages["board"] = BoardPage(self.state, self.actions, self.mobile_hub, self.orders_feed, self.pages)
         self.pages["settings"] = SettingsPage(self.state)
         # each page in a scroll area: a page taller or wider than the window (a laptop at 125-150 %) scrolls,
         # instead of making the window bigger than the screen and its bottom buttons unreachable

@@ -3,6 +3,7 @@
 import { api } from './api.js';
 import { Icon } from './icons.js';
 import { Button, Spinner, helper } from './ui.js';
+import { SearchBox } from './voice.js';
 import { closeSheet, cls, go, html, local, openSheet, parseRoute, store, useEffect, useRef, useState, useStore } from './lib.js';
 
 const pageName = () => parseRoute().name || 'home';
@@ -40,8 +41,7 @@ function Assistant({ first, page }) {
   const open = (place) => { closeSheet(); setTimeout(() => go(place.route), 200); };
   return html`<div class="assist">
     <form class="assist-ask" onSubmit=${ask}>
-      <div class="search"><${Icon} name="search" size=${20} />
-        <input type="search" enterkeyhint="send" maxlength="200" placeholder="พิมพ์ถาม เช่น เบิกของยังไง" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></div>
+      <${SearchBox} where="ask" value=${typed} onText=${setTyped} onSaid=${(q) => { setTyped(''); load({ q }, q); }} enterkeyhint="send" maxlength="200" placeholder="พิมพ์ถาม เช่น เบิกของยังไง" />
       <${Button} type="submit" disabled=${busy || !typed.trim()}>ถาม</${Button}></form>
     ${stack.length > 1 ? html`<button class="link" onClick=${() => setStack(stack.slice(0, -1))}>‹ ย้อนกลับ</button>` : null}
     ${error ? html`<p class="assist-err">${error}</p>` : null}

@@ -1720,8 +1720,8 @@ def test_store_today_page_does_what_it_shows(window, app, monkeypatch):
     from partlist_studio.core.models import Part
     from partlist_studio.core.production import job_from_parts
     from partlist_studio.core.stock import StockItem, StockList
+    from partlist_studio.ui import item_dialogs
     from partlist_studio.ui.pages import mobile as mobile_mod
-    from partlist_studio.ui.pages import today as today_mod
 
     state = window.state
     state.add_stock_source("ไฟล์นับสต๊อค", StockList(items=[
@@ -1782,7 +1782,7 @@ def test_store_today_page_does_what_it_shows(window, app, monkeypatch):
     page.show_section("place")
     n = page.data["place"]["count"]
     page.table.selectAll()
-    monkeypatch.setattr(today_mod.QInputDialog, "getItem", lambda *a, **k: ("p-post-01", True))
+    monkeypatch.setattr(item_dialogs.QInputDialog, "getItem", lambda *a, **k: ("p-post-01", True))
     page.run()
     page.refresh()
     assert n and page.data["place"]["count"] == 0 and state.catalog.location_of("Q-1") == "P-POST-01"

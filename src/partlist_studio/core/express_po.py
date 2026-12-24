@@ -110,7 +110,7 @@ def _suppliers(folder) -> dict[str, str]:
     return out
 
 
-def _units(folder) -> dict[str, str]:
+def units(folder) -> dict[str, str]:
     t = express_db.table(folder, "ISTAB")
     if t is None:
         return {}
@@ -131,7 +131,7 @@ def read(folder: str | Path, today: date | None = None) -> PoData:
     head, body = express_db.table(folder, "POPR"), express_db.table(folder, "POPRIT")
     if head is None or body is None:
         raise ValueError("โฟลเดอร์นี้ไม่มีไฟล์ใบสั่งซื้อของ Express (POPR.DBF, POPRIT.DBF)")
-    vendors, units = _suppliers(folder), _units(folder)
+    vendors, unit_names = _suppliers(folder), units(folder)
     found = next(iter(express_db.companies(folder)), None)
     data = PoData(str(folder), found.name if found else Path(folder).name, stamp=mark)
 
@@ -160,7 +160,7 @@ def read(folder: str | Path, today: date | None = None) -> PoData:
         code, unit = express_db.clean(code), express_db.clean(unit)
         factor = factor if factor and factor > 0 else 1
         ordered, left, price = round(max(0.0, (qty or 0) - (off or 0)) * factor, 6), (left or 0) * factor, (price or 0) / factor
-        line = ExpressLine(code, express_db.clean(name), units.get(unit, unit), ordered,
+        line = ExpressLine(code, express_db.clean(name), unit_names.get(unit, unit), ordered,
                            round(min(max(left, 0.0), ordered), 6) if po.status == ST_OPEN else 0.0, price)
         po.lines.append(line)
         key = _key(code)

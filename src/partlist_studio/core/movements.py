@@ -29,6 +29,7 @@ DOC_TYPES: dict[str, tuple[str, int]] = {
     "AJ": ("ปรับปรุงยอด (ตรวจนับ)", 0),
 }
 OUT_TYPES = {k for k, (_n, sign) in DOC_TYPES.items() if sign < 0}
+IN_TYPES = {k for k, (_n, sign) in DOC_TYPES.items() if sign > 0}
 ST_DRAFT = "ร่าง"
 ST_POSTED = "บันทึกแล้ว"
 ST_CANCELLED = "ยกเลิก"

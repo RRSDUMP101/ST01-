@@ -30,6 +30,7 @@ def service(tmp_path, monkeypatch):
     ("บันทึกผิดแก้ยังไง", "draft"), ("จัดของให้งาน", "pick"), ("ใครยืนยันใบเบิกได้", "confirm"), ("ให้สิทธิ์มือถือยืนยัน", "right"),
     ("สั่งซื้อเหล็ก", "minmax"), ("ตัดเลเซอร์กี่แผ่น", "laser"), ("ย้ายของไปช่องอื่น", "location"), ("ใช้ที่บ้านได้ไหม", "online"),
     ("ลืมรหัสผ่าน", "users"), ("รับของตาม po", "order"), ("ดูของค้างรับ", "order"), ("นับสต็อกวันนี้", "count"),
+    ("ของไม่เคลื่อนไหวมีอะไรบ้าง", "board"), ("ยอดติดลบเกิดจากอะไร", "board"), ("เปิดแดชบอร์ด", "board"), ("ดูรูปชิ้นงาน", "cards"), ("ค้นหาด้วยเสียง", "voice"),
 ])
 def test_plain_questions_reach_their_topic(service, question, key):
     for phone in (False, True):
@@ -57,6 +58,18 @@ def test_answers_from_the_data_and_when_it_does_not_know(service):
     assert brain.answer(service, "ใช้ไม่เป็นเลย")["kind"] == "start" == brain.answer(service, "")["kind"]
     lost = brain.answer(service, "asdf", page="movements")
     assert lost["kind"] == "none" and "issue" in [m["key"] for m in lost["more"]]
+
+
+def test_every_component_of_a_screen_is_there():
+    """There is no bundler to notice it: a component that is used but not imported leaves the screen empty."""
+    for f in MOBILE.rglob("*.js"):
+        text = f.read_text(encoding="utf-8")
+        known = set(re.findall(r"(?:function|const|class)\s+([A-Z]\w*)", text)) | {"Fragment"}
+        for names in re.findall(r"import\s*\{([^}]*)\}", text):
+            known |= {n.split(" as ")[-1].strip() for n in names.split(",")}
+        known |= {n for row in re.findall(r"const\s*[\[{]([^=]*)[\]}]\s*=", text) for n in re.findall(r"\b[A-Z]\w*", row)}
+        used = set(re.findall(r"<\$\{([A-Z]\w*)\}", text))
+        assert used <= known, (f.name, used - known)
 
 
 def test_every_name_in_the_topics_exists():

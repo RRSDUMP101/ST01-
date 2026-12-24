@@ -11,7 +11,7 @@ from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIntValidator, QPaint
 from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QBoxLayout, QDialog,
                                QDialogButtonBox, QFrame, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel,
                                QLayout, QLineEdit, QProgressBar, QPushButton, QScrollArea, QStyle, QStyledItemDelegate,
-                               QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from . import theme
 
@@ -229,6 +229,30 @@ class FlowLayout(QLayout):
         return max(0, y - self._v - rect.y() + m.bottom())
 
 
+class PageTabs(QTabWidget):
+    """The tabs that fill a page: as big as the window lets them be, and never smaller than the tab on top needs. (A QTabWidget
+    asks for the width of its widest tab and the height of its tallest with every wrapped line - then the page scrolls round a
+    table that scrolls itself, because of a tab nobody is looking at.)"""
+
+    HEIGHT = 420
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _i: self.updateGeometry())
+
+    def hasHeightForWidth(self):  # noqa: N802 - Qt API
+        return False
+
+    def minimumSizeHint(self):  # noqa: N802
+        now = self.currentWidget()
+        size = now.minimumSizeHint() if now is not None else QSize(0, 0)
+        return QSize(max(200, size.width() + 8), size.height() + self.tabBar().sizeHint().height() + 8)
+
+    def sizeHint(self):  # noqa: N802
+        least = self.minimumSizeHint()
+        return QSize(least.width(), max(self.HEIGHT, least.height()))
+
+
 class EmptyHint(QObject):
     """What to do first, written in an empty table or list ("ยังไม่มี… – กด …") instead of a blank box.
     text: the words, or a function giving them (e.g. "ไม่พบ …" while a search hides every row)."""
@@ -308,6 +332,13 @@ def table(headers: list[str], widths: list[int] | None = None, editable: bool = 
     for i, w in enumerate(widths or []):
         t.setColumnWidth(i, w)
     return t
+
+
+def order_columns(view, first: list[int]) -> None:
+    """These columns first, in this order (numbers of the model); the others follow as they were."""
+    head = view.horizontalHeader()
+    for place, column in enumerate(first):
+        head.moveSection(head.visualIndex(column), place)
 
 
 def fill(t: QTableWidget, rows: list[list], status_col: int | None = None, data: list | None = None) -> None:
@@ -747,11 +778,18 @@ class Worker(QRunnable):
             result = self.fn(*self.args, **self.kwargs)
         except Exception as exc:  # noqa: BLE001 - reported in the UI
             traceback.print_exc()
-            self.signals.failed.emit(str(exc))
+            self._tell(self.signals.failed, str(exc))
         else:
-            self.signals.done.emit(result)
+            self._tell(self.signals.done, result)
         finally:
             _hold_gc(False)
+
+    @staticmethod
+    def _tell(signal, value) -> None:
+        try:
+            signal.emit(value)
+        except RuntimeError:  # the program was closed meanwhile: nobody waits for it
+            pass
 
 
 _ACTIVE: set[Worker] = set()

@@ -106,7 +106,7 @@ export function cls(...names) {
 export function tone(status = '') {
   const s = String(status);
   if (/^(เสร็จ|พอ|พร้อม|ยืนยันแล้ว|แก้แล้ว|ใช้จากสต็อก)/.test(s)) return 'ok';
-  if (/^(ขาด|หมด|ไม่พบ|เลยกำหนด|รอแก้)/.test(s)) return 'bad';
+  if (/^(ขาด|หมด|ยอดติดลบ|ไม่พบ|เลยกำหนด|รอแก้)/.test(s)) return 'bad';
   if (/^(ต่ำกว่า Min|รอตรวจ|ระหว่างผลิต|รอ)/.test(s)) return 'warn';
   return 'muted';
 }

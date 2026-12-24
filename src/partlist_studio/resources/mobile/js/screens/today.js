@@ -4,6 +4,7 @@ import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { Button, Card, Chip, Loader, Page, Section, StatusChip } from '../ui.js';
 import { canPlace, openPlace } from '../place.js';
+import { BoardLink } from './board.js';
 import { cls, feedback, go, html, num, openSheet, pct, store, timeAgo, toast, uid, useEffect, useState, useStore } from '../lib.js';
 import { openCount } from '../sheets.js';
 
@@ -34,7 +35,8 @@ export function TodayScreen({ route }) {
         : html`<p class="muted small today-none"><${Icon} name="check" size=${16} /> ${s.empty}</p>`}
           ${all && s.count > s.rows.length ? html`<p class="muted small">แสดง ${s.rows.length} จาก ${num(s.count)} รายการ – ดูทั้งหมดที่คอม</p>` : null}
         </${Section}></div>`;
-      })}`}</${Loader}>
+      })}
+      <${BoardLink} />`}</${Loader}>
   </${Page}>`;
 }
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,7 @@ def main() -> int:
     state.settings.q.clear()
     state.add_stock_source("ไฟล์นับสต๊อค", demo.stock)
     state.catalog, state.jobs, state.requests, state.po_data = demo.catalog, demo.jobs, demo.requests, demo.po_data
+    state.move_data = demo.move_data
     w = MainWindow(state)
     w.resize(1366, 768)
     w.show()
@@ -72,6 +74,21 @@ def main() -> int:
     stock.tabs.setCurrentIndex(2)
     stock.replenish.run()
     shot(w, "15_minmax.png")
+    stock.tabs.setCurrentIndex(0)
+    stock.show_as("cards", save=False)
+    stock.cards.setCurrentIndex(stock.stock_proxy.index(6, 0))
+    w.grab()  # asks for the pictures of what is on the screen; the simulated ones are drawn in the background
+    end, still_for = time.time() + 15, 0
+    while time.time() < end and still_for < 25:
+        app.processEvents()
+        time.sleep(0.02)
+        still_for = 0 if stock.pictures.busy else still_for + 1
+    shot(w, "24_store_cards.png")
+    dlg = stock.act("out")
+    shot(dlg, "24b_store_issue.png")
+    dlg.close()
+    w.go("board")
+    shot(w, "23_store_board.png")
     state.dirty = False
     w.close()
     state.settings.q.clear()

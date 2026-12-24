@@ -24,6 +24,8 @@ STATUS_COLORS = {
     "ขาด": "#D64545",
     "รอสั่งซื้อ": "#E08A1E",
     "ต่ำกว่า Min": "#E08A1E",
+    "ยอดติดลบ": "#D64545",
+    "หมด": "#8A96A8",
     "ระหว่างผลิต": "#C9A227",
     "ไม่พบในสต็อก": "#7B5BD6",
     # production (รอ… = waiting for that step)
@@ -175,6 +177,10 @@ QPushButton#TodayTile[tone="info"], QPushButton#TodayTile[tone="muted"] {{ color
 QPushButton#TodayTile[tone="ok"] {{ color: #20794A; background: #F0FAF4; }}
 QPushButton#TodayTile:hover {{ border-color: {NAVY}; }}
 QPushButton#TodayTile:checked {{ border: 2px solid {NAVY}; padding: 9px 13px; }}
+QPushButton#SegBtn {{ background: {CARD}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px 12px; color: {MUTED}; }}
+QPushButton#SegBtn:hover {{ border-color: {NAVY}; }}
+QPushButton#SegBtn:checked {{ background: {NAVY}; border-color: {NAVY}; color: white; font-weight: 600; }}
+QListView#Cards {{ background: {BG}; border: none; outline: 0; }}
 #StepArrow {{ color: #B0B8C4; font-size: 16px; padding: 0 2px; }}
 
 #PageTitle {{ font-size: 20px; font-weight: 700; color: {NAVY_DEEP}; }}

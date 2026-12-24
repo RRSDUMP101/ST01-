@@ -36,7 +36,7 @@ from ...core.catalog import (
 from ...core.qr import PREFIX, parse_payload
 from ...core.smart_search import find as find_rows
 from ..state import AppState
-from ..widgets import StatusChipRow, button, empty_hint, fill, selected_rows, table
+from ..widgets import StatusChipRow, button, empty_hint, fill, order_columns, selected_rows, table
 
 COL_LOCATION = PART_STOCK_HEADERS.index("ตำแหน่ง")
 COL_STATUS = PART_STOCK_HEADERS.index("สถานะ")
@@ -82,6 +82,7 @@ class PartsReadyTab(QWidget):
         split.addWidget(self.groups)
         self.table = table(PART_STOCK_HEADERS, [150, 150, 200, 45, 90, 95, 75, 60, 140, 55, 115, 50, 45, 45, 90],
                            editable=True)
+        order_columns(self.table, [PART_STOCK_HEADERS.index(x) for x in ("รหัส", "ชิ้นส่วน", "พร้อมประกอบ", "ใช้ได้", "ขาด", "สถานะ", "ตำแหน่ง")])
         empty_hint(self.table, lambda: "ไม่พบรายการที่ตรงกับการค้นหา / ตัวกรอง" if self.search.text().strip() else
                    "ยังไม่มีชิ้นส่วน – นำเข้าสต็อก หรือเปิดงานผลิต แล้วชิ้นส่วนจะแยกกลุ่มประกอบให้ที่นี่")
         self.table.itemChanged.connect(self._edited)

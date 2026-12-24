@@ -3,6 +3,7 @@
 import { api, useData } from './api.js';
 import { Icon } from './icons.js';
 import { Button, Chip, Loader } from './ui.js';
+import { SearchBox } from './voice.js';
 import { closeSheet, cls, feedback, go, html, norm, num, openSheet, store, toast, useEffect, useState } from './lib.js';
 
 export function canPlace() { return !!(store.state.device || {}).can_place; }
@@ -72,8 +73,7 @@ function PlaceSheet({ item, close, onDone }) {
     <div class="rec-head"><div><div class="rec-name">${item.name || item.code}</div>
       <div class="rec-sub">${item.location ? `ตอนนี้อยู่ที่ ${item.location}` : 'ยังไม่ได้ตั้งตำแหน่ง'}</div></div></div>
     <${Button} size="xl" block icon="scan" onClick=${() => later(() => go(`scan?mode=place&code=${encodeURIComponent(item.code)}`))}>สแกนป้ายช่อง</${Button}>
-    <div class="search"><${Icon} name="search" size=${20} />
-      <input type="search" placeholder="หรือพิมพ์ชื่อช่อง เช่น P-POST-04" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></div>
+    <${SearchBox} where="locations" value=${typed} onText=${setTyped} placeholder="หรือพิมพ์ชื่อช่อง เช่น P-POST-04" />
     ${known ? html`<${Button} size="xl" block icon="check" disabled=${busy} onClick=${() => set(want, { ask: false })}>บันทึกที่ช่อง ${want}</${Button}>` : null}
     <${Loader} state=${slots} rows=${3}>${(list) => (list.length ? html`<div class="list slot-list">${list.map((r) => html`
       <button class=${cls('item-row', norm(r.location) === norm(item.location) && 'on')} disabled=${busy} onClick=${() => set(r.location)}>
@@ -106,8 +106,7 @@ function FillSheet({ location, onAdded }) {
   };
   return html`<div class="rec place-sheet">
     ${onAdded ? null : html`<${Button} size="xl" block icon="scan" onClick=${() => later(() => go(`scan?mode=place&loc=${encodeURIComponent(location)}`))}>สแกนป้ายสินค้า</${Button}>`}
-    <div class="search"><${Icon} name="search" size=${20} />
-      <input type="search" placeholder="ค้นหารหัส หรือชื่อ แล้วแตะเพื่อใส่ช่องนี้" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></div>
+    <${SearchBox} value=${typed} onText=${setTyped} placeholder="ค้นหารหัส หรือชื่อ แล้วแตะเพื่อใส่ช่องนี้" />
     ${q ? html`<${Loader} state=${found} rows=${3}>${(rows) => (rows.length ? html`<div class="list slot-list">${rows.map((it) => html`
       <button class="item-row" disabled=${busy} onClick=${() => add(it)}><span class="ir-main"><b>${it.code}</b><span>${it.name}</span>
         <small>${it.location ? `ตอนนี้ 📍 ${it.location}` : 'ยังไม่มีตำแหน่ง'}</small></span>

@@ -1,5 +1,6 @@
-"""The POs of Express for the whole program (core/express_po.py), read in the background: when the program opens, every few
-minutes when Express saved something, and when somebody asks. Read only - nothing is ever written to Express."""
+"""The POs and the stock movements of Express for the whole program (core/express_po.py, core/express_moves.py), read in the
+background: when the program opens, every few minutes when Express saved something, and when somebody asks. Read only -
+nothing is ever written to Express."""
 
 from __future__ import annotations
 
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ..core import express_po, purchasing
+from ..core import express_moves, express_po, purchasing
 from .express_bot_dialog import DATA_FOLDER_KEY
 from .state import AppState
 from .widgets import run_quiet
@@ -16,13 +17,18 @@ from .widgets import run_quiet
 EVERY_MINUTES = 5
 
 
-def _read(folder: str, seen: tuple | None):
-    """None: nothing changed since `seen`."""
+def _read(folder: str, seen: tuple | None, seen_moves: tuple | None = None):
+    """(the POs, the movements), each None when nothing changed since it was read."""
     if not express_po.has_orders(folder):
         raise ValueError("โฟลเดอร์นี้เปิดไม่ได้ หรือไม่มีไฟล์ใบสั่งซื้อ (POPR.DBF, POPRIT.DBF)")
-    if seen is not None and express_po.stamp(folder) == seen:
-        return None
-    return express_po.read(folder)
+    data = None if seen is not None and express_po.stamp(folder) == seen else express_po.read(folder)
+    moves = None
+    if express_moves.has_moves(folder) and (seen_moves is None or express_moves.stamp(folder) != seen_moves):
+        try:
+            moves = express_moves.read(folder, express_po.units(folder))
+        except (OSError, ValueError):  # only the dashboard needs them: the POs are there all the same
+            moves = None
+    return data, moves
 
 
 class OrdersFeed(QObject):
@@ -44,7 +50,7 @@ class OrdersFeed(QObject):
 
     def set_folder(self, folder: str) -> None:
         self.state.settings.set(DATA_FOLDER_KEY, folder.strip())
-        self.state.po_data = None
+        self.state.po_data = self.state.move_data = None
         self.state.orders_changed.emit()
         self.refresh(True)
 
@@ -59,8 +65,8 @@ class OrdersFeed(QObject):
         folder = self.folder
         if not folder:
             self.error = ""
-            if self.state.po_data is not None:
-                self.state.po_data = None
+            if self.state.po_data is not None or self.state.move_data is not None:
+                self.state.po_data = self.state.move_data = None
                 self.state.orders_changed.emit()
             self.changed.emit()
             return
@@ -71,13 +77,19 @@ class OrdersFeed(QObject):
         data = self.state.po_data
         same = data is not None and Path(data.folder) == Path(folder) and data.read_at.date() == date.today()
         self.changed.emit()
-        run_quiet(_read, lambda r: self._done(folder, r), self._failed, folder, data.stamp if same and not force else None)
+        moves = self.state.move_data if same and not force else None
+        run_quiet(_read, lambda r: self._done(folder, *r), self._failed, folder, data.stamp if same and not force else None,
+                  moves.stamp if moves is not None else None)
 
-    def _done(self, folder: str, data) -> None:
+    def _done(self, folder: str, data, moves=None) -> None:
         self.busy, self.error = False, ""
         if folder != self.folder:
             self.refresh(True)
             return
+        if moves is not None:
+            self.state.move_data = moves
+        elif self.state.move_data is not None:
+            self.state.move_data.read_at = datetime.now()
         if data is not None:
             self.state.po_data = data
             found = purchasing.link_requests(self.state.requests, data)
@@ -89,6 +101,8 @@ class OrdersFeed(QObject):
             self.state.orders_changed.emit()
         elif self.state.po_data is not None:
             self.state.po_data.read_at = datetime.now()  # looked again: still the same
+            if moves is not None:
+                self.state.orders_changed.emit()
         self.changed.emit()
         if self._again:
             self._again = False

@@ -5,6 +5,7 @@ import { canPlace, openPlace } from '../place.js';
 import { openCount } from '../sheets.js';
 import { Button, Card, Chip, Empty, IconButton, KV, Loader, Page, Section, Seg, StatusChip } from '../ui.js';
 import { PartTabs } from '../photos.js';
+import { SearchBox } from '../voice.js';
 import { go, html, num, store, tone, useEffect, useState, useStore } from '../lib.js';
 
 export function StockScreen({ route }) {
@@ -22,11 +23,8 @@ export function StockScreen({ route }) {
   return html`<${Page} title="สต็อก" sub="ชิ้นส่วนพร้อมประกอบ · วัตถุดิบ · ตำแหน่งเก็บ"
     actions=${html`<${IconButton} icon="send" label="เบิก / รับ สต็อก" onClick=${() => go('docs')} />
       <${IconButton} icon="count" label="รายการนับ" badge=${countN || ''} onClick=${() => go('count')} />`}>
-    <div class="search">
-      <${Icon} name="search" size=${20} />
-      <input type="search" placeholder="ค้นหา เช่น เสาหน้า 60 ขวา · rrsa017" value=${typed} onInput=${(e) => setTyped(e.target.value)} />
-      <button class="icon-btn solid" aria-label="สแกน" onClick=${() => go('scan?mode=info')}><${Icon} name="scan" /></button>
-    </div>
+    <${SearchBox} value=${typed} onText=${setTyped} placeholder="ค้นหา เช่น เสาหน้า 60 ขวา · rrsa017">
+      <button class="icon-btn solid" aria-label="สแกน" onClick=${() => go('scan?mode=info')}><${Icon} name="scan" /></button></${SearchBox}>
     <${Seg} options=${[['', 'ทั้งหมด'], ['made', 'ชิ้นส่วนผลิต'], ['short', 'ขาด / ต่ำกว่า Min']]} value=${only} onChange=${setOnly} className="small" />
     <div class="chips-row scroll">${[['', 'ทุกกลุ่ม'], ...groups.map((g) => [g.key, g.name])].map(([k, name]) => html`
       <button class=${`chip tap ${group === k ? 'active' : ''}`} onClick=${() => setGroup(k)}>${name}</button>`)}</div>

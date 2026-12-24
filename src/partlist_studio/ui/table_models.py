@@ -204,6 +204,32 @@ class SmartFilterProxy(QSortFilterProxyModel):
         return not self.matcher or self.matcher(self._fields(row)) > 0
 
 
+class StockFilterProxy(SmartFilterProxy):
+    """The search, and the state of an item on top of it (SHOW)."""
+
+    SHOW = (("", "ทุกรายการ"), ("low", "ขาด / ต่ำกว่า Min"), ("have", "มีของ"), ("minus", "ยอดติดลบ"), ("place", "ยังไม่ตั้งช่องเก็บ"))
+
+    def __init__(self, parent=None, columns: list[int] | None = None, place=None):
+        super().__init__(parent, columns)
+        self.show = ""
+        self.place = place or (lambda item: item.location)
+
+    def set_show(self, show: str) -> None:
+        self.show = show
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, row, parent):  # noqa: N802
+        if self.show:
+            model = self.sourceModel()
+            item = model.stock.items[row]
+            if self.show == "low" and not (model.extra(item)["short"] or (item.min_qty and model.extra(item)["free"] < item.min_qty)):
+                return False
+            if (self.show == "have" and item.on_hand <= 0) or (self.show == "minus" and item.on_hand >= 0) or \
+                    (self.show == "place" and (not item.code or self.place(item))):
+                return False
+        return super().filterAcceptsRow(row, parent)
+
+
 class PartFilterProxy(SmartFilterProxy):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -284,9 +310,24 @@ class ComboDelegate(QStyledItemDelegate):
 
 
 class StockTableModel(QAbstractTableModel):
+    """The stock list, and after its own columns three that are worked out (EXTRA): they cannot be edited."""
+
+    ITEM = Qt.UserRole + 11  # the StockItem of a row
+    EXTRA = (("free", "ใช้ได้"), ("short", "ขาด"), ("status", "สถานะ"))
+
     def __init__(self, stock: StockList, parent=None):
         super().__init__(parent)
         self.stock = stock
+        self.numbers = None  # item → {free, short, status} (MobileService.stock_numbers + what is ordered)
+
+    def extra(self, item: StockItem) -> dict:
+        if self.numbers is not None:
+            return self.numbers(item)
+        return {"free": item.on_hand, "short": 0, "status": ""}
+
+    def numbers_changed(self) -> None:
+        if self.stock.items:
+            self.dataChanged.emit(self.index(0, len(STOCK_KEYS)), self.index(len(self.stock.items) - 1, self.columnCount() - 1))
 
     def set_stock(self, stock: StockList) -> None:
         self.beginResetModel()
@@ -297,17 +338,26 @@ class StockTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.stock.items)
 
     def columnCount(self, parent=QModelIndex()):  # noqa: N802
-        return 0 if parent.isValid() else len(STOCK_KEYS)
+        return 0 if parent.isValid() else len(STOCK_KEYS) + len(self.EXTRA)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):  # noqa: N802
         if role == Qt.DisplayRole:
-            return STOCK_LABELS[STOCK_KEYS[section]] if orientation == Qt.Horizontal else str(section + 1)
+            if orientation != Qt.Horizontal:
+                return str(section + 1)
+            return STOCK_LABELS[STOCK_KEYS[section]] if section < len(STOCK_KEYS) else self.EXTRA[section - len(STOCK_KEYS)][1]
+        if role == Qt.ToolTipRole and orientation == Qt.Horizontal and section >= len(STOCK_KEYS):
+            return ("คงเหลือ ลบด้วยที่จองให้งานที่เปิดอยู่", "จำนวนที่งานที่เปิดอยู่ยังขาด", "สั่งแล้ว รอรับ = ขาดหรือต่ำกว่า Min แต่สั่งไว้แล้ว"
+                    )[section - len(STOCK_KEYS)]
         return None
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
             return None
         item: StockItem = self.stock.items[index.row()]
+        if role == self.ITEM:
+            return item
+        if index.column() >= len(STOCK_KEYS):
+            return self._extra_data(item, self.EXTRA[index.column() - len(STOCK_KEYS)][0], role)
         key = STOCK_KEYS[index.column()]
         value = item.get(key)
         if role == Qt.DisplayRole:
@@ -320,11 +370,28 @@ class StockTableModel(QAbstractTableModel):
             return theme.WARN_BG
         return None
 
+    def _extra_data(self, item: StockItem, key: str, role):
+        if role not in (Qt.DisplayRole, Qt.EditRole, Qt.TextAlignmentRole, Qt.ForegroundRole, Qt.FontRole):
+            return None
+        if role == Qt.TextAlignmentRole:
+            return int(Qt.AlignCenter)
+        if role == Qt.FontRole:
+            font = QFont()
+            font.setBold(True)
+            return font
+        value = self.extra(item)[key]
+        if role == Qt.ForegroundRole:
+            return theme.status_color(value) if key == "status" else theme.status_color("ขาด") if key == "short" and value else None
+        if role == Qt.DisplayRole:
+            return value if key == "status" else _display(value) if value or key == "free" else ""
+        return value
+
     def flags(self, index):
-        return Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable
+        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        return flags | Qt.ItemIsEditable if index.column() < len(STOCK_KEYS) else flags
 
     def setData(self, index, value, role=Qt.EditRole):  # noqa: N802
-        if role != Qt.EditRole:
+        if role != Qt.EditRole or index.column() >= len(STOCK_KEYS):
             return False
         self.stock.items[index.row()].set(STOCK_KEYS[index.column()], value)
         self.dataChanged.emit(index, index)

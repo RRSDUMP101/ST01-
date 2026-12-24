@@ -3,6 +3,7 @@ import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { FirstTime, openAssistant } from '../assistant.js';
 import { openProblem, openRecord } from '../sheets.js';
+import { BoardLink } from './board.js';
 import { AlertCard, TodayCard } from './today.js';
 import { Bar, Button, Card, Chip, Empty, Loader, Ring, Section, Stat, StatusChip } from '../ui.js';
 import { feedback, go, html, num, pct, store, timeAgo, toast, useStore } from '../lib.js';
@@ -37,7 +38,7 @@ export function HomeScreen() {
     <div class="page-body">
       <${FirstTime} device=${device} />
       ${state.data ? html`<${AlertCard} a=${state.data.alerts} />` : null}
-      ${device.role === 'store' || device.role === 'planner' ? html`<${TodayCard} />` : null}
+      ${device.role === 'store' || device.role === 'planner' ? html`<${TodayCard} /><${BoardLink} />` : null}
       <${Loader} state=${state} rows=${5}>${(d) => html`
         <div class="stats">
           <${Stat} label="งานที่เปิด" value=${d.open_jobs} icon="layers" sub=${d.due_soon ? `ใกล้ส่ง ${d.due_soon} งาน` : 'งานผลิต (SO)'} onClick=${() => go('prod?tab=jobs')} />

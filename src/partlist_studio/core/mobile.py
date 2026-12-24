@@ -60,6 +60,8 @@ from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_docume
 from .qr import parse_payload
 from .stock import _key
 from .smart_search import find as find_rows
+from .spoken import choose
+from .store_board import StoreBoard
 from .store_map import StoreMap, direction, parse_location
 
 log = logging.getLogger(__name__)
@@ -295,7 +297,7 @@ def simplify(loop: list, tol: float) -> list:
     return out if len(out) >= 3 else pts
 
 
-class MobileService(StoreWork, StoreCare):
+class MobileService(StoreWork, StoreCare, StoreBoard):
     def __init__(self, state, data_dir: str | Path, on_event=None):
         self.state = state
         self.data_dir = Path(data_dir)
@@ -803,6 +805,17 @@ class MobileService(StoreWork, StoreCare):
         sized = any(re.match(r"\d{2,3}", x) for x in part.rest)
         return re.sub(r"(?<![\d.])\d{2,3}(\.\d+)?(?!\d)", "", best[0]).strip() if sized else best[0]
 
+    def still(self, item) -> tuple[Path, SimModel] | None:
+        """(file, model) of the simulated picture of a stock item for the PC; the file is drawn when it is first asked for
+        (core/still.py). None: nothing honest to show."""
+        from .still import STYLE
+
+        model = self._sim(item.code, item.name, spec=item.spec, material=item.material)
+        if model is None:
+            return None
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "-", _key(item.code) or "x").strip("-")[:40] or "x"
+        return self.data_dir / "stills" / f"{safe}-{model.version}-{STYLE}.jpg", model
+
     def model3d(self, code: str) -> dict:
         """The bodies of the model of a code for the phone (js/sim3d.js)."""
         code = (code or "").strip()
@@ -878,12 +891,19 @@ class MobileService(StoreWork, StoreCare):
                         "wip_text": row.wip_text, "incoming": _n(row.incoming), "need": _n(row.need),
                         "short": _n(row.short), "status": row.status, "jobs": row.jobs})
         else:
-            free = item.on_hand if item else 0
-            low = bool(item and item.min_qty and item.on_hand < item.min_qty)
-            out.update({"reserved": 0, "free": _n(free), "wip": {}, "wip_text": "", "incoming": 0, "need": 0,
-                        "short": 0, "status": "ต่ำกว่า Min" if low else ("พอ" if free > 0 else "หมด" if item else "-"),
-                        "jobs": []})
+            out.update({"reserved": 0, "wip": {}, "wip_text": "", "incoming": 0, "need": 0, "jobs": [],
+                        **(self.stock_numbers(item) if item else {"free": 0, "short": 0, "status": "-"})})
         return out
+
+    def stock_numbers(self, item) -> dict:
+        """{free, short, status} of a stock item: what no job has asked for, what the jobs still lack."""
+        row = self._parts().get(_key(item.code)) if item.code else None
+        if row is not None and row.item is not None:
+            status = row.status if row.status != "-" else "หมด"
+            return {"free": _n(row.free), "short": _n(row.short), "status": status if item.on_hand >= 0 or row.short else "ยอดติดลบ"}
+        low = bool(item.min_qty and item.on_hand < item.min_qty)
+        return {"free": _n(item.on_hand), "short": 0, "status": "ยอดติดลบ" if item.on_hand < 0 else "ต่ำกว่า Min" if low else
+                "พอ" if item.on_hand > 0 else "หมด"}
 
     def part_json(self, job: Job, i: int) -> dict:
         p = job.parts[i]
@@ -1076,6 +1096,22 @@ class MobileService(StoreWork, StoreCare):
         out.sort(key=lambda r: (not r["made"], order.get(r["group"], 99), r["code"]))
         out = [out[i] for i, _s in find_rows(query, [(r["code"], r["name"], r["location"]) for r in out])]
         return out[:max(1, min(int(limit or 60), 300))]
+
+    def heard(self, device, texts, where: str = "") -> dict:
+        """ค้นหาด้วยเสียง: the guesses of the phone → {text: what to search with, hits, said: the first guess}."""
+        texts = [str(t)[:200] for t in (texts if isinstance(texts, list) else [texts]) if str(t or "").strip()][:6]
+        if not texts:
+            raise MobileError("ไม่ได้ยินคำพูด")
+        if where == "locations":
+            rows = [(r["location"], r["name"]) for r in self.locations("", 2000)]
+        elif where == "orders":
+            rows = self.order_words(device)
+        else:
+            rows = {_key(i.code): (i.code, i.name, self._location(i.code, i)) for i in self.state.stock.items if i.code}
+            rows.update({k: (r.code, r.name, r.location) for k, r in self._parts().items()})
+            rows = rows.values()
+        text, hits = choose(texts, rows)
+        return {"text": text, "hits": hits, "said": texts[0]}
 
     def item(self, code: str) -> dict:
         out = self.item_json(code)

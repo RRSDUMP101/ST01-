@@ -137,11 +137,20 @@ class StoreCare:
         rows = [o for o in purchasing.sort_for_work([o for o in self.orders() if o.is_open]) if o.old == old]
         n_old = sum(1 for o in self.orders() if o.old)
         if query.strip():
-            hits = find_rows(query, [(o.no, o.pr_no, o.vendor, o.ref, *(f"{x.code} {x.name}" for x in o.left_lines)) for o in rows])
+            hits = find_rows(query, [self._order_words(o) for o in rows])
             rows = [rows[i] for i, _score in hits]
         return {"orders": [self.order_json(o) for o in rows[:PHONE_ORDERS]], "count": len(rows), "old": n_old,
                 "asked": sum(1 for o in self.orders() if o.status == PR_WAIT), "late": sum(1 for o in rows if o.late),
                 "source": self._order_source()}
+
+    @staticmethod
+    def _order_words(o) -> tuple:
+        return (o.no, o.pr_no, o.vendor, o.ref, *(f"{x.code} {x.name}" for x in o.left_lines))
+
+    def order_words(self, device) -> list[tuple]:
+        """The open orders as they are searched (ค้นหาด้วยเสียง)."""
+        self._see_orders(device)
+        return [self._order_words(o) for o in self.orders() if o.is_open]
 
     def _order_source(self) -> str:
         data = getattr(self.state, "po_data", None)

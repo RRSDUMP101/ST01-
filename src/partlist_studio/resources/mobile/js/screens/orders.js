@@ -3,6 +3,7 @@
 import { api, useData } from '../api.js';
 import { Icon } from '../icons.js';
 import { openConfirm } from './today.js';
+import { SearchBox } from '../voice.js';
 import { Bar, Button, Card, Chip, Empty, KV, Loader, Page, Section, Seg, Stepper } from '../ui.js';
 import { feedback, go, html, num, pct, store, toast, useEffect, useState } from '../lib.js';
 
@@ -25,8 +26,7 @@ export function OrdersScreen({ route }) {
   useEffect(() => { const t = setTimeout(() => setQ(typed.trim()), 250); return () => clearTimeout(t); }, [typed]);
   const state = useData('orders', { q, old });
   return html`<${Page} title="ใบสั่งซื้อ (PO)" sub="ของที่สั่งไว้ ยังมาไม่ครบ" backTo="today">
-    <div class="search"><${Icon} name="search" size=${20} />
-      <input type="search" placeholder="เลขที่ PO / ร้าน / รหัส / ชื่อสินค้า" value=${typed} onInput=${(e) => setTyped(e.target.value)} /></div>
+    <${SearchBox} where="orders" value=${typed} onText=${setTyped} placeholder="เลขที่ PO / ร้าน / รหัส / ชื่อสินค้า" />
     <${Loader} state=${state} rows=${6}>${(d) => html`
       <${Seg} options=${[['', 'กำลังมา'], ['1', 'ค้างนานเกิน 90 วัน', d.old]]} value=${old} onChange=${setOld} className="small" />
       ${d.orders.length ? html`<p class="muted small">${num(d.count)} ใบ${d.late ? ` · เลยกำหนด ${num(d.late)}` : ''}${d.asked && !old ? ` · ขอซื้อ รอออก PO ${num(d.asked)}` : ''}</p>

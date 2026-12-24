@@ -216,6 +216,8 @@ class InstallJob:
     trailer_led_ma: int = 600  # lowest current of a trailer lamp circuit
     # checklist: step id → {"done": bool, "value": str, "by": str, "at": str}
     record: dict = field(default_factory=dict)
+    torque: dict = field(default_factory=dict)  # the torque every bolt really got: see torque_log
+    uid: str = ""  # which job this is, whatever its number and its file are called (job_shelf)
 
     @property
     def cab_spec(self) -> CabSpec:
@@ -266,10 +268,10 @@ class InstallJob:
     @classmethod
     def from_dict(cls, data: dict) -> InstallJob:
         """A file somebody edited, or one of another version: what does not fit keeps its starting value."""
-        kinds = {f.name: type(f.default) for f in fields(cls) if f.name != "record"}
+        kinds = {f.name: type(f.default) for f in fields(cls) if f.name not in ("record", "torque")}
         good = {}
         for k, v in (data if isinstance(data, dict) else {}).items():
-            if k == "record":
+            if k in ("record", "torque"):
                 good[k] = {str(n): r for n, r in v.items() if isinstance(r, dict)} if isinstance(v, dict) else {}
             elif k in kinds and v is not None:
                 try:
@@ -279,12 +281,15 @@ class InstallJob:
         choices = {"cab": CABS, "bolt_size": BOLT_SIZES, "bolt_grade": BOLT_GRADES, "tow_hitch": ("", "3.5T", "4.5T")}
         good = {k: v for k, v in good.items() if v == v and (k not in choices or v in choices[k])}  # v == v: not a number
         job = cls(**good)
+        job.torque = {k: e for k, e in job.torque.items() if e.get("value") is None or isinstance(e["value"], (int, float)) and e["value"] == e["value"]}
         job.product = RETIRED_PRODUCTS.get(job.product, job.product)
         return job
 
+    def as_file(self) -> dict:
+        return {"format": "rrs-install/1", "job": self.to_dict(), "product": asdict(self.product_spec)}  # another computer may not know it
+
     def save(self, path: str | Path) -> None:
-        data = {"format": "rrs-install/1", "job": self.to_dict(), "product": asdict(self.product_spec)}  # another computer may not know it
-        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        Path(path).write_text(json.dumps(self.as_file(), ensure_ascii=False, indent=1), encoding="utf-8")
 
     @classmethod
     def load(cls, path: str | Path) -> InstallJob:
@@ -840,6 +845,13 @@ def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
                           f"<td>{e(s.ref)}</td><td style='font-size:13pt;text-align:center'>{box}<br>"
                           f"<span class='muted' style='font-size:8pt'>{who}</span></td></tr>")
     done, total = progress(job)
+    tightened = ""
+    if any(t.get("value") is not None for t in job.torque.values()):
+        from . import torque_log
+
+        table = [r for r in torque_log.rows(job) if r["value"] is not None]
+        s = torque_log.summary(table)
+        tightened = f"<h2>แรงขันจริงที่วัดได้ {s['done']} จุด – ผ่าน {s['ok']} · ไม่ผ่าน {s['bad']}</h2>{torque_log.table_html(table)}"
     return f"""<html><head><meta charset="utf-8"><title>คู่มือการประกอบและติดตั้ง {e(job.job_no)}</title><style>{_CSS}</style></head><body>
 <h1>ใบขั้นตอนติดตั้ง – {e(on)}</h1>
 <p class="muted">RRS · {e(source)} · พิมพ์ {datetime.now():%d/%m/%Y %H:%M}</p>
@@ -852,6 +864,7 @@ def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
 <table width="100%"><tr><th width="13%">หัวข้อ</th><th width="45%">ข้อกำหนด</th><th width="12%">ค่าจริง</th><th width="12%">เกณฑ์</th><th width="8%">ผล</th><th width="10%">BEMM</th></tr>{rows}</table>
 <h2>ขั้นตอนติดตั้ง ({done}/{total})</h2>
 <table width="100%"><tr><th width="4%">#</th><th width="56%">ขั้นตอน</th><th width="20%">ค่าที่วัด</th><th width="10%">BEMM</th><th width="10%">เสร็จ</th></tr>{''.join(steps_html)}</table>
+{tightened}
 <h2>ลงนาม</h2>
 <table width="100%"><tr><td style="height:48px">ช่างติดตั้ง<br><br>.................................. วันที่ ........</td>
 <td>หัวหน้างาน / QC<br><br>.................................. วันที่ ........</td>

@@ -589,6 +589,7 @@ class MainWindow(QMainWindow):
         if self.actions.confirm_discard():
             self.save_session()
             self.pages["install"].assembly.keep_changes()
+            self.pages["install"].keep_job()
             self.mobile_hub.stop()
             self._idle_timer.stop()
             event.accept()

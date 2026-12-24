@@ -24,11 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import assembly3d as a3
-from ..core import fixings, pictures
+from ..core import fixings, pictures, torque_log
 from . import theme
 from .assembly_view import Assembly3DView
 from .shop_names_dialog import NameBox
 from .studio_view import Darkroom, picture
+from .torque import TorqueBox
 from .widgets import FlowLayout, button
 
 TAB_3D, TAB_PHOTO, TAB_STUDIO = range(3)
@@ -98,11 +99,12 @@ class PartPopup(QFrame):
     attach_photo = Signal(str)  # part id
     remove_photo = Signal(str)
     open_drawing = Signal(str, bool)  # part id, choose another file
+    open_torque = Signal(str)  # part id: the window with the torque of all bolts that hold it
     open_studio = Signal(str)  # part id: the big picture with the list of its bolts
     closed = Signal()
 
     WIDTH = 380
-    MAX_HEIGHT = 660
+    MAX_HEIGHT = 780
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
@@ -116,6 +118,7 @@ class PartPopup(QFrame):
         self._at = QPoint(0, 0)
         self._pinned: QPoint | None = None  # where the user dragged the card to: it stays there for the next parts
         self._grab: QPoint | None = None  # while it is dragged: the point of the card under the finger
+        self.measurer = ""  # who measures, from the page: filled in where the card asks
         self.names = None  # the dictionary of the workshop, from the page
         self._opened = ("", "")  # Part No. and note as the card got them: only what was changed is saved
         # The card may lie over the point that was tapped. For the length of a double click it lets the mouse
@@ -203,6 +206,10 @@ class PartPopup(QFrame):
         called.addWidget(self.call, 1)
         lay.addLayout(called)
 
+        # ---- the torque it got: beside the one it should get, for the people who come after the technician
+        self.torque = TorqueBox()
+        lay.addWidget(self.torque)
+
         # ---- content: what to do with it, and its data
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -267,7 +274,9 @@ class PartPopup(QFrame):
         self.redraw_btn.clicked.connect(lambda: self.open_drawing.emit(self.part_id, True))
         self.cancel_btn = button("ยกเลิก", tooltip="ปิดโดยไม่บันทึก")
         self.cancel_btn.clicked.connect(self.dismiss)
-        for b in (self.save_btn, self.play_btn, self.studio_btn, self.step_btn, self.zoom_btn, self.photo_btn, self.remove_btn,
+        self.tighten_btn = button("แรงขัน…", tooltip="บันทึกแรงขันจริงของน็อต โบลต์ ทุกจุดที่ยึดชิ้นนี้")
+        self.tighten_btn.clicked.connect(lambda: self.open_torque.emit(self.part_id))
+        for b in (self.save_btn, self.play_btn, self.studio_btn, self.tighten_btn, self.step_btn, self.zoom_btn, self.photo_btn, self.remove_btn,
                   self.drawing_btn, self.redraw_btn, self.cancel_btn):
             row.addWidget(b)
         lay.addWidget(row_box)
@@ -366,6 +375,10 @@ class PartPopup(QFrame):
             self.note.setText(typed[1])
             self.all_same.setChecked(typed[2])
             self.call.setCurrentText(typed[3])
+        self.torque.show_part(model, part, job, self.measurer, keep_edits)
+        held = [p for p in fixings.fixings(model) if part.id in p.fix["holds"] and torque_log.has_own(p)] if job is not None and not part.fix else []
+        self.tighten_btn.setText(f"แรงขัน {len(held)} จุด…")
+        self.tighten_btn.setVisible(bool(held))
         self.step_btn.setText(f"ไปขั้นที่ {self._step}" if self._step else "ไปขั้นประกอบ")
         self.step_btn.setEnabled(bool(self._step))
         self.play_btn.setText("▶ เล่นชิ้นนี้")
@@ -436,10 +449,16 @@ class PartPopup(QFrame):
         width = min(self.WIDTH, room.width() - 16)
         self.setFixedWidth(width)
         self.body.adjustSize()
-        fixed = sum(w.sizeHint().height() for w in (self.title, self.subtitle, self.tab_3d)) + MEDIA_HEIGHT + 150 + self.call.sizeHint().height()
+        rest = sum(w.sizeHint().height() for w in (self.title, self.subtitle, self.tab_3d)) + 150 + self.call.sizeHint().height()
+        if self.torque.isVisibleTo(self):
+            rest += max(self.torque.sizeHint().height(), self.torque.heightForWidth(width - 28)) + 8
         # on a low screen the picture is lower than the card wants to be: the card may go over what is above and below it
         tall = host.rect().adjusted(0, 4, 0, -4) if room.height() < self.MAX_HEIGHT else room
-        height = max(260, min(fixed + self.body.sizeHint().height(), tall.height() - 16, self.MAX_HEIGHT))
+        most = tall.height() - 16
+        # the picture gives its room to the fields when there is not enough for both
+        media = max(96, min(MEDIA_HEIGHT, most - rest - 120))
+        self.media.setFixedHeight(media)
+        height = max(260, min(rest + media + self.body.sizeHint().height(), most, self.MAX_HEIGHT))
         self.resize(width, height)
         if self._pinned is not None:
             self.move(self._kept_inside(self._pinned))
@@ -487,6 +506,8 @@ class PartPopup(QFrame):
         return self.part_no.text().strip() != self._opened[0].strip(), self.note.text().strip() != self._opened[1].strip()
 
     def _save(self) -> None:
+        if self.torque.unsaved() and not self.torque.save():
+            return  # what was typed is no torque: the card stays open and says so
         if self.call.changed():
             self.called.emit(self.part_id, self.call.text())
         self.saved.emit(self.part_id, self.part_no.text().strip(), self.note.text().strip(),

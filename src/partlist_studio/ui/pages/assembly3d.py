@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColo
                                QPlainTextEdit, QSlider, QSplitter, QStyle, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import assembly3d as a3
-from ...core import cad_import, catalogue, fixings, intake, sequences, shop_names
+from ...core import cad_import, catalogue, fixings, intake, sequences, shop_names, torque_log
 from ...core import install_manual as im
 from ...core.library import Library, ReadBefore, Whose, owner_of
 from ...core import z3_model
@@ -26,6 +26,7 @@ from ..state import AppState
 from ..products_dialog import KEEP, NEW, ProductDialog, WhoseDialog
 from ..shop_names_dialog import TIP, ShopNamesDialog
 from ..studio_view import StudioDialog
+from ..torque import TorqueDialog
 from ..widgets import FlowLayout, button, fill, run_async, table, waiting
 from ..zooms import Zooms
 
@@ -85,6 +86,8 @@ class _TextRoom(QScrollArea):
 
 class AssemblyTab(QWidget):
     product_wanted = Signal(str)  # the CAD file is of another product than the job, and the user wants the job changed
+    torque_saved = Signal()  # a torque was written into the job: the page keeps the job
+    job_named = Signal()  # its number or VIN was typed in the window of the torques
     products_changed = Signal()  # there is a new product, or one less
     progressed = Signal()  # a step was done, a bolt confirmed, another model is shown
 
@@ -230,6 +233,9 @@ class AssemblyTab(QWidget):
         self.popup.names = self.names
         self.popup.called.connect(self.call_part)
         self.popup.saved.connect(self._popup_saved)
+        self.popup.torque.measured.connect(self.save_torque)
+        self.popup.torque.go_next.connect(self.look_at)
+        self.popup.open_torque.connect(lambda part_id: self.open_torque(part_id))
         self.popup.go_step.connect(self._popup_go)
         self.popup.zoom.connect(lambda part_id: self.view.zoom_to([part_id]))
         self.popup.play.connect(self.play_part)
@@ -301,6 +307,9 @@ class AssemblyTab(QWidget):
         self.fix_btn = button("ตารางน็อต โบลต์…", tooltip="ตาราง Excel ของทุกจุดยึด ให้ RRS ตรวจและยืนยัน: ขนาด จำนวน แรงขัน รูในแบบ ข้อสังเกต และสรุปจำนวนที่ต้องซื้อ")
         self.fix_btn.clicked.connect(lambda: self.export_fixings())
         opts.addWidget(self.fix_btn)
+        self.torque_btn = button("บันทึกแรงขัน…", "accent", "แรงขันจริงที่วัดได้ของน็อต โบลต์ ทุกจุดของคันนี้ – กรอกในตาราง และส่งให้ฝ่ายอื่นเป็น Excel, PDF หรือ Google Sheets")
+        self.torque_btn.clicked.connect(lambda: self.open_torque())
+        opts.addWidget(self.torque_btn)
         lay.addWidget(opt_box)
         hint = QLabel("ลากซ้าย = หมุน · ลากขวา / Shift+ลาก = เลื่อน · ล้อเมาส์ = ซูม · ดับเบิลคลิกชิ้น = ซูมเข้า")
         hint.setObjectName("Hint")
@@ -743,8 +752,82 @@ class AssemblyTab(QWidget):
         else:
             self.show_part_card(part)
 
+    # ---- the torque that was measured ---------------------------------------------
+    def measurer(self) -> str:
+        """Who holds the wrench: the user who is signed in, else the name that was typed last."""
+        return self.state.who() or self.state.settings.get("install/measured_by")
+
+    def save_torque(self, part_id: str, value: float | None, all_like: bool = False, by: str = "") -> str:
+        """What the wrench said goes into the job of this vehicle. Returns the judgement ('' = nothing was saved)."""
+        part, job = self.model.part(part_id) if self.model else None, self.get_job()
+        if part is None or torque_log.spec_of(self.model, part, job) is None:
+            return ""
+        same = torque_log.like(self.model, part)
+        parts = same if all_like else [part]
+        before = torque_log.value_of(job, self.model, part)
+        for p in parts:
+            result = torque_log.save(job, self.model, p, value, by)
+        if by and by != self.state.who():
+            self.state.settings.set("install/measured_by", by)
+        self.state.log("torque.save", "install_job", job.job_no or job.vin or job.uid, before, value, f"{part.name} × {len(parts)}")
+        self.torque_saved.emit()
+        done = sum(torque_log.value_of(job, self.model, p) is not None for p in same)
+        spec = torque_log.spec_of(self.model, part, job)
+        self.state.notify(f"ลบค่าแรงขันของ {part.name} แล้ว ({len(parts)} จุด)" if value is None else f"บันทึกแรงขัน {value:g} Nm – {result}{f' (เกณฑ์ {spec.text})' if spec.text else ''}"
+                          f" · วัดแล้ว {done}/{len(same)} จุดที่เหมือนกัน")
+        if not self.popup.isHidden() and self.popup.part_id == part_id:
+            self.popup.torque.show_part(self.model, part, job, by)
+            self.popup.place()  # it says more now
+        self._show_step()
+        self.progressed.emit()
+        return result
+
+    def look_at(self, part_id: str) -> None:
+        """This part chosen in the picture, with its card."""
+        part = self.model.part(part_id) if self.model else None
+        if part is None:
+            return
+        if part.step and part.step != self.step and self.step:
+            self.go(part.step, animate=False)
+        self.view.selected = part_id
+        self.view.zoom_to([part_id, *part.fix.get("holds", [])[:1]])
+        self._part_clicked(part_id)
+
+    def open_torque(self, part_id: str = "") -> TorqueDialog | None:
+        """All bolts of this vehicle, or those that hold one part."""
+        if self.model is None:
+            self.state.notify("ยังไม่มีโมเดล 3 มิติของงานนี้ – นำเข้าไฟล์หรือสร้างจากงานก่อน")
+            return None
+        if self.model.source != "auto" and not fixings.fixings(self.model):
+            self.find_fixings()  # a sample has its bolts; the points of a real one are read from its holes
+        part = self.model.part(part_id) if part_id else None
+        self.popup.put_away()
+        window = TorqueDialog(self.window(), self.get_job(), self.model, self.measurer(), self.state.settings, self.state.data_dir(), self.other_jobs,
+                              fixings.plain_name(part.name) if part else "")
+        window.setAttribute(Qt.WA_DeleteOnClose, True)
+
+        def changed() -> None:
+            by = window.by.text().strip()
+            if by and by != self.state.who():
+                self.state.settings.set("install/measured_by", by)
+            self.torque_saved.emit()
+            self._show_step()
+            self.progressed.emit()
+
+        window.changed.connect(changed)
+        window.named.connect(self.job_named)
+        window.show_part.connect(lambda i: (window.close(), self.look_at(i)))
+        window.open()
+        return window
+
+    @staticmethod
+    def other_jobs() -> list:
+        """The other jobs whose torques can go into the same workbook: the page knows them."""
+        return []
+
     # ---- the detail card of a part ----------------------------------------------
     def show_part_card(self, part: a3.Part3D, media: int | None = None, keep_edits: bool = False) -> None:
+        self.popup.measurer = self.measurer()
         self.popup.show_part(self.model, part, self.get_job(), self.view.last_click.toPoint(), media, keep_edits)
 
     def _popup_saved(self, part_id: str, part_no: str, note: str, all_same: bool) -> None:
@@ -875,6 +958,9 @@ class AssemblyTab(QWidget):
         self.names.apply(self.model)  # another size: the name that goes with that one
         if call is not None:
             self.call_part(part.id, call)
+        if torque_log.refresh(self.get_job(), self.model):  # another bolt, another range
+            self.torque_saved.emit()
+            self.progressed.emit()
         self._edited()
         self._describe(part)
         done = sum(p.fix["confirmed"] for p in fixings.fixings(self.model))
@@ -1118,6 +1204,9 @@ class AssemblyTab(QWidget):
             info += [f"<b>เครื่องมือ:</b> {step.tools}"] if step.tools else []
             spanners = shop_names.tools_text(model.parts_of_step(n))
             info += [f"<b>เบอร์ที่ใช้:</b> {spanners}"] if spanners else []
+            bolts = [p for p in model.parts_of_step(n) if torque_log.has_own(p)]
+            got = [v for v in (torque_log.value_of(self.get_job(), model, p) for p in bolts) if v is not None] if self.get_job().torque else []
+            info += [f"<b>แรงขันจริง:</b> วัดแล้ว {len(got)}/{len(bolts)} จุด ({min(got):g}–{max(got):g} Nm)"] if got else []
             info += [f"<b>จุดตรวจ:</b> {step.check}"] if step.check else []
             info += [f"<span style='color:#D64545'><b>⚠ {step.warning}</b></span>"] if step.warning else []
             info += [f"<span style='color:#6B7A90'>BEMM {step.ref}</span>"] if step.ref else []
@@ -1957,7 +2046,7 @@ class AssemblyTab(QWidget):
         job = self.get_job()
         files = {n: [(shots, [])] if isinstance(shots, str) else shots for n, shots in images.items()}
         book = Manual(self.model, job.product_spec.name, job.job_no, job.customer, job.vin, f"Ford Ranger Super Duty · {job.cab_spec.name}" if job.is_ford else job.vehicle_name, cover, files, zooms, cards,
-                      self.done_steps())
+                      self.done_steps(), {p.id: v for p in fixings.fixings(self.model) if (v := torque_log.value_of(job, self.model, p)) is not None} if job.torque else {})
         try:
             open(path, "ab").close()  # still open in a reader: Qt would write nothing and say nothing
             with waiting():

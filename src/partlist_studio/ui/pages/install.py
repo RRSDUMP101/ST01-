@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-                               QFrame, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
+                               QFrame, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
-from ...core import fixings
+from ...core import fixings, torque_log
 from ...core import install_manual as im
 from ...core.catalogue import Catalogue, is_own
+from ...core.job_shelf import JobShelf, new_id, worth_keeping
 from ...core.shop_names import WRENCH
 from .. import theme
 from ..products_dialog import ProductDialog
@@ -87,9 +90,14 @@ class InstallPage(QWidget):
         super().__init__(parent)
         self.state, self.actions = state, actions
         self.catalogue = Catalogue(state.data_dir() / "products.json")
-        self.job = im.InstallJob()
+        self.shelf = JobShelf(state.data_dir() / "install_jobs")  # every job, kept without anybody pressing 'save'
+        self.job = im.InstallJob(uid=new_id())
         self.job.apply_product()
         self.path = ""
+        self._keep_timer = QTimer(self)
+        self._keep_timer.setSingleShot(True)
+        self._keep_timer.setInterval(700)
+        self._keep_timer.timeout.connect(self.keep_job)
         self.findings: list[im.Finding] = []
         self.steps: list[im.Step] = []
         self.inputs: dict[str, QWidget] = {}
@@ -101,12 +109,14 @@ class InstallPage(QWidget):
                           "กระบะดั้มพ์ / พื้นเรียบ / ตู้ทึบ / หางลาก / สินค้าใหม่ บนรถทุกยี่ห้อ: ประกอบทีละขั้นด้วยภาพ 3 มิติ ตรวจกับคู่มือรถ และบันทึกค่าที่วัด")
         for text, slot, kind, tip in (
                 ("งานใหม่", self.new_job, "", "เริ่มงานติดตั้งคันใหม่"),
-                ("เปิด…", self.open_job, "", "เปิดไฟล์งานติดตั้ง (.rrsinst)"),
+                ("เปิด…", self._open_menu, "", "งานล่าสุดที่โปรแกรมเก็บไว้ให้ หรือเปิดไฟล์งานติดตั้ง (.rrsinst)"),
                 ("บันทึก…", self.save_job, "", "บันทึกงานพร้อมเช็กลิสต์ (.rrsinst)"),
                 ("ใบขั้นตอน PDF", lambda: self.export("pdf"), "primary", "ใบขั้นตอนติดตั้ง + ผลตรวจ + ช่องเซ็น")):
             b = button(text, kind, tip) if kind else button(text, tooltip=tip)
             b.clicked.connect(slot)
             head.add_action(b)
+            if text.startswith("เปิด"):
+                self.open_btn = b
         lay.addWidget(head)
         self.verdict = QLabel()
         self.verdict.setObjectName("Hint")
@@ -134,7 +144,11 @@ class InstallPage(QWidget):
         self.assembly.product_wanted.connect(self._set_product)
         self.assembly.products_changed.connect(self._fill_products)
         self.assembly.progressed.connect(self._show_status)
-        self.load_job(self.job)
+        self.assembly.torque_saved.connect(lambda: self.keep_job(tell=True))
+        self.assembly.job_named.connect(lambda: self.load_job(self.job))
+        self.assembly.other_jobs = self._other_torques
+        if not self._open_kept(self.shelf.current()):
+            self.load_job(self.job)
 
     def _status_strip(self) -> QWidget:
         """How far the job is, beside the tabs: each part of it leads to its tab."""
@@ -145,6 +159,7 @@ class InstallPage(QWidget):
         self.status: dict[str, QPushButton] = {}
         for key, tip in (("bemm", "ผลตรวจตามคู่มือผู้ผลิตรถ – คลิกเพื่อดูทุกข้อ"), ("steps", "ขั้นตอนติดตั้งบนรถที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำต่อ"),
                          ("asm", "ขั้นประกอบ 3 มิติที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำขั้นถัดไป"),
+                         ("torque", "แรงขันจริงที่บันทึกแล้ว – คลิกเพื่อดูตาราง กรอกต่อ และส่งให้ฝ่ายอื่น"),
                          ("points", "จุดยึดที่ RRS ยืนยันขนาดน็อต โบลต์ สกรูแล้ว – คลิกเพื่อไปที่จุดแรกที่ยังรอยืนยัน")):
             b = QPushButton()
             b.setCursor(Qt.PointingHandCursor)
@@ -176,6 +191,13 @@ class InstallPage(QWidget):
             b.setStyleSheet(f"QPushButton {{ background: {back}; color: {ink}; border: none; border-radius: 11px; padding: 3px 11px; font-weight: bold; }}"
                             f"QPushButton:hover {{ border: 1px solid {ink}; padding: 2px 10px; }}")
         self.status["points"].setVisible(bool(points))
+        read = [e for e in self.job.torque.values() if e.get("value") is not None]
+        bad = sum(torque_log.judge(e["value"], e.get("lo"), e.get("hi")) == im.FAIL for e in read)
+        chip, (back, ink) = self.status["torque"], red if bad else green
+        chip.setText(f"แรงขัน {len(read)} จุด" + (f" · ไม่ผ่าน {bad}" if bad else ""))
+        chip.setStyleSheet(f"QPushButton {{ background: {back}; color: {ink}; border: none; border-radius: 11px; padding: 3px 11px; font-weight: bold; }}")
+        chip.setVisible(bool(read))
+        self._keep_timer.start()
 
     def go_on(self, what: str) -> None:
         """To the next thing to do of one part of the job."""
@@ -191,6 +213,9 @@ class InstallPage(QWidget):
             if row is not None:
                 self.stable.selectRow(row)
                 self.stable.scrollToItem(self.stable.item(row, 0))
+        elif what == "torque":
+            self.tabs.setCurrentWidget(self.assembly)
+            self.assembly.open_torque()
         else:
             self.tabs.setCurrentWidget(self.assembly)
             self.assembly.go_on(points=what == "points")
@@ -520,17 +545,70 @@ class InstallPage(QWidget):
         self._show_status()
 
     # ---- files ------------------------------------------------------------
+    def keep_job(self, tell: bool = False) -> bool:
+        """The job as it is, into the folder of the program. `tell`: a person has just saved a value: a full disk is said."""
+        self._keep_timer.stop()
+        try:
+            self.shelf.put(self.job, self.path)
+        except OSError as e:
+            if tell:
+                QMessageBox.warning(self, "บันทึกแรงขัน", f"เก็บค่าลงเครื่องไม่ได้ – กด บันทึก… เก็บเป็นไฟล์ไว้ที่อื่นก่อนปิดโปรแกรม\n\n{e}")
+            return False
+        return True
+
+    def _open_kept(self, uid: str) -> bool:
+        """A job the program kept."""
+        got = self.shelf.get(uid) if uid else None
+        if got is None:
+            return False
+        job, self.path, product = got
+        if product and self.catalogue.take(product):
+            self._fill_products()
+        self.load_job(job)
+        return True
+
+    def _other_torques(self) -> list:
+        """[(job, its readings)] of all other vehicles that are kept."""
+        out = []
+        for uid in self.shelf.ids():
+            got = self.shelf.get(uid) if uid != self.job.uid else None
+            if got and got[0].torque:
+                out.append((got[0], torque_log.rows(got[0])))
+        return out
+
+    def _open_menu(self) -> None:
+        self.keep_job()
+        menu = QMenu(self)
+        for uid, words in self.shelf.recent():
+            action = menu.addAction(("● " if uid == self.job.uid else "") + words)
+            action.triggered.connect(lambda _c=False, i=uid: self._leave() and self._open_kept(i) and self.state.notify("เปิดงานที่โปรแกรมเก็บไว้แล้ว"))
+        if menu.isEmpty():
+            self.open_job()
+            return
+        menu.addSeparator()
+        menu.addAction("เปิดจากไฟล์ .rrsinst …").triggered.connect(lambda: self.open_job())
+        menu.exec(self.open_btn.mapToGlobal(self.open_btn.rect().bottomLeft()))
+
+    def _leave(self) -> bool:
+        """Before another job comes: this one is kept. False = it cannot be, and the user would rather stay."""
+        return self.keep_job() or not worth_keeping(self.job) or QMessageBox.question(
+            self, "งานติดตั้ง", "เก็บงานนี้ลงเครื่องไม่ได้ (ดิสก์เต็ม?) – ถ้าเปิดงานอื่น ค่าที่ยังไม่ได้บันทึกเป็นไฟล์จะหาย\n\nเปิดงานอื่นต่อไหม?") == QMessageBox.Yes
+
     def new_job(self) -> None:
-        job = im.InstallJob(cab=self.job.cab, vehicle=self.job.vehicle, product=self.job.product)
+        if not self._leave():
+            return
+        kept = worth_keeping(self.job)
+        job = im.InstallJob(uid=new_id(), cab=self.job.cab, vehicle=self.job.vehicle, product=self.job.product)
         job.apply_product()
         self.path = ""
+        self.shelf.forget_current()
         self.load_job(job)
-        self.state.notify("เริ่มงานติดตั้งใหม่")
+        self.state.notify("เริ่มงานติดตั้งใหม่" + (" – งานเดิมเก็บไว้ให้แล้ว เปิดได้ที่ปุ่ม เปิด…" if kept else ""))
 
     def open_job(self, path: str = "") -> None:
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "เปิดงานติดตั้ง", "", "งานติดตั้ง (*.rrsinst *.json)")
-        if path:
+        if path and self._leave():
             try:
                 job, product = im.InstallJob.load(path), im.product_in(path)
                 if product and self.catalogue.take(product):  # made on another computer
@@ -538,9 +616,12 @@ class InstallPage(QWidget):
             except (OSError, ValueError, TypeError, AttributeError) as e:
                 QMessageBox.warning(self, "เปิดงานติดตั้ง", f"อ่าน {Path(path).name} ไม่ได้ – ไฟล์เสียหรือไม่ใช่งานติดตั้งของโปรแกรมนี้\n\n{e}")
                 return
+            job.uid = job.uid or "f" + hashlib.sha1(json.dumps(job.to_dict(), sort_keys=True).encode()).hexdigest()[:15]
+            kept = self.shelf.get(job.uid)  # the same job, with what was typed since and never saved to the file
+            more = torque_log.absorb(job, kept[0]) if kept else 0
             self.path = path
             self.load_job(job)
-            self.state.notify(f"เปิด {Path(path).name} แล้ว")
+            self.state.notify(f"เปิด {Path(path).name} แล้ว" + (f" · เติมค่าที่บันทึกไว้หลังจากไฟล์นี้ {more} รายการ (กด บันทึก… เพื่ออัปเดตไฟล์)" if more else ""))
 
     def save_job(self, path: str = "") -> None:
         self.read_form()
@@ -553,6 +634,7 @@ class InstallPage(QWidget):
                 QMessageBox.warning(self, "บันทึกงานติดตั้ง", f"บันทึก {Path(path).name} ไม่ได้ – ตรวจที่ว่างและสิทธิ์เขียนของโฟลเดอร์\n\n{e}")
                 return
             self.path = path
+            self.keep_job()
             self.state.notify(f"บันทึก {Path(path).name} แล้ว")
 
     def export(self, fmt: str = "pdf", path: str = "") -> str:

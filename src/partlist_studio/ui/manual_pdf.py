@@ -42,6 +42,7 @@ class Manual:
     zooms: dict = field(default_factory=dict)  # (step, number of the card) → (zoomed picture, small picture, where)
     cards: dict = field(default_factory=dict)  # step → its fastening points as cards
     done: set = field(default_factory=set)
+    torque: dict = field(default_factory=dict)  # fastening point → the torque that was measured, Nm
 
 
 class _Book:
@@ -554,7 +555,9 @@ def _points(b: _Book, m: Manual, n: int) -> None:
             foot = y0 + tall - 62
             b.tick(x + 16, foot, 36)
             torque = fixings.torque_text(fix)
-            b.write(f"ครบ {len(card.ids)} จุด" + ("   วัดได้ ______ Nm" if torque else ""), x + 64, foot - 1, wide - 80, 29, True)
+            got = [m.torque[i] for i in card.ids if i in m.torque]
+            read = f"   วัดได้ {min(got):g}" + (f"–{max(got):g}" if max(got) > min(got) else "") + f" Nm ({len(got)}/{len(card.ids)})" if got else "   วัดได้ ______ Nm" if torque else ""
+            b.write(f"ครบ {len(card.ids)} จุด" + read, x + 64, foot - 1, wide - 80, 29, True)
         b.y = y0 + tall + gap
 
 

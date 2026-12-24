@@ -122,6 +122,34 @@ def test_a_store_without_movements_starts_with_its_stock_and_leads_to_the_cards(
     assert page.kind.currentData() == "used" and page.table.rowCount() > 0
 
 
+def _press(window, button) -> None:
+    """A click where the button is on the screen: it has to be there, whole, with nothing over it."""
+    at = button.mapTo(window, button.rect().center())
+    assert button.isVisible() and window.rect().contains(at) and window.childAt(at) is button, button.text()
+    assert button.width() >= button.minimumSizeHint().width(), button.text()
+    QTest.mouseClick(button, Qt.LeftButton)
+
+
+@pytest.mark.parametrize("size, least", [((1366, 768), 3), ((1500, 961), 4), ((1024, 700), 1)])
+def test_from_the_dashboard_to_the_cards_with_the_mouse(window, app, size, least):
+    """What a person sees and presses, with the fonts and the sizes of the computer the test runs on (also a Mac)."""
+    board, stock = window.pages["board"], window.pages["stock"]
+    window.resize(*size)
+    window.go("board")
+    _wait(app, lambda: False, 0.3)
+    _press(window, board.cards_btn)
+    assert _wait(app, lambda: stock.is_cards() and stock.cards.isVisible())
+    _wait(app, lambda: False, 0.3)
+    area = stock.cards.viewport().rect()
+    seen = [r for r in range(stock.stock_proxy.rowCount()) if stock.cards.visualRect(stock.stock_proxy.index(r, 0)).intersects(area)]
+    assert len(seen) >= least and area.height() >= 200, (len(seen), area)
+    assert stock.panel.isVisible() and stock.panel.item is not None
+    _press(window, stock.view_buttons["table"])
+    assert not stock.is_cards() and stock.stock_view.isVisible()
+    _press(window, stock.view_buttons["cards"])
+    assert stock.is_cards()
+
+
 def test_the_other_tiles_lead_to_the_work(window):
     window.go("board")
     page = window.pages["board"]

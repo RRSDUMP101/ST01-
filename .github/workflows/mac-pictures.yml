@@ -1,10 +1,11 @@
 name: mac-pictures
 
-# The store pages as a Mac shows them (fonts, buttons, cards), with the made-up data of tools/mobile_demo.py.
-# Runs when this file or the tool that takes the pictures is changed, and by hand.
+# The store pages on a real Mac, with its fonts and its window system and the made-up data of tools/mobile_demo.py:
+# the tests of these pages (the way to the cards is pressed with the mouse), and pictures of them.
+# Runs when this file, those tests or the tool that takes the pictures is changed, and by hand.
 on:
   push:
-    paths: [".github/workflows/mac-pictures.yml", "tools/store_shots.py"]
+    paths: [".github/workflows/mac-pictures.yml", "tests/test_store_pc.py", "tools/store_shots.py"]
   workflow_dispatch:
 
 permissions:
@@ -13,15 +14,29 @@ permissions:
 jobs:
   pictures:
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: sh scripts/macos_deps.sh
-      - run: python tools/store_shots.py mac-pictures --new-store
-      - uses: actions/upload-artifact@v4
+      - name: The store pages, used on this Mac
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: |
+          set +e
+          python -m pytest -q -rfE --tb=line tests/test_store_pc.py tests/test_store_board.py > out.txt 2>&1
+          code=$?
+          cat out.txt
+          grep -E "^(FAILED|ERROR|E  )" out.txt | head -20 | cut -c1-400 | sed 's/^/::error::/'
+          echo "::notice::$(tail -1 out.txt)"
+          exit $code
+      - if: always()
+        run: python tools/store_shots.py mac-pictures --new-store
+      - if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: mac-pictures
           path: mac-pictures

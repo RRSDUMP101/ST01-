@@ -235,17 +235,22 @@ def test_what_all_pictures_need_is_made_after_the_start_and_only_with_a_stock(wi
     from PySide6.QtCore import QThread
 
     from partlist_studio.core import still_room
+    from partlist_studio.ui import stock_cards
 
-    pictures, seen = window.pages["stock"].pictures, []
-    monkeypatch.setattr(still_room, "prepare", lambda stopped: seen.append((QThread.currentThread() is not app.thread(), stopped())))
+    got = []
+    stock_cards.run_quiet(stock_cards._low, got.append, got.append, lambda: (QThread.currentThread() is app.thread(), QThread.currentThread().priority()))
+    assert _wait(app, lambda: got) and got == [(False, QThread.LowPriority)]  # not in the way of anything
+    # no turn of the event loop from here on: the windows of other tests cannot ask in between
+    pictures, asked = window.pages["stock"].pictures, []
+    monkeypatch.setattr(stock_cards, "run_quiet", lambda fn, _done, _failed, *args: asked.append((fn, *args)))
     pictures.prepare()
-    assert _wait(app, lambda: seen) and set(seen) == {(True, False)}  # on a slow computer the program itself asked as well
+    (fn, what, stopped), = asked
+    assert fn is stock_cards._low and what is still_room.prepare and stopped() is False
     monkeypatch.setattr(pictures.service.state.stock, "items", [])
-    _wait(app, lambda: False, 0.3)
-    seen.clear()
     pictures.prepare()
-    _wait(app, lambda: False, 0.3)
-    assert not seen
+    assert len(asked) == 1
+    monkeypatch.setattr(pictures, "_closing", True)
+    assert stopped() is True  # the program is being closed
 
 
 def test_a_click_on_the_picture_opens_it_big_and_a_finer_one_takes_its_place(window, app):

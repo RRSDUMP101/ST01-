@@ -51,7 +51,7 @@ def window(app, tmp_path, monkeypatch):
     app.processEvents()
 
 
-def _wait(app, until, seconds=8.0):
+def _wait(app, until, seconds=40.0):  # an older Mac draws a picture in 3-20 s
     end = time.time() + seconds
     while time.time() < end and not until():
         app.processEvents()
@@ -204,7 +204,7 @@ def test_cards_show_the_same_rows_with_pictures(window, app):
     page.view_buttons["cards"].click()
     assert page.is_cards() and page.panel.isVisible() and not page.src_box.isVisible() and w.state.settings.get("stock/view") == "cards"
     drawn = w.mobile_hub.service.data_dir / "stills"
-    assert _wait(app, lambda: list(drawn.glob("*.jpg")) and not page.pictures.busy, 60)
+    assert _wait(app, lambda: list(drawn.glob("*.jpg")) and not page.pictures.busy, 150)
     assert not list(drawn.glob("*.tmp"))
     kinds = {i.code: page.pictures.info(i)["kind"] for i in w.state.stock.items}
     assert kinds["RRS-T-022-L-84"] == "sim" and kinds["RRS-A-127"] in ("standard", "taken", "sim", "")
@@ -229,6 +229,21 @@ def _photo(path, wide, high):
 
     Image.effect_noise((wide, high), 80).convert("RGB").save(path, "JPEG")
     return str(path)
+
+
+def test_what_all_pictures_need_is_made_after_the_start_and_only_with_a_stock(window, app, monkeypatch):
+    from PySide6.QtCore import QThread
+
+    from partlist_studio.core import still_room
+
+    pictures, seen = window.pages["stock"].pictures, []
+    monkeypatch.setattr(still_room, "prepare", lambda stopped: seen.append((QThread.currentThread() is not app.thread(), stopped())))
+    pictures.prepare()
+    assert _wait(app, lambda: seen) and seen == [(True, False)]
+    monkeypatch.setattr(pictures.service.state.stock, "items", [])
+    pictures.prepare()
+    _wait(app, lambda: False, 0.2)
+    assert len(seen) == 1
 
 
 def test_a_click_on_the_picture_opens_it_big_and_a_finer_one_takes_its_place(window, app):

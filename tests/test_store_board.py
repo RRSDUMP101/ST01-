@@ -173,3 +173,42 @@ def test_a_simulated_picture_cannot_be_made_of_nothing():
 
     with pytest.raises(ValueError):
         still.draw([])
+
+
+def test_steel_and_concrete_are_worked_out_once_on_a_computer(tmp_path, monkeypatch):
+    import numpy as np
+
+    from partlist_studio.core import still_room as room
+
+    makers = (room._metal, room._grain, room._floor)
+
+    def next_start():
+        for m in makers:
+            m.cache_clear()
+
+    monkeypatch.setattr(room, "_home", None)
+    monkeypatch.setattr(room, "FLOORS", (300.0,))
+    next_start()
+    room.keep_in(tmp_path / "room")
+    (tmp_path / "room").mkdir()
+    (tmp_path / "room" / "metal-0.npy").write_bytes(b"made another way")
+    room.prepare(lambda: True)  # the program is being closed
+    assert [f.name for f in (tmp_path / "room").iterdir()] == ["metal-0.npy"]
+    room.prepare()
+    names = sorted(f.name for f in (tmp_path / "room").iterdir())
+    assert names == sorted(f"{n}-{room.STYLE}.npy" for n in ("metal", "grain", "floor300"))
+    first = [room.metal().data, room.grain().data, room.floor(200)[0].data]
+    # from now on they are read
+    next_start()
+    for name in ("_make_metal", "_make_grain", "_make_floor"):
+        monkeypatch.setattr(room, name, lambda *_a: pytest.fail("made again"))
+    again = [room.metal().data, room.grain().data, room.floor(200)[0].data]
+    assert all(np.array_equal(a, b) for a, b in zip(first, again))
+    # a damaged file is no reason to go without a picture
+    next_start()
+    file = tmp_path / "room" / f"metal-{room.STYLE}.npy"
+    good = file.read_bytes()
+    file.write_bytes(good[:5000])
+    monkeypatch.setattr(room, "_make_metal", lambda: first[0][:512 * 512].reshape(512, 512, 4))
+    assert np.array_equal(room.metal().data, first[0]) and file.read_bytes() == good
+    next_start()

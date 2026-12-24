@@ -17,7 +17,7 @@ from mobile_demo import build_demo  # noqa: E402
 from PySide6.QtCore import QThread  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from partlist_studio.core import still  # noqa: E402
+from partlist_studio.core import still, still_room  # noqa: E402
 
 
 def main() -> int:
@@ -40,6 +40,14 @@ def main() -> int:
     print(f"cores {QThread.idealThreadCount()} · pixels per point {w.devicePixelRatioF():g} · platform {app.platformName()}")
     stock = w.pages["stock"]
     models = [f for i in state.stock.items if (f := stock.pictures.service.still(i)) is not None]
+    t = time.perf_counter()
+    still_room.prepare()
+    print(f"steel and floor, once on a computer: {time.perf_counter() - t:.1f} s")
+    for made in (still_room._metal, still_room._grain, still_room._floor):
+        made.cache_clear()  # as after the next start of the program
+    t = time.perf_counter()
+    still_room.metal(), still_room.grain(), still_room.floor(900)
+    print(f"read again: {time.perf_counter() - t:.2f} s")
     for size, name in ((still.SIZE, "card"), (still.BIG, "big")):
         times = []
         for _path, model in models[:3]:

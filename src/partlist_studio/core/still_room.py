@@ -1,18 +1,27 @@
 """The workshop the simulated pictures of the PC are taken in (core/still.py): its light, its concrete floor and what rolling,
 storing and handling leave on steel. The same room as on the phones (resources/mobile/js/sim/glsl.js and light.js), worked out
-with numpy: nothing is loaded and no graphics card is needed. Lengths are millimetres, those of the light metres; Z is up."""
+with numpy: no graphics card is needed. Lengths are millimetres, those of the light metres; Z is up.
+
+The steel and the concrete are the same every time and take long to work out (20 s on an older Mac), so each computer does it
+once and keeps them as files (keep_in); without a folder they are worked out again in every start of the program."""
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 import threading
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
+log = logging.getLogger(__name__)
 F = np.float32
+STYLE = "1"  # changes when the steel or the concrete is made another way
+_home: Path | None = None  # where the files are
 _LOCKS: dict = defaultdict(threading.Lock)  # each texture is made once, not once for each thread
 CELLS = 512
 
@@ -92,6 +101,55 @@ class Texture:
         return top
 
 
+def keep_in(folder) -> None:
+    global _home
+    _home = Path(folder)
+
+
+def _file(name: str) -> Path | None:
+    return _home / f"{name}-{STYLE}.npy" if _home is not None else None
+
+
+def _kept(name: str, make) -> Texture:
+    """What make() works out, from its file when there is one."""
+    file = _file(name)
+    if file is not None and file.is_file():
+        try:
+            data = np.load(file, allow_pickle=False)
+            if data.dtype == np.float16 and data.ndim == 3 and data.shape[0] == data.shape[1] and data.shape[2] == 4:
+                return Texture(data)
+        except (OSError, ValueError, EOFError) as exc:
+            log.warning("%s: %s", file, exc)  # cut off or damaged: made again
+    data = make().astype(np.float16)  # half as big, and still finer than the 256 steps of a picture
+    if file is not None:
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
+            with open(tmp, "wb") as f:
+                np.save(f, data)
+            tmp.replace(file)
+            for old in file.parent.glob(f"{name}-*.npy"):
+                if old != file:
+                    old.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("%s: %s", file, exc)  # a full disk: made again next time
+    return Texture(data)
+
+
+def prepare(stopped=lambda: False) -> None:
+    """Works out and keeps what has no file yet, so that the first picture does not have to wait for it."""
+    for name, get in (("metal", metal), ("grain", grain), *((f"floor{half:.0f}", lambda h=half: floor(h / 1.2)) for half in FLOORS)):
+        file = _file(name)
+        if file is None or stopped():
+            return
+        if not file.is_file():
+            try:
+                get()
+            except RuntimeError as exc:  # the program ended meanwhile: made at the next start
+                log.info("%s: %s", name, exc)
+                return
+
+
 def _unit_grid(n: int):
     a = (np.arange(n, dtype=F) + F(0.5)) / n
     return np.meshgrid(a, a)
@@ -100,6 +158,10 @@ def _unit_grid(n: int):
 # ---- steel ----------------------------------------------------------------------------------------------------------------------
 @lru_cache(maxsize=1)
 def _metal() -> Texture:
+    return _kept("metal", _make_metal)
+
+
+def _make_metal() -> np.ndarray:
     """Clouds of the scale, streaks along the rolling direction (u), specks, scratches."""
     n = 512
     x, y = _unit_grid(n)
@@ -134,7 +196,7 @@ def _metal() -> Texture:
         long, wide = .04 + .20 * w[1] ** 2, max(.0011 + .0012 * e[1], .7 / n)
         off = np.abs(dy + dx * dx * (e[0] - .5) * .5)
         scratch = np.maximum(scratch, smooth(0, 1, (wide * 1.5 - off) / (wide * 1.2)) * smooth(0, 1, (long - np.abs(dx)) / (long * .7)) * (.25 + .75 * e[0]))
-    return Texture(np.stack([np.clip(.5 + .55 * c, 0, 1), np.clip(.5 + .52 * s, 0, 1), spot, scratch], -1))
+    return np.stack([np.clip(.5 + .55 * c, 0, 1), np.clip(.5 + .52 * s, 0, 1), spot, scratch], -1)
 
 
 def _per(x, y, nx: int, ny: int):
@@ -163,6 +225,10 @@ GRAIN = 280.0  # mm, the tile of the fine grain
 
 @lru_cache(maxsize=1)
 def _grain() -> Texture:
+    return _kept("grain", _make_grain)
+
+
+def _make_grain() -> np.ndarray:
     """Grit, the order in which the dark skin wears off, light grains, pores."""
     n = 1024
     x, y = _unit_grid(n)
@@ -181,7 +247,7 @@ def _grain() -> Texture:
             on = smooth(0, 1, (s * 1.4 - np.hypot(cx - kx - i - r[..., 0], cy - ky - j - r[..., 1])) / (s * .8))
             bright = np.maximum(bright, np.where(e[..., 0] < .10, on, 0))
             pit = np.maximum(pit, np.where(e[..., 0] > .90, on, 0))
-    return Texture(np.stack([.5 + .5 * g, .5 + .42 * fleck, bright, pit], -1))
+    return np.stack([.5 + .5 * g, .5 + .42 * fleck, bright, pit], -1)
 
 
 FLOORS = (300.0, 1000.0, 3200.0, 7000.0)  # mm, half the side of the pieces of floor that are kept
@@ -190,6 +256,10 @@ _FLOOR_N = 1024
 
 @lru_cache(maxsize=len(FLOORS))
 def _floor(half: float) -> Texture:
+    return _kept(f"floor{half:.0f}", lambda: _make_floor(half))
+
+
+def _make_floor(half: float) -> np.ndarray:
     """A piece of worn workshop concrete: brightness (square root), dark skin worn off, gloss, greenish .. reddish grey."""
     from PIL import Image, ImageDraw
 
@@ -282,7 +352,7 @@ def _floor(half: float) -> Texture:
             s[rows, cols] = np.maximum(s[rows, cols], smooth(0, 1, (edge * F(1.35) - d) / np.maximum(edge * F(.8), F(1e-3))) * F(.5 + .5 * dark_))
         return s
 
-    with ThreadPoolExecutor(4) as pool:  # none of these needs another one
+    with ThreadPoolExecutor(min(4, max(2, (os.cpu_count() or 2) // 2))) as pool:  # none of these needs another one
         def ask(fn, *args):
             return pool.submit(fn, *args)
 
@@ -316,7 +386,7 @@ def _floor(half: float) -> Texture:
     v = mix(v, v * F(.40) + F(.015), drops)
     gloss = mix(gloss, F(.8), drops)
     wear = wear - drops * F(1.2)
-    return Texture(np.stack([np.sqrt(np.clip(v, .01, 1)), np.clip(.5 + wear * .5, 0, 1), gloss, np.clip(.5 + hue * .62, 0, 1)], -1))
+    return np.stack([np.sqrt(np.clip(v, .01, 1)), np.clip(.5 + wear * .5, 0, 1), gloss, np.clip(.5 + hue * .62, 0, 1)], -1)
 
 
 def metal() -> Texture:

@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, Q
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QLabel, QListView, QScrollArea, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
-from ..core import still
+from ..core import still, still_room
 from ..core.stock import _key
 from . import theme
 from .picture_viewer import PictureDialog
@@ -29,6 +29,7 @@ SIM = "sim"  # kind of a simulated picture, beside those of MobileService.photo:
 SIM_TEXT = "ภาพเสมือนจริง"
 SIM_NOTE = "ภาพจำลองเสมือนจริง – ไม่ใช่รูปถ่าย"
 KEEP_FILES, KEEP_BIG = 4000, 80
+PREPARE = 15_000  # ms after the start: the steel and the floor of the simulated pictures, when this computer has not made them yet
 NARROW, WIDE = 1.34, 2.4  # a simulated picture fills boxes of these shapes (width / height): the part is in the middle of it
 
 
@@ -50,6 +51,17 @@ def _draw_big(path, model):
     return big
 
 
+def _low(fn, *args):
+    """fn in this thread, after everything else the computer has to do."""
+    thread = QThread.currentThread()
+    before = thread.priority()
+    thread.setPriority(QThread.LowPriority)
+    try:
+        return fn(*args)
+    finally:
+        thread.setPriority(before if before != QThread.InheritPriority else QThread.NormalPriority)
+
+
 class Pictures(QObject):
     ready = Signal()
     _made = Signal(str, str, bool)  # from the threads: this one is drawn (or cannot be)
@@ -66,6 +78,9 @@ class Pictures(QObject):
         self._threads = 0
         self._now: set[str] = set()  # being drawn
         self._made.connect(self._drawn)
+        self._closing = False
+        still_room.keep_in(service.data_dir / "stills" / "room")
+        QTimer.singleShot(PREPARE, self, self.prepare)
         QApplication.instance().aboutToQuit.connect(self.stop)
         self._timer = QTimer(self)
         self._timer.setInterval(0)
@@ -78,6 +93,7 @@ class Pictures(QObject):
 
     def stop(self) -> None:
         """The program closes: the threads end with the picture they are at."""
+        self._closing = True
         self._timer.stop()
         self._later.clear()
         with self._lock:
@@ -134,6 +150,11 @@ class Pictures(QObject):
                     self._to_draw.move_to_end(key)
         return None, known
 
+    def prepare(self) -> None:
+        """Once on each computer: what every simulated picture needs, before somebody opens the cards."""
+        if self.service.state.stock.items and not self._closing:
+            run_quiet(_low, lambda _r: None, lambda _e: None, still_room.prepare, lambda: self._closing)
+
     def ahead(self, items: list) -> None:
         """What the screen shows next: drawn when nothing else is left to do."""
         self._later = deque(items)
@@ -180,34 +201,28 @@ class Pictures(QObject):
         most = max(1, min(3, QThread.idealThreadCount() // 2))
         while self._threads < min(most, len(self._to_draw) + len(self._now)):
             self._threads += 1
-            run_quiet(self._draw_all, lambda _r: self._ended(), lambda _e: self._ended())
+            run_quiet(_low, lambda _r: self._ended(), lambda _e: self._ended(), self._draw_all)
 
     def _draw_all(self) -> None:
         """In a thread: one picture after the other until none is asked for."""
-        thread = QThread.currentThread()
-        before = thread.priority()
-        thread.setPriority(QThread.LowPriority)
-        try:
-            while True:
-                with self._lock:
-                    if not self._to_draw:
-                        return
-                    key, (path, model) = self._to_draw.popitem()  # what is on the screen now before what was
-                    self._now.add(key)
-                good = True
-                try:
-                    _write(path, still.picture(model))
-                except Exception as exc:  # noqa: BLE001 - a drawing that cannot be bent, a full disk: the card goes without
-                    log.warning("picture of %s: %s", key, exc)
-                    good = False
-                with self._lock:
-                    self._now.discard(key)
-                try:
-                    self._made.emit(key, str(path), good)
-                except RuntimeError:  # the program was closed meanwhile
+        while True:
+            with self._lock:
+                if not self._to_draw:
                     return
-        finally:
-            thread.setPriority(before if before != QThread.InheritPriority else QThread.NormalPriority)
+                key, (path, model) = self._to_draw.popitem()  # what is on the screen now before what was
+                self._now.add(key)
+            good = True
+            try:
+                _write(path, still.picture(model))
+            except Exception as exc:  # noqa: BLE001 - a drawing that cannot be bent, a full disk: the card goes without
+                log.warning("picture of %s: %s", key, exc)
+                good = False
+            with self._lock:
+                self._now.discard(key)
+            try:
+                self._made.emit(key, str(path), good)
+            except RuntimeError:  # the program was closed meanwhile
+                return
 
     def _ended(self) -> None:
         self._threads -= 1

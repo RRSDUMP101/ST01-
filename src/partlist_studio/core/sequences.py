@@ -30,6 +30,7 @@ class Sorted:
     title: str = ""
     unsorted: int = 0  # parts whose name does not say what they are
     points: int = 0  # fastening points found
+    kept: bool = True  # as the standard model of its product (see `library`)
 
 
 def kind_of(model: AssemblyModel) -> str:
@@ -41,9 +42,11 @@ def kind_of(model: AssemblyModel) -> str:
     return TRAY if a3.tray_sequence_fits(model) >= 4 else ""
 
 
-def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bool = True, levels: dict[str, str] | None = None) -> Sorted:
+def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bool = True, levels: dict[str, str] | None = None,
+               decided=None) -> Sorted:
     """Steps, ways, materials, vehicle and fastening points for a model that was just read. `kind`: what it is, when the
-    caller knows. `levels`: see apply_tray_sequence."""
+    caller knows. `levels`: see apply_tray_sequence. `decided(kind)`: the bolts that were confirmed on the model of that kind
+    before this one."""
     from . import fixings
 
     kind = kind_of(model) if kind is None else kind
@@ -67,7 +70,7 @@ def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bo
         _skins(model)
     out.title = TITLES.get(kind, "").format(n=len(model.steps))
     if has_shapes(model):
-        out.points = fixings.find(model, job)
+        out.points = fixings.find(model, job, decided(kind) if decided else ())
     return out
 
 

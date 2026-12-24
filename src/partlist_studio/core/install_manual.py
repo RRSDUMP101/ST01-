@@ -1,4 +1,4 @@
-"""คู่มือติดตั้ง (Installation Instruction) – Ford Ranger Super Duty.
+"""คู่มือการประกอบและติดตั้ง (Installation Instruction) – Ford Ranger Super Duty.
 
 ตัวเลขและข้อกำหนดทั้งหมดในไฟล์นี้สรุปจาก *Ford Ranger Super Duty Body and Equipment Mounting Manual*
 (BEMM, E455418, ฉบับ 03/2026). ทุกกฎอ้างอิงหัวข้อของ BEMM (`ref`) เพื่อให้ตรวจย้อนกลับได้ – BEMM เป็นเอกสารมีชีวิต
@@ -201,6 +201,7 @@ class InstallJob:
     tip_engine_running: bool = True  # the hoist works only while the engine runs
     pump_kw: float = 2.0  # the 12 V motor of the hydraulic pump
     # towing
+    hitch_for_trailer: bool = False  # the hitch was chosen by the program when a trailer was: it goes with it
     tow_hitch: str = ""  # '3.5T' (Ø50 ball) · '4.5T' (Ø70 ball) · '' none
     trailer_tare: float = 900
     trailer_load: float = 2000
@@ -236,7 +237,9 @@ class InstallJob:
                 setattr(self, n, type(self).__dataclass_fields__[n].default)
         self.rigid_subframe = p.kind == "box"
         if p.kind == "trailer" and not self.tow_hitch:
-            self.tow_hitch = "4.5T"
+            self.tow_hitch, self.hitch_for_trailer = "4.5T", True
+        elif p.kind != "trailer" and self.hitch_for_trailer:
+            self.tow_hitch, self.hitch_for_trailer = "", False
 
     # ---- file
     def to_dict(self) -> dict:
@@ -549,6 +552,7 @@ PHASES = ["1. รับรถ & ตรวจรับ", "2. เตรียม�
           "5. ไฟฟ้า & ไฟส่องสว่าง", "6. ลากจูง", "7. ทดสอบ & ส่งมอบ"]
 _BODY = ("tray", "box", "tipper")  # bodies on the chassis
 _TIP = ("tipper",)
+GENERAL = "แนวปฏิบัติ"  # stands where the chapter of the BEMM stands: this one is not from Ford
 
 STEPS: list[Step] = [
     Step("rcv_doc", PHASES[0], "ตรวจ BEMM ฉบับล่าสุด", "เทียบฉบับที่ใช้กับฉบับออนไลน์ของ Ford ก่อนเริ่มงาน", "1.1.1"),
@@ -635,6 +639,16 @@ STEPS: list[Step] = [
          measure=Measure("น้ำหนักกดลูกบอล", "กก.", lo=0)),
     Step("tow_brake", PHASES[5], "ตรวจเบรกหางลากกับสัญญาณพัลส์", "ตัวควบคุมเบรกต้องรองรับสัญญาณพัลส์ของรถ", "2.3.2",
          kinds=("trailer",)),
+    # not in the BEMM (it ends at the ball): what every driver checks before a trailer leaves the yard
+    Step("tow_couple", PHASES[5], "สวมหัวลากบนลูกบอล ล็อกคันล็อก ใส่ปิ้นนิรภัย แล้วเก็บขาตั้ง",
+         "ขนาดหัวลากตรงกับลูกบอล (Ø50 / Ø70) · ใช้ขาตั้งยกหัวลากขึ้นเบา ๆ ต้องไม่หลุดจากลูกบอล · เก็บขาตั้งให้สุดแล้วล็อก", GENERAL,
+         warning="ห้ามยืนระหว่างรถกับหางขณะถอยเข้าหา", kinds=("trailer",)),
+    Step("tow_chains", PHASES[5], "คล้องโซ่นิรภัยไขว้ใต้หัวลาก + สายเบรกฉุกเฉิน (ถ้ามี)",
+         "หย่อนพอให้เลี้ยวสุดสองข้าง แต่ไม่ลากพื้น · สายไฟไม่ตึง ไม่เสียดสี", GENERAL, kinds=("trailer",)),
+    Step("tow_lights", PHASES[5], "ทดสอบไฟหางกับรถลากครบทุกดวง + ล็อกประตูตู้ทุกบาน",
+         "หรี่ เบรก เลี้ยวซ้าย–ขวา ถอย ส่องป้าย กล้องถอย · ก้านล็อกประตูลงร่องและมือจับล็อกครบ", GENERAL, kinds=("trailer",)),
+    Step("tow_run", PHASES[5], "ขันน็อตล้อหาง แล้วลองลากระยะสั้น ตรวจซ้ำ",
+         "แรงขันตามสเปกล้อ / เพลาของหาง (รอ RRS ยืนยัน) · หลังลองลาก: ดุมล้อไม่ร้อน หัวลาก โซ่ ปลั๊ก น็อตล้อ ไม่คลาย", GENERAL, kinds=("trailer",)),
     Step("tip_test", PHASES[6], "ทดสอบยกเทเต็มช่วง (กระบะเปล่า) อย่างน้อย 3 รอบ",
          "พื้นราบแข็ง · กระบะไม่ชนเก๋ง สายไฟ ท่อ ตลอดช่วง · ไม่มีน้ำมันรั่ว · เติมน้ำมันไฮดรอลิกถึงระดับ · ขาค้ำนิรภัยใช้ได้ · "
          "ลงสุดแล้วนั่งเต็มโครงล่าง", "5.1.7", warning="ห้ามเข้าใต้กระบะที่ยกค้างโดยไม่ใส่ขาค้ำนิรภัย", kinds=_TIP),
@@ -665,6 +679,22 @@ def procedure(job: InstallJob) -> list[Step]:
             continue
         out.append(s)
     return out
+
+
+# step of the installation → what the step of the 3D assembly that shows it says in its title
+SHOWN_IN_3D = {
+    "mount_check": "ยกโครงวาง|วางโครงล่างบน", "mount_subframe": "ยกโครงวาง|วางโครงล่างบน", "mount_bolt": "ขันสลักยึด", "tip_hoist": "ชุดยกไฮดรอลิก",
+    "tip_pivot": "จุดหมุนท้าย", "fuel_filler": "คอเติมน้ำมัน", "def_filler": "คอเติมน้ำมัน", "vents": "ท่อหายใจ", "elec_route": "สายไฟ",
+    "elec_lamps": "ไฟท้าย", "elec_signals": "ไฟท้าย", "elec_sensors": "กล้องถอย", "tip_power": "สายไฟปั๊ม", "tip_controls": "สวิตช์ในเก๋ง",
+    "tow_hitch": "ต่อพ่วงกับรถ", "tow_wiring": "ต่อพ่วงกับรถ", "tow_couple": "ต่อพ่วงกับรถ", "tow_chains": "ต่อพ่วงกับรถ", "tow_lights": "ไฟ ป้าย",
+    "tow_run": "ชุดเพลา / ล้อ", "tip_test": "ทดสอบยกเท", "fin_torque": "ขั้นสุดท้าย", "fin_weigh": "ขั้นสุดท้าย",
+}
+
+
+def shown_in_3d(step_id: str, titles: list[str]) -> int:
+    """The step of the 3D assembly (1 …) with the picture of this step of the installation; 0 = none."""
+    wanted = SHOWN_IN_3D.get(step_id, "")
+    return next((n for n, t in enumerate(titles, 1) if wanted and any(w in t for w in wanted.split("|"))), 0)
 
 
 def step_state(job: InstallJob, step: Step) -> str:
@@ -728,7 +758,7 @@ def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
                           f"<td>{e(s.ref)}</td><td style='font-size:13pt;text-align:center'>{box}<br>"
                           f"<span class='muted' style='font-size:8pt'>{who}</span></td></tr>")
     done, total = progress(job)
-    return f"""<html><head><meta charset="utf-8"><title>คู่มือติดตั้ง {e(job.job_no)}</title><style>{_CSS}</style></head><body>
+    return f"""<html><head><meta charset="utf-8"><title>คู่มือการประกอบและติดตั้ง {e(job.job_no)}</title><style>{_CSS}</style></head><body>
 <h1>ใบขั้นตอนติดตั้ง – Ford Ranger Super Duty</h1>
 <p class="muted">RRS · อ้างอิง {e(BEMM_DOC)} · พิมพ์ {datetime.now():%d/%m/%Y %H:%M}</p>
 <table width="100%"><tr><th width="15%">เลขที่งาน</th><td>{e(job.job_no)}</td><th>ลูกค้า</th><td>{e(job.customer)}</td></tr>

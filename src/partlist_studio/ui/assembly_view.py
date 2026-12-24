@@ -758,7 +758,7 @@ class Assembly3DView(QWidget):
             state = self._state(p)
             if not state:
                 continue
-            mesh = self._meshes[p.id]
+            mesh = self._meshes.get(p.id) or self._meshes.setdefault(p.id, _Mesh(p))  # put on the model since
             off = self._offset(p, state)
             if p.detail and (p.id == self.selected or self._close_up(mesh, off, r, u, cx, cy, zoom, w, h)):
                 # a small part drawn as a box shows its real shape when it is picked, and when the picture is zoomed

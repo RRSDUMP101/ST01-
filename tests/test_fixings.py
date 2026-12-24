@@ -10,8 +10,10 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from partlist_studio.core import assembly3d as a3  # noqa: E402
-from partlist_studio.core import fixings, holes, pictures, studio  # noqa: E402
+from partlist_studio.core import fixings, holes, pictures, places, studio  # noqa: E402
 from partlist_studio.core import install_manual as im  # noqa: E402
+
+from partlist_studio.ui import studio_view  # noqa: E402
 
 HALF = 30.0  # the plates below: 60 mm square round their hole
 
@@ -261,6 +263,11 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
+def _quiet(window) -> bool:
+    """Everything that is in sight has been made."""
+    return window.scene is not None and window.bar.isHidden() and not window.room.busy() and not window.small_room.busy()
+
+
 def _until(app, done, seconds=40.0) -> bool:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
@@ -278,6 +285,8 @@ def tab(app, tmp_path, monkeypatch):
 
     monkeypatch.setattr(pictures, "SMALL", (170, 92))  # small pictures, or the test takes minutes
     monkeypatch.setattr(pictures, "LARGE", (240, 150))
+    monkeypatch.setattr(places, "THUMB", (150, 93))
+    monkeypatch.setattr(studio_view, "QUICK", (120, 75))
     job = im.InstallJob(product="dump_body")
     job.apply_product()
     tab = AssemblyTab(AppState(data_dir=tmp_path / "data"), lambda: job)
@@ -330,10 +339,21 @@ def test_the_simulated_picture_in_the_card_and_the_big_window(app, tab):
     popup.studio_btn.click()
     window = tab.studio
     assert _until(app, lambda: window.scene is not None and window.bar.isHidden())
-    assert window.list.count() == 1 and window.form.isHidden() and not window.frame.full().isNull()
-    window._line_clicked(window.list.item(0))
+    # beside it: where the hinge goes, and its bolt from close by, each with the whole body and the place in it
+    assert [v.card.what for v in window.cards] == ["place", "point"] and window.form.isHidden() and not window.frame.full().isNull()
+    assert _until(app, lambda: _quiet(window) and all(v.done for v in window.cards))
+    where, bolt = window.cards
+    assert not where.zoom.isNull() and not where.small.isNull() and "ตำแหน่งติดตั้ง" in where.text() and "จากหน้าสุด" in where.text()
+    assert bolt.text().startswith("1.  สกรูหัวเตเปอร์ M5×16") and "แนวกลาง" in bolt.text()
+    where.enlarged.emit(where)  # a click on the picture: that one big, the list stays
+    assert _until(app, lambda: _quiet(window)) and window.scene.cards is None and len(window.cards) == 2 and window.form.isHidden()
+    window.go_back()
+    assert window.scene.cards is not None and not window.back_btn.isEnabled()  # kept: no waiting
+    bolt = window.cards[1]
+    assert bolt.done  # made once
+    bolt.opened.emit(bolt)
     assert not window.form.isHidden() and window.form.size.currentText() == "M5" and window.back_btn.isEnabled()
-    assert _until(app, lambda: len(window.scene.marks) == 4 and window.bar.isHidden())
+    assert _until(app, lambda: len(window.scene.marks) == 4 and _quiet(window))
     window.form.size.setCurrentText("M7")
     window.form.save_btn.click()
     assert "M4 M5" in window.form.wrong.text() and not point.fix["confirmed"]
@@ -356,17 +376,22 @@ def test_a_picture_of_the_view_and_its_file(app, tab, tmp_path):
     path = window.save(str(tmp_path / "ภาพ"))
     from PySide6.QtGui import QImage
 
+    assert _until(app, lambda: os.path.exists(path) and window.save_btn.isEnabled())
     image = QImage(path)
     assert path.endswith(".png") and image.width() == 240 and image.height() > 150  # with its title over it
     window.turn(35)
     assert _until(app, lambda: window.bar.isHidden())
     # beside the whole body: how many points; beside a step: its own bolts, each leads to its close-up
-    assert window.list.count() == 1 and "ทั้งคันมีจุดยึด" in window.list.item(0).text()
+    assert len(window.cards) == 1 and "ทั้งคันมีจุดยึด" in window.cards[0].text()
     step = next(p.step for p in fixings.fixings(tab.model))
     tab.go(step, animate=False)
     assert tab.open_studio_view() and _until(app, lambda: window.bar.isHidden())
-    assert window.list.count() == len(fixings.lines(tab.model, step=step)) and "ยึด" in window.list.item(0).text()
-    window._line_clicked(window.list.item(0))
+    points = [v for v in window.cards if v.card.what == "point"]
+    assert len(points) == len(fixings.lines(tab.model, step=step)) and "ยึด" in points[0].text()
+    assert {v.card.ids[0] for v in window.cards if v.card.what == "place"} == {"c1", "c2"}  # and the parts of the step
+    small = window.save(str(tmp_path / "ขั้น.png"))  # with every zoomed picture, looked at or not
+    assert _until(app, lambda: os.path.exists(small)) and all(v.done for v in window.cards) and QImage(small).height() > image.height()
+    points[0].opened.emit(points[0])
     assert _until(app, lambda: window.bar.isHidden()) and window._point in {p.id for p in fixings.fixings(tab.model)}
     tab.set_model(_hinged())  # another model: the window of the old one closes
     assert tab.studio is None

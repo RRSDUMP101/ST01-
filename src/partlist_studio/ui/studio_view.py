@@ -1,39 +1,41 @@
-"""ภาพเสมือนจริง: the pictures of `core.pictures` with their numbers and names, the big window for them, and the form in
-which a person changes or confirms the bolt of a fastening point."""
+"""ภาพเสมือนจริง: the pictures of `core.pictures` with their numbers and names, the big window for them with the zoomed
+pictures of every place beside it (`core.places`), and the form in which a person changes or confirms the bolt of a
+fastening point."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
-    QListWidget,
-    QListWidgetItem,
     QProgressBar,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 from shiboken6 import isValid
 
-from ..core import fixings, pictures
+from ..core import fixings, pictures, places
 from ..core.assembly3d import AssemblyModel
 from . import theme
-from .widgets import button, run_async
+from .widgets import button, fit_to_screen, run_async
+from .zooms import Zooms, signature
 
 FAMILY = "Tahoma"
-INK, BLUE, AMBER = QColor("#1E2A3A"), QColor("#1F5FA8"), QColor("#C46A00")
-
-
+INK, BLUE, AMBER, HERE = QColor("#1E2A3A"), QColor("#1F5FA8"), QColor("#C46A00"), QColor(places.HERE)
+QUICK = (500, 314)  # pixels of the first, rough picture
 MOST_LINES = 24  # more than so many lines under a saved picture nobody reads
 
 
@@ -45,9 +47,10 @@ class Darkroom(QObject):
     going = Signal(float)
     failed = Signal(object, str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, quiet: bool = False):
+        """`quiet`: many small pictures in the background: the mouse pointer does not tell of them."""
         super().__init__(parent)
-        self._busy = False
+        self._busy, self._quiet = False, quiet
         self._next: tuple | None = None
 
     def busy(self) -> bool:
@@ -85,12 +88,13 @@ class Darkroom(QObject):
             if over():
                 self.failed.emit(key, message)
 
-        run_async(work, done, failed)
+        run_async(work, done, failed, quiet=self._quiet)
 
 
 # --------------------------------------------------------------------------- the picture with its words
-def picture(scene: pictures.Scene, shot, width: int = 0, words: bool = True) -> QPixmap:
-    """The shot with the number or the name of each thing in it, `width` pixels wide (0: as it was taken)."""
+def picture(scene: pictures.Scene, shot, width: int = 0, words: bool = True, bare: bool = False) -> QPixmap:
+    """The shot with the number or the name of each thing in it, `width` pixels wide (0: as it was taken). `bare`: small,
+    in a list that says the rest."""
     rgb = np.ascontiguousarray(shot.rgb)
     h, w = rgb.shape[:2]
     image = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
@@ -101,7 +105,25 @@ def picture(scene: pictures.Scene, shot, width: int = 0, words: bool = True) -> 
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.Antialiasing, True)
     unit = max(pixmap.width() / 1000, 0.5)  # everything written grows with the picture
-    spots = [(m, QPointF(*(v * f for v in shot.at(m.at))), QPointF(*(v * f for v in shot.at(m.hole))) if m.hole else None) for m in scene.marks]
+    for tri in scene.through:
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        for t in tri:
+            a, b, c = ([v * f for v in shot.at(q)] for q in t)
+            if (b[0] - a[0]) * (c[1] - a[1]) < (b[1] - a[1]) * (c[0] - a[0]):
+                b, c = c, b  # all the same way round, or two halves of it would cancel out
+            path.addPolygon(QPolygonF([QPointF(*a), QPointF(*b), QPointF(*c), QPointF(*a)]))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(HERE.red(), HERE.green(), HERE.blue(), 130))
+        painter.drawPath(path)
+    for m in scene.marks:
+        if m.ring:
+            at, r = QPointF(*(v * f for v in shot.at(m.at))), max(shot.size(m.at, m.ring) * f, 14 * unit)
+            for colour, wide in ((QColor(255, 255, 255, 220), 6.5), (HERE, 3.2)):
+                painter.setPen(QPen(colour, max(wide * unit, 1.0)))
+                painter.setBrush(Qt.NoBrush)
+                painter.drawEllipse(at, r, r)
+    spots = [(m, QPointF(*(v * f for v in shot.at(m.at))), QPointF(*(v * f for v in shot.at(m.hole))) if m.hole else None) for m in scene.marks if m.text]
     line = QPen(QColor(31, 95, 168, 190), max(1.3 * unit, 1.0), Qt.DashLine)
     for _m, at, hole in spots:
         if hole is not None:
@@ -111,12 +133,16 @@ def picture(scene: pictures.Scene, shot, width: int = 0, words: bool = True) -> 
         _numbers(painter, spots, unit)
     elif words:
         _names(painter, spots, unit, pixmap.size())
+    if bare:
+        painter.end()
+        return pixmap
     small = QFont(FAMILY)
     small.setPixelSize(max(round(15 * unit), 9))
     painter.setFont(small)
     painter.setPen(QColor("#5B6675"))
     box = QRectF(pixmap.rect()).adjusted(12 * unit, 8 * unit, -12 * unit, -8 * unit)
-    painter.drawText(box, Qt.AlignLeft | Qt.AlignBottom, pictures.NOTE)
+    note = pictures.NOTE + (f" · ซ่อน {' / '.join(scene.hidden[:3])} เพื่อให้เห็นจุดนี้" if scene.hidden else "")
+    painter.drawText(box, Qt.AlignLeft | Qt.AlignBottom, note)
     if scene.waiting:
         _chip(painter, fixings.WAITING, QPointF(box.right(), box.top()), unit, AMBER, right=True)
     painter.end()
@@ -197,37 +223,91 @@ def _chip(painter: QPainter, text: str, at: QPointF, unit: float, colour: QColor
     painter.drawText(rect, Qt.AlignCenter, text)
 
 
-def with_list(pixmap: QPixmap, scene: pictures.Scene) -> QPixmap:
-    """The picture as it is saved: its title over it and the list of its fastening points under it."""
-    if not scene.lines and not scene.title:
+def map_picture(m: pictures.Map, width: int = 0) -> QPixmap:
+    """The whole product with a ring round the place, and a dot at every other place like it."""
+    rgb = np.ascontiguousarray(m.rgb)
+    h, w = rgb.shape[:2]
+    pixmap = QPixmap.fromImage(QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy())
+    if width and width != w:
+        pixmap = pixmap.scaledToWidth(width, Qt.SmoothTransformation)
+    f = pixmap.width() / w
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setPen(QPen(Qt.white, 1.0 * f))
+    painter.setBrush(HERE)
+    for x, y in m.spots if len(m.spots) > 1 else []:
+        painter.drawEllipse(QPointF(x * f, y * f), 3.4 * f, 3.4 * f)
+    painter.setBrush(Qt.NoBrush)
+    x, y, r = (v * f for v in m.ring)
+    if r < 0.3 * pixmap.height():  # round a side panel there is nothing to ring
+        for colour, wide in ((Qt.white, 4.5), (QColor("#C62828"), 2.2)):
+            painter.setPen(QPen(colour, wide * f))
+            painter.drawEllipse(QPointF(x, y), r, r)
+    painter.setPen(QPen(QColor("#C9D1DB"), 1.0))
+    painter.drawRect(QRectF(pixmap.rect()).adjusted(0.5, 0.5, -0.5, -0.5))
+    painter.end()
+    return pixmap
+
+
+def with_list(pixmap: QPixmap, scene: pictures.Scene, zooms: dict | None = None) -> QPixmap:
+    """The picture as it is saved: its title over it, and under it what stands beside it on the screen: every place from close
+    by, and in words. `zooms`: number of the card → (zoomed picture, small picture, where it is)."""
+    cards = [(n, c) for n, c in enumerate(scene.cards or []) if c.what != "note"]
+    notes = [c.words for c in scene.cards or [] if c.what == "note"]
+    if not cards and not notes and not scene.title and not scene.words:
         return pixmap
     unit = pixmap.width() / 1000
     title, text = QFont(FAMILY), QFont(FAMILY)
     title.setPixelSize(round(26 * unit))
     title.setBold(True)
-    text.setPixelSize(round(17 * unit))
-    width = pixmap.width() - 40 * unit
-    lines = [(f"{no}   " if no else "") + words.replace("\n", "\n      " if no else "\n") for no, words, _id in scene.lines[:MOST_LINES]]
-    if len(scene.lines) > MOST_LINES:
-        lines.append(f"… อีก {len(scene.lines) - MOST_LINES} รายการ – ดูในตารางน็อต โบลต์ (Excel)")
-    if scene.waiting:
-        lines.append(pictures.TO_CONFIRM)
-    metrics = QFontMetricsF(text)
-    rects = [metrics.boundingRect(QRectF(0, 0, width, 10_000), int(Qt.TextWordWrap), t) for t in lines]
-    head = round(52 * unit)
-    out = QPixmap(pixmap.width(), int(head + pixmap.height() + sum(r.height() + 8 * unit for r in rects) + 20 * unit))
+    text.setPixelSize(round(15 * unit))
+    metrics, head, edge = QFontMetricsF(text), round(52 * unit), 20 * unit
+    zooms = zooms or {}
+    alone = len(cards) == 1 and cards[0][0] in zooms  # one place: its words beside the picture, not under it
+    across = 1 if not zooms and len(cards) < 2 else 2 if len(cards) <= 2 else 3
+    wide = (pixmap.width() - edge * (across + 1)) / across
+    cells = []  # (what is drawn, how high it is)
+    for n, card in cards[:MOST_LINES]:
+        zoom, small, where = zooms.get(n, (None, None, ""))
+        words = (f"{card.no}   " if card.no else "") + card.words + (f"\n{where}" if where else "")
+        top = wide * zoom.height() / zoom.width() + 6 * unit if zoom else 0.0
+        beside = min(0.40 * wide, 190 * unit) if small else 0.0
+        if alone:
+            beside, top = min(0.40 * wide, 190 * unit) if small else 0.0, 0.0
+        need = metrics.boundingRect(QRectF(0, 0, wide - beside - (8 * unit if small else 0), 10_000), int(Qt.TextWordWrap), words).height()
+        low = max(need, beside * small.height() / small.width() if small else 0.0)
+        high = wide * zoom.height() / zoom.width() if alone else top + low
+        cells.append((zoom, small, words, top, beside, max(high, low) + 14 * unit))
+    rows = [cells[i:i + across] for i in range(0, len(cells), across)]
+    ends = notes + ([scene.words] if scene.words else []) + ([f"… อีก {len(cards) - MOST_LINES} รายการ – ดูในตารางน็อต โบลต์ (Excel)"] if len(cards) > MOST_LINES else []) \
+        + ([pictures.TO_CONFIRM] if scene.waiting else [])
+    line = metrics.height() + 8 * unit
+    out = QPixmap(pixmap.width(), int(head + pixmap.height() + 14 * unit + sum(max(c[-1] for c in r) for r in rows) + line * len(ends) + 12 * unit))
     out.fill(Qt.white)
     painter = QPainter(out)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
     painter.setFont(title)
     painter.setPen(QColor(theme.NAVY_DEEP))
-    painter.drawText(QRectF(20 * unit, 0, width, head), Qt.AlignVCenter | Qt.AlignLeft, scene.title)
+    painter.drawText(QRectF(edge, 0, pixmap.width() - 2 * edge, head), Qt.AlignVCenter | Qt.AlignLeft, scene.title)
     painter.drawPixmap(0, head, pixmap)
     painter.setFont(text)
-    y = head + pixmap.height() + 12 * unit
-    for t, r in zip(lines, rects):
-        painter.setPen(AMBER if t.startswith("⚠") or t == pictures.TO_CONFIRM else INK)
-        painter.drawText(QRectF(20 * unit, y, width, r.height() + 2), int(Qt.TextWordWrap), t)
-        y += r.height() + 8 * unit
+    y = head + pixmap.height() + 14 * unit
+    for row in rows:
+        for k, (zoom, small, words, top, beside, _high) in enumerate(row):
+            x = edge + k * (wide + edge)
+            if zoom:
+                painter.drawPixmap(QRectF(x, y, wide, wide * zoom.height() / zoom.width()), zoom, QRectF(zoom.rect()))
+            x += wide + edge if alone else 0
+            if small:
+                painter.drawPixmap(QRectF(x, y + top, beside, beside * small.height() / small.width()), small, QRectF(small.rect()))
+            left = beside + (8 * unit if small else 0)
+            painter.setPen(INK)
+            painter.drawText(QRectF(x + left, y + top, wide - left, 10_000), int(Qt.TextWordWrap), words)
+        y += max(c[-1] for c in row)
+    for t in ends:
+        painter.setPen(AMBER if t == pictures.TO_CONFIRM or t.startswith("⚠") else INK)
+        painter.drawText(QRectF(edge, y, pixmap.width() - 2 * edge, line), int(Qt.TextWordWrap), t)
+        y += line
     painter.end()
     return out
 
@@ -263,28 +343,127 @@ class _Frame(QLabel):
         super().resizeEvent(event)
 
 
+class _CardView(QFrame):
+    """One entry of the list: the place from close by, under it the whole product with the place marked, and the words."""
+
+    opened = Signal(object)  # the words were clicked: the point, the part
+    enlarged = Signal(object)  # the picture was clicked
+
+    def __init__(self, card: pictures.Card, number: int):
+        super().__init__()
+        self.card, self.number = card, number
+        self.zoom, self.small, self.where = QPixmap(), QPixmap(), ""
+        self.done = card.what == "note"
+        self.setObjectName("Zoom")
+        self.setStyleSheet("#Zoom { background: white; border: 1px solid #D5DBE3; border-radius: 8px; } #Zoom:hover { border-color: #1F5FA8; }")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+        self.picture = QLabel("กำลังซูมไปที่จุดติดตั้ง…")
+        self.picture.setAlignment(Qt.AlignCenter)
+        self.picture.setStyleSheet("background: #E4E6E9; color: #6B7A90; border-radius: 5px;")
+        self.picture.setCursor(Qt.PointingHandCursor)
+        self.picture.setToolTip("ภาพซูมตำแหน่งติดตั้ง (สีส้ม) – คลิก = ภาพใหญ่")
+        self.picture.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.picture.setVisible(not self.done)
+        lay.addWidget(self.picture)
+        row = QHBoxLayout()
+        self.map = QLabel()
+        self.map.setAlignment(Qt.AlignTop)
+        self.map.setToolTip("ตำแหน่งบนตัวถังทั้งคัน: วงแดง = จุดในภาพซูม · จุดส้ม = จุดอื่นที่เหมือนกัน")
+        self.map.hide()
+        row.addWidget(self.map)
+        self.words = QLabel()
+        self.words.setWordWrap(True)
+        self.words.setTextFormat(Qt.PlainText)
+        self.words.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        if card.words.startswith("⚠"):
+            self.words.setStyleSheet(f"color: {AMBER.name()};")
+        row.addWidget(self.words, 1)
+        lay.addLayout(row)
+        self._write()
+
+    def text(self) -> str:
+        return self.words.text()
+
+    def _write(self) -> None:
+        self.words.setText((f"{self.card.no}.  " if self.card.no else "") + self.card.words + (f"\n{self.where}" if self.where else ""))
+
+    def put(self, zoom: QPixmap, small: QPixmap, where: str) -> None:
+        self.zoom, self.small, self.where, self.done = zoom, small, where, True
+        self.picture.setText("")
+        self._write()
+        self._fit()
+
+    def fail(self, message: str) -> None:
+        self.done = True
+        self.picture.setText(message)
+
+    def _fit(self) -> None:
+        """The heights follow from the width: of the picture, of the small one, and of the words beside it."""
+        width = max(self.width() - 18, 120)
+        high = round(width * places.THUMB[1] / places.THUMB[0]) if self.card.what != "note" else 0
+        self.picture.setFixedHeight(high)
+        ratio, beside = self.devicePixelRatioF(), 0
+        for label, pixmap, wide in ((self.picture, self.zoom, width), (self.map, self.small, min(round(0.36 * width), 150))):
+            if pixmap.isNull():
+                continue
+            p = pixmap.scaledToWidth(round(wide * ratio), Qt.SmoothTransformation)
+            p.setDevicePixelRatio(ratio)
+            label.setPixmap(p)
+            if label is self.map:
+                beside = round(p.height() / ratio)
+                label.setFixedSize(wide, beside)
+                label.show()
+        words = self.words.heightForWidth(width - (self.map.width() + 6 if beside else 0))
+        self.setFixedHeight((high + 6 if high else 0) + max(words, beside) + 18)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != self._wide:
+            self._wide = event.size().width()
+            self._fit()
+
+    _wide = 0  # the width that the heights were worked out for
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self.card.what != "note" and self.rect().contains(event.position().toPoint()):
+            on_picture = self.picture.isVisible() and event.position().y() < self.picture.geometry().bottom()
+            (self.enlarged if on_picture or self.card.what == "place" else self.opened).emit(self)
+
+
 class StudioDialog(QDialog):
-    """A big picture: of a part with its bolts, of one fastening point, or of what the 3D view shows. The list beside it
-    names every fastening point; a click on one shows it from close by and opens the form to change or confirm it."""
+    """A big picture: of a part with its bolts, of one fastening point, or of what the 3D view shows. Beside it every place
+    from close by - where the part goes, each kind of fastening point; a click on the words of a point shows it pulled apart
+    and opens the form to change or confirm it, a click on a zoomed picture shows that one big."""
 
     changed = Signal(str, dict, bool)  # a point's id, what was decided, for all points like it too
 
-    def __init__(self, parent: QWidget | None, model: AssemblyModel):
+    def __init__(self, parent: QWidget | None, model: AssemblyModel, zooms: Zooms | None = None):
         super().__init__(parent)
         self.setWindowTitle("ภาพเสมือนจริง")
         self.setModal(False)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.resize(1240, 720)
+        fit_to_screen(self, 1400, 800)
         self.model = model
         self.scene: pictures.Scene | None = None
         self._make = None  # how the scene on show is made, for another side of it
         self._turn = 0.0
         self._back: list = []  # what was looked at before
+        self._kept: dict = {}  # pictures that were taken already: the way back takes no time
+        self._zooms, self._sign = zooms or Zooms(None), signature(model)  # … and the zoomed ones, by what they show
         self._point = self._point_shown = ""  # the fastening point that is seen from close by
+        self._scene: tuple = (None, None)  # the last scene that was built: the quick picture and the good one are of the same
+        self._save_to = ""  # a picture that is saved as soon as its zoomed pictures are made
+        self.cards: list[_CardView] = []
+        self._scenery: places.Scenery | None = None
         self.room = Darkroom(self)
         self.room.ready.connect(self._ready)
         self.room.going.connect(lambda done: self.bar.setValue(int(done * 100)))
         self.room.failed.connect(lambda _key, message: self._say(f"ทำภาพไม่สำเร็จ: {message}"))
+        self.small_room = Darkroom(self, quiet=True)
+        self.small_room.ready.connect(self._zoomed)
+        self.small_room.failed.connect(self._not_zoomed)
         lay = QHBoxLayout(self)
         left = QVBoxLayout()
         self.title = QLabel()
@@ -304,7 +483,7 @@ class StudioDialog(QDialog):
         self.left_btn.clicked.connect(lambda: self.turn(-35))
         self.right_btn = button("หมุนขวา ⟳", tooltip="ถ่ายใหม่จากอีกมุม")
         self.right_btn.clicked.connect(lambda: self.turn(35))
-        self.save_btn = button("บันทึกภาพ…", "primary", "ภาพพร้อมรายการจุดยึด เป็นไฟล์ PNG / JPG")
+        self.save_btn = button("บันทึกภาพ…", "primary", "ภาพใหญ่ + ภาพซูมทุกจุดพร้อมสเปก เป็นไฟล์ PNG / JPG")
         self.save_btn.clicked.connect(lambda: self.save())
         close = button("ปิด")
         close.clicked.connect(self.close)
@@ -316,24 +495,27 @@ class StudioDialog(QDialog):
         left.addLayout(row)
         lay.addLayout(left, 3)
         side = QVBoxLayout()
-        self.head = QLabel("น็อต โบลต์ สกรู ในภาพ – คลิกเพื่อดูใกล้ ๆ และยืนยัน")
+        self.head = QLabel("ภาพซูมจุดติดตั้ง – คลิกภาพ = ดูภาพใหญ่ · คลิกข้อความ = แยกชิ้นดูและยืนยันสเปก")
         self.head.setObjectName("Hint")
         self.head.setWordWrap(True)
         side.addWidget(self.head)
-        self.list = QListWidget()
-        self.list.setWordWrap(True)
-        self.list.setSpacing(3)
-        self.list.itemClicked.connect(self._line_clicked)
-        side.addWidget(self.list, 1)
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(QFrame.NoFrame)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # always there: a bar that comes and goes changes the width of the pictures, so their height, so whether it is needed
+        self.area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.area.verticalScrollBar().valueChanged.connect(lambda _v: self._zoom_next())
+        side.addWidget(self.area, 1)
         self.form = FixForm()
         self.form.decided.connect(self._decided)
         side.addWidget(self.form)
         box = QWidget()
         box.setLayout(side)
-        box.setMinimumWidth(320)
-        box.setMaximumWidth(400)
+        box.setMinimumWidth(330)
+        box.setMaximumWidth(480)
         side.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(box, 1)
+        lay.addWidget(box, 2)
         self._ask_buttons()
 
     # ---- what is shown
@@ -345,67 +527,161 @@ class StudioDialog(QDialog):
         self._show(lambda: pictures.of_part(self.model, part), keep, part.name)
 
     def show_view(self, parts: list, yaw: float, pitch: float, title: str, paint: str = "", step: int = 0) -> None:
-        """What the 3D view shows; beside it the bolts of the `step`."""
+        """What the 3D view shows; beside it the bolts and the parts of the `step`."""
         self._point = ""
         shown = {p.id for p, _off in parts}
 
         def scene() -> pictures.Scene:
             s = pictures.of_view(parts, yaw, pitch, title, paint)
-            s.lines = pictures.lines_of_step(self.model, step, shown)
+            s.cards = pictures.cards_of_step(self.model, step, shown)
             return s
 
         self._show(scene, False, title)
 
-    def _show(self, make, keep: bool, title: str, turn: float = 0.0) -> None:
+    def show_place(self, card: pictures.Card) -> None:
+        """A zoomed picture of the list, big. The list stays."""
+        self._point = self._point_shown
+        self._show(lambda: self._places().of_card(card) or pictures.Scene(cards=None), True, card.words.split("\n")[0], place=True)
+
+    def _places(self) -> places.Scenery:
+        if self._scenery is None:
+            self._scenery = places.Scenery(self.model)
+        return self._scenery
+
+    def _show(self, make, keep: bool, title: str, turn: float = 0.0, place: bool = False) -> None:
         if keep and self._make is not None:
-            self._back.append((self._make, self._point_shown, self._turn, self.title.text()))
-        self._make, self._turn, self._point_shown = make, turn, self._point
+            self._back.append((self._make, self._point_shown, self._turn, self.title.text(), self._place_shown, [v.card for v in self.cards]))
+        self._make, self._turn, self._point_shown, self._place_shown = make, turn, self._point, place
         self.title.setText(title)
-        self._fill([])
-        point = self.model.part(self._point) if self._point else None
-        self.form.show_point(self.model, point)
+        if not place:
+            self._fill([])
+            point = self.model.part(self._point) if self._point else None
+            self.form.show_point(self.model, point)
         self._shoot()
+
+    _place_shown = False
 
     def _shoot(self) -> None:
         make, turn = self._make, self._turn
+        kept = self._kept.get((make, turn))
+        if kept:
+            self._ready((make, turn), *kept)
+            return
 
         def scene():
-            s = make()
-            s.yaw += turn
-            return s
+            if self._scene[0] != (make, turn):
+                s = make()
+                s.yaw += turn
+                self._scene = (make, turn), s
+            return self._scene[1]
+
+        def quick():  # a small picture with few lamps: something to look at while the good one is made
+            return replace(scene(), lamps=12)
 
         self.bar.setValue(0)
         self.bar.show()
         self._ask_buttons()
-        self.room.ask((make, turn), scene, *pictures.LARGE)
+        self._good = scene
+        self.room.ask((make, turn, QUICK), quick, *QUICK)
 
     def _ready(self, key, scene, shot) -> None:
-        if key != (self._make, self._turn):
+        if key[:2] != (self._make, self._turn):
             return  # another one was asked for meanwhile
+        if key[2:] == (QUICK,):
+            self.frame.put(picture(scene, shot, pictures.LARGE[0]))
+            if scene.cards is not None:
+                self._fill(scene.cards)
+            self.room.ask(key[:2], self._good, *pictures.LARGE)
+            return
+        self._kept[key] = (scene, shot)
+        self._scene = (None, None)
+        while len(self._kept) > 8:
+            self._kept.pop(next(iter(self._kept)))
         self.scene = scene
         self.frame.put(picture(scene, shot))
-        self._fill(scene.lines)
         self.bar.hide()
+        if scene.cards is not None:
+            self._fill(scene.cards)
         self._ask_buttons()
 
     def _say(self, text: str) -> None:
         self.bar.hide()
         self.frame.setText(text)
 
-    def _fill(self, lines: list) -> None:
-        self.list.clear()
-        for no, words, part_id in lines:
-            item = QListWidgetItem((f"{no}.  " if no else "") + words)
-            item.setData(Qt.UserRole, part_id or "")
-            if words.startswith("⚠"):
-                item.setForeground(AMBER)
-            self.list.addItem(item)
-        if not lines and self.scene is not None and not self.bar.isVisible():
-            self.list.addItem("ไม่มีจุดยึดที่อ่านได้จากรูในแบบของชิ้นในภาพนี้")
+    # ---- the zoomed pictures beside it
+    def _fill(self, cards: list) -> None:
+        if cards and [v.card for v in self.cards] == cards:
+            return
+        inside = QWidget()
+        lay = QVBoxLayout(inside)
+        lay.setContentsMargins(0, 0, 4, 0)
+        lay.setSpacing(8)
+        self.cards = []
+        for n, card in enumerate(cards):
+            view = _CardView(card, n)
+            view.opened.connect(self._card_opened)
+            view.enlarged.connect(lambda v: self.show_place(v.card))
+            self.cards.append(view)
+            lay.addWidget(view)
+            got = self._zooms.get(Zooms.key(self.model, self._sign, card)) if card.what != "note" else None
+            if got:
+                view.put(*got)
+        if not any(c.what == "point" for c in cards) and cards and not any(c.what == "note" for c in cards):
+            lay.addWidget(self._hint("ไม่มีจุดยึดที่อ่านได้จากรูในแบบของชิ้นในภาพนี้"))
+        lay.addStretch(1)
+        self.area.setWidget(inside)
+        self._zoom_next()
+
+    @staticmethod
+    def _hint(text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("Hint")
+        label.setWordWrap(True)
+        return label
+
+    def _zoom_next(self) -> None:
+        """Has the next zoomed picture made: of those in sight first, and only those, unless all are wanted for a file."""
+        if self.small_room.busy():
+            return
+        left = [v for v in self.cards if not v.done]
+        inside = self.area.widget()
+        top = self.area.verticalScrollBar().value()
+        window = (top - 60, top + self.area.viewport().height() + 60)
+        view = next((v for v in left if inside is not None and v.y() < window[1] and v.y() + v.height() > window[0]), None)
+        if view is None and self._save_to and left:
+            view = left[0] if left[0].number < MOST_LINES else None
+        if view is None:
+            if self._save_to:
+                self._write_file()
+            return
+        card = view.card
+        self.small_room.ask((view, card), lambda: self._places().of_card(card) or pictures.Scene(cards=None), *places.THUMB)
+
+    def _zoomed(self, key, scene, shot) -> None:
+        view, _card = key
+        if isValid(view) and view in self.cards:
+            got = (picture(scene, shot, bare=True), map_picture(scene.map) if scene.map else QPixmap(), scene.words)
+            self._zooms.put(Zooms.key(self.model, self._sign, view.card), *got)
+            view.put(*got)
+        self._zoom_next()
+
+    def _not_zoomed(self, key, message: str) -> None:
+        view, _card = key
+        if isValid(view) and view in self.cards:
+            view.fail("ทำภาพซูมของจุดนี้ไม่ได้")
+        self._zoom_next()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._zoom_next()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._zoom_next()
 
     def _ask_buttons(self) -> None:
         self.back_btn.setEnabled(bool(self._back))
-        self.save_btn.setEnabled(not self.frame.full().isNull())
+        self.save_btn.setEnabled(self.scene is not None and not self.bar.isVisible() and not self._save_to)
 
     # ---- what a person does
     def turn(self, degrees: float) -> None:
@@ -415,28 +691,43 @@ class StudioDialog(QDialog):
 
     def go_back(self) -> None:
         if self._back:
-            make, self._point, turn, title = self._back.pop()
-            self._show(make, False, title, turn)
+            make, self._point, turn, title, place, cards = self._back.pop()
+            self._show(make, False, title, turn, place)
+            if place:
+                self._fill(cards)
 
-    def _line_clicked(self, item: QListWidgetItem) -> None:
-        part_id = item.data(Qt.UserRole)
+    def _card_opened(self, view: _CardView) -> None:
+        part_id = view.card.ids[0] if view.card.ids else ""
         if part_id and part_id != self._point:
             self.show_part(part_id)
 
     def _decided(self, part_id: str, values: dict, all_same: bool) -> None:
         self.changed.emit(part_id, values, all_same)
+        self._kept.clear()
+        self.cards = []  # their words have changed
         self._show(self._make, False, fixings.text_of(self.model.part(part_id).fix) if self.model.part(part_id) else "", self._turn)
 
     def save(self, path: str = "") -> str:
-        if self.scene is None or self.frame.full().isNull():
+        """The picture and its list as a file; the zoomed pictures that nobody has looked at yet are made first."""
+        if self.scene is None or self.frame.full().isNull() or not self.bar.isHidden():
             return ""
         if not path:
             name = "".join(c if c not in '\\/:*?"<>|' else "-" for c in (self.scene.title or "ภาพเสมือนจริง"))
             path, _ = QFileDialog.getSaveFileName(self, "บันทึกภาพเสมือนจริง", f"{name}.png", "รูปภาพ (*.png *.jpg)")
         if path:
             path = path if Path(path).suffix else path + ".png"
-            with_list(self.frame.full(), self.scene).save(path)
+            self._save_to = path
+            self.save_btn.setText("กำลังทำภาพซูม…")
+            self._ask_buttons()
+            self._zoom_next()
         return path
+
+    def _write_file(self) -> None:
+        path, self._save_to = self._save_to, ""
+        zooms = {v.number: (v.zoom, v.small, v.where) for v in self.cards if not v.zoom.isNull()} if self.scene.cards is not None else {}
+        with_list(self.frame.full(), self.scene, zooms).save(path)
+        self.save_btn.setText("บันทึกภาพ…")
+        self._ask_buttons()
 
 
 class FixForm(QWidget):

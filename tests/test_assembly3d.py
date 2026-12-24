@@ -554,7 +554,7 @@ def test_assembly_tab(window, tmp_path):
     assert "2.00" in tab.title.text() and tab.model.source == "auto"
     tab.open_model(saved)
     assert tab.model.steps[2].title == "ปูพื้น + คานท้าย" and tab.model.source == "file"
-    pdf = tab.export_pdf(str(tmp_path / "manual.pdf"))
+    pdf = tab.export_pdf(str(tmp_path / "manual.pdf"), quick=True)
     assert (tmp_path / "manual.pdf").read_bytes()[:4] == b"%PDF" and pdf
     tab.export_pdf(str(tmp_path / "manual.html"))
     assert len(list((tmp_path / "manual").glob("step_*.png"))) == 13

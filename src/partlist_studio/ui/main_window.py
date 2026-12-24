@@ -47,7 +47,7 @@ NAV_GROUPS = [
         ("nesting", "④   ตัดเลเซอร์"),
         ("stock", "⑤   สโตร์ / พร้อมประกอบ"),
         ("movements", "⑥   เบิก / รับ สต็อก"),
-        ("install", "⚒   ติดตั้งบนรถ (Ford)"),
+        ("install", "⚒   คู่มือการประกอบและติดตั้ง"),
     ]),
     ("ข้อมูลหลัก & เชื่อมต่อ", [
         ("models", "▣   แบบกระบะมาตรฐาน"),
@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):  # noqa: N802
         if self.actions.confirm_discard():
             self.save_session()
+            self.pages["install"].assembly.keep_changes()
             self.mobile_hub.stop()
             self._idle_timer.stop()
             event.accept()

@@ -5,11 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import QBrush, QColor, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-                               QFrame, QLabel, QLineEdit, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
+                               QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
+from ...core import fixings
 from ...core import install_manual as im
 from .. import theme
 from ..state import AppState
@@ -64,6 +65,8 @@ FORM = {
         ("trailer_led_ma", "ไฟ LED หาง กระแสต่ำสุด (mA)", "int", (0, 20000)),
     ],
 }
+ONLY_FOR = {"น้ำหนัก & จุด CG": ("tray", "box", "tipper"), "การยึด": ("tray", "box", "tipper"), "กระบะดั้มพ์": ("tipper",),
+            "ไฟ & เซนเซอร์ (มม.)": ("tray", "box", "tipper")}  # the kinds of product a part of the form is for; not named: all
 COMBOS = {
     "cab": [(c.name, k) for k, c in im.CABS.items()],
     "product": [(p.name, k) for k, p in im.PRODUCTS.items()],
@@ -72,8 +75,8 @@ COMBOS = {
     "hitch": [("ไม่มี", ""), ("3.5T – ลูกบอล Ø50", "3.5T"), ("4.5T – ลูกบอล Ø70", "4.5T")],
 }
 FINDING_HEADERS = ["หัวข้อ", "ข้อกำหนด", "ค่าจริง", "เกณฑ์", "ผล", "BEMM"]
-STEP_HEADERS = ["#", "ขั้นตอน", "รายละเอียด / คำเตือน", "แรงขัน", "ค่าที่ต้องวัด", "ค่าที่วัดได้", "เสร็จ", "ผล", "BEMM"]
-COL_VALUE, COL_DONE, COL_STATE = 5, 6, 7
+STEP_HEADERS = ["#", "ขั้นตอน", "รายละเอียด / คำเตือน", "แรงขัน", "ค่าที่ต้องวัด", "ค่าที่วัดได้", "เสร็จ", "ผล", "BEMM", "ภาพ 3 มิติ"]
+COL_VALUE, COL_DONE, COL_STATE, COL_3D = 5, 6, 7, 9
 
 
 class InstallPage(QWidget):
@@ -90,8 +93,8 @@ class InstallPage(QWidget):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 24, 18)
-        head = PageHeader("คู่มือติดตั้ง – Ford Ranger Super Duty",
-                          f"ตรวจงานติดตั้งกระบะ / ตู้ / หางลาก ตาม {im.BEMM_DOC} แล้วทำตามขั้นตอนพร้อมบันทึกค่าที่วัด")
+        head = PageHeader("คู่มือการประกอบและติดตั้ง – Ford Ranger Super Duty",
+                          f"กระบะดั้มพ์ / พื้นเรียบ / ตู้ทึบ / หางลาก: ตรวจตาม {im.BEMM_DOC} ประกอบทีละขั้นด้วยภาพ 3 มิติ และบันทึกค่าที่วัด")
         for text, slot, kind, tip in (
                 ("งานใหม่", self.new_job, "", "เริ่มงานติดตั้งคันใหม่"),
                 ("เปิด…", self.open_job, "", "เปิดไฟล์งานติดตั้ง (.rrsinst)"),
@@ -123,13 +126,103 @@ class InstallPage(QWidget):
         self.tabs.addTab(self.z3, "ไฟล์ ZW3D")
         self.tabs.addTab(self._reference_tab(), "ข้อมูลอ้างอิง")
         lay.addWidget(self.tabs, 1)
+        self.tabs.setCornerWidget(self._status_strip(), Qt.TopRightCorner)
+        self.assembly.product_wanted.connect(self._set_product)
+        self.assembly.progressed.connect(self._show_status)
         self.load_job(self.job)
+
+    def _status_strip(self) -> QWidget:
+        """How far the job is, beside the tabs: each part of it leads to its tab."""
+        w = QWidget()
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 4)
+        row.setSpacing(6)
+        self.status: dict[str, QPushButton] = {}
+        for key, tip in (("bemm", "ผลตรวจตามคู่มือ Ford – คลิกเพื่อดูทุกข้อ"), ("steps", "ขั้นตอนติดตั้งบนรถที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำต่อ"),
+                         ("asm", "ขั้นประกอบ 3 มิติที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำขั้นถัดไป"),
+                         ("points", "จุดยึดที่ RRS ยืนยันขนาดน็อต โบลต์ สกรูแล้ว – คลิกเพื่อไปที่จุดแรกที่ยังรอยืนยัน")):
+            b = QPushButton()
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tip)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.clicked.connect(lambda _c=False, k=key: self.go_on(k))
+            row.addWidget(b)
+            self.status[key] = b
+        return w
+
+    def _show_status(self) -> None:
+        """green = done, amber = something to do, red = against the BEMM."""
+        if [s.title for s in self.assembly.step_list()] != self._titles:
+            self._fill_steps()  # another model: its pictures are at other steps
+        counts, (done, total) = im.summary(self.findings), im.progress(self.job)
+        model = self.assembly.shown_model()
+        made, steps = self.assembly.made()
+        points = fixings.fixings(model) if model else []
+        sure = sum(bool(p.fix["confirmed"]) for p in points)
+        fail, warn = counts[im.FAIL], counts[im.WARN]
+        green, amber, red, grey = ("#E2F3E5", "#1E7B34"), ("#FFF1DC", "#A85B00"), ("#FBE3E1", "#B4231B"), ("#E9EDF2", "#4B5A6B")
+        for key, text, (back, ink) in (
+                ("bemm", f"BEMM ✖ ไม่ผ่าน {fail}" if fail else f"BEMM ✔ · ตรวจเพิ่ม {warn}" if warn else "BEMM ✔ ผ่านครบ", red if fail else amber if warn else green),
+                ("steps", f"ติดตั้ง {done}/{total}", green if done == total else amber if done else grey),
+                ("asm", f"ประกอบ 3D {made}/{steps}" if steps else "ประกอบ 3D", green if steps and made == steps else amber if made else grey),
+                ("points", f"จุดยึดยืนยัน {sure:,}/{len(points):,}", green if points and sure == len(points) else amber)):
+            b = self.status[key]
+            b.setText(text)
+            b.setStyleSheet(f"QPushButton {{ background: {back}; color: {ink}; border: none; border-radius: 11px; padding: 3px 11px; font-weight: bold; }}"
+                            f"QPushButton:hover {{ border: 1px solid {ink}; padding: 2px 10px; }}")
+        self.status["points"].setVisible(bool(points))
+
+    def go_on(self, what: str) -> None:
+        """To the next thing to do of one part of the job."""
+        if what == "bemm":
+            self.tabs.setCurrentIndex(1)
+            row = next((r for r, f in enumerate(self.findings) if f.status in (im.FAIL, im.WARN)), None)
+            if row is not None:
+                self.ftable.selectRow(row)
+                self.ftable.scrollToItem(self.ftable.item(row, 0))
+        elif what == "steps":
+            self.tabs.setCurrentIndex(2)
+            row = next((r for r, s in enumerate(self.steps) if not self.job.record.get(s.id, {}).get("done")), None)
+            if row is not None:
+                self.stable.selectRow(row)
+                self.stable.scrollToItem(self.stable.item(row, 0))
+        else:
+            self.tabs.setCurrentWidget(self.assembly)
+            self.assembly.go_on(points=what == "points")
+
+    def _set_product(self, product: str) -> None:
+        self.inputs["product"].setCurrentIndex(self.inputs["product"].findData(product))
+        self.apply_product()
+
+    def _show_form(self) -> None:
+        """Only what this product asks for: a trailer has no hoist and no mounts on the chassis."""
+        kind = self.job.product_spec.kind
+        shown = [box for title, box in self.boxes.items() if kind in ONLY_FOR.get(title, (kind,))]
+        if shown == self._boxes_shown:
+            return
+        self._boxes_shown = shown
+        for box in self.boxes.values():
+            self.form_grid.removeWidget(box)
+            box.setVisible(box in shown)
+        for n, box in enumerate(shown):
+            self.form_grid.addWidget(box, n // 2, n % 2)
+        for name in ("cab_gap", "cab_top_gap", "tub_removed"):
+            widget = self.inputs[name]
+            form = widget.parentWidget().layout()
+            form.setRowVisible(widget, kind != "trailer")
+
+    _boxes_shown: list | None = None
+    _titles: list = []
 
     # ---- tabs -------------------------------------------------------------
     def _form_tab(self) -> QWidget:
         w = QWidget()
-        grid = QGridLayout(w)
+        self.form_grid = grid = QGridLayout(w)
         grid.setContentsMargins(4, 10, 4, 4)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
+        grid.setRowStretch(len(FORM), 1)
+        self.boxes: dict[str, QGroupBox] = {}
         for n, (title, entries) in enumerate(FORM.items()):
             box = QGroupBox(title.replace("&", "&&"))
             form = QFormLayout(box)
@@ -143,6 +236,7 @@ class InstallPage(QWidget):
                 std.clicked.connect(self.apply_product)
                 form.addRow("", std)
             grid.addWidget(box, n // 2, n % 2)
+            self.boxes[title] = box
         return w
 
     def _input(self, kind: str, rng) -> QWidget:
@@ -188,9 +282,10 @@ class InstallPage(QWidget):
         row.addWidget(QLabel("ผู้บันทึก"))
         row.addWidget(self.by)
         lay.addLayout(row)
-        self.stable = table(STEP_HEADERS, [36, 230, 420, 150, 160, 90, 50, 70, 90], editable=True)
+        self.stable = table(STEP_HEADERS, [36, 250, 440, 150, 160, 90, 50, 80, 110, 110], editable=True)
         self.stable.setWordWrap(True)
         self.stable.itemChanged.connect(self._step_edited)
+        self.stable.cellClicked.connect(self._step_clicked)
         lay.addWidget(self.stable, 1)
         hint = QLabel("ติ๊กช่อง เสร็จ เมื่อทำขั้นตอนนั้นแล้ว · พิมพ์ค่าที่วัดได้ในช่อง ค่าที่วัดได้ – ค่านอกเกณฑ์จะขึ้น ไม่ผ่าน")
         hint.setObjectName("Hint")
@@ -279,12 +374,17 @@ class InstallPage(QWidget):
             self.verdict.setText(f"✔  ไม่มีข้อที่ไม่ผ่าน · ต้องตรวจเพิ่ม {counts[im.WARN]} ข้อ – "
                                  f"{self.job.cab_spec.name} + {self.job.product_spec.name}")
             self.verdict.setStyleSheet(f"color:{theme.status_color(im.PASS).name()}; font-weight:bold;")
-        self._fill_steps()
+        self._show_form()
         if hasattr(self, "assembly"):
             self.assembly.job_changed()
+        self._fill_steps()
+        if hasattr(self, "assembly"):
+            self._show_status()
 
     def _fill_steps(self) -> None:
         self.steps = im.procedure(self.job)
+        titles = self._titles = [s.title for s in self.assembly.step_list()] if hasattr(self, "assembly") else []
+        pictured = {s.id: im.shown_in_3d(s.id, titles) for s in self.steps}
         t = self.stable
         t.blockSignals(True)
         t.setRowCount(len(self.steps))
@@ -297,7 +397,7 @@ class InstallPage(QWidget):
                                            f"≤ {s.measure.hi:g}" if s.measure.hi is not None else "") if x)
                 measure = f"{s.measure.label} {lim} {s.measure.unit}"
             cells = [str(r + 1), f"{s.phase.split(' ', 1)[0]} {s.title}", detail, s.torque, measure,
-                     rec.get("value", ""), "", "", s.ref]
+                     rec.get("value", ""), "", "", s.ref, f"▶ ขั้น {pictured[s.id]}" if pictured[s.id] else ""]
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if c != COL_VALUE:
@@ -309,12 +409,23 @@ class InstallPage(QWidget):
                     item.setCheckState(Qt.Checked if rec.get("done") else Qt.Unchecked)
                 if c == 0:
                     item.setData(Qt.UserRole, s.id)
+                if c == COL_3D and text:
+                    item.setForeground(QBrush(QColor("#1F5FA8")))
+                    item.setToolTip("เปิดภาพ 3 มิติของขั้นที่เกี่ยวข้อง")
+                    item.setData(Qt.UserRole, pictured[s.id])
                 t.setItem(r, c, item)
             self._paint_state(r, s)
         t.blockSignals(False)
         t.resizeRowsToContents()
         done, total = im.progress(self.job)
         self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.cab_spec.name}")
+
+    def _step_clicked(self, row: int, column: int) -> None:
+        """'▶ ขั้น 7': the picture of this step of the installation."""
+        item = self.stable.item(row, column)
+        if column == COL_3D and item is not None and item.data(Qt.UserRole):
+            self.tabs.setCurrentWidget(self.assembly)
+            self.assembly.show_step(int(item.data(Qt.UserRole)))
 
     def _paint_state(self, row: int, step: im.Step) -> None:
         st = im.step_state(self.job, step)
@@ -341,6 +452,7 @@ class InstallPage(QWidget):
         self.stable.blockSignals(False)
         done, total = im.progress(self.job)
         self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.cab_spec.name}")
+        self._show_status()
 
     # ---- files ------------------------------------------------------------
     def new_job(self) -> None:

@@ -776,14 +776,17 @@ def _hold_gc(hold: bool) -> None:
                 gc.enable()
 
 
-def run_async(fn, on_done, on_error, *args, **kwargs) -> None:
-    gc.collect()  # leftovers of the UI thread freed here, on the UI thread
+def run_async(fn, on_done, on_error, *args, quiet: bool = False, **kwargs) -> None:
+    """`quiet`: one of many small jobs in the background - no busy pointer, and no clearing up before each."""
+    if not quiet:
+        gc.collect()  # leftovers of the UI thread freed here, on the UI thread
+        QApplication.setOverrideCursor(Qt.BusyCursor)
     worker = Worker(fn, *args, **kwargs)
     _ACTIVE.add(worker)
-    QApplication.setOverrideCursor(Qt.BusyCursor)
 
     def finish(callback, value):
-        QApplication.restoreOverrideCursor()
+        if not quiet:
+            QApplication.restoreOverrideCursor()
         _ACTIVE.discard(worker)
         callback(value)
 

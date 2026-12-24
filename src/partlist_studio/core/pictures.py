@@ -28,6 +28,27 @@ class Mark:
     text: str
     at: tuple  # the point it belongs to
     hole: tuple | None = None  # … and the place that thing goes to: a thin line is drawn between the two
+    ring: float = 0.0  # a ring round it, so many mm
+
+
+@dataclass
+class Card:
+    """One entry of the list beside the picture. `what`: 'place' = where the part itself goes, 'point' = a kind of fastening
+    point, 'note' = words only."""
+
+    what: str
+    no: int = 0
+    words: str = ""
+    ids: tuple = ()  # the part, or the points of this kind: the first is the one that is shown from close by
+
+
+@dataclass
+class Map:
+    """The whole product, small, with the place marked in it."""
+
+    rgb: np.ndarray
+    spots: list  # (x, y) of every place like it
+    ring: tuple  # (x, y, radius) round the one in the picture
 
 
 @dataclass
@@ -39,14 +60,25 @@ class Scene:
     frame: tuple | None = None
     floor: bool = True
     marks: list = field(default_factory=list)
-    lines: list = field(default_factory=list)  # (number, what is written, the point it stands for or None)
+    cards: list | None = field(default_factory=list)  # None: the list stays as it is (the zoomed picture of one of its cards)
     waiting: bool = False  # something in it has not been confirmed yet
     lamps: int = 56
+    fill: float = 0.80  # how much of the picture the parts (or the frame) take
+    words: str = ""  # of a place: where it is
+    hidden: list = field(default_factory=list)  # names of what was taken away to see it
+    map: Map | None = None
+    through: list = field(default_factory=list)  # what cannot be seen from anywhere: drawn over the picture, see-through
+
+    @property
+    def lines(self) -> list[tuple]:
+        """The list in words: (number, what is written, the point it stands for or None)."""
+        return [(c.no, c.words, c.ids[0] if c.ids else None) for c in self.cards or [] if c.what != "place"]
 
 
 def take(scene: Scene, width: int, height: int, progress=None) -> studio.Shot:
     lamps = scene.lamps if width > SMALL[0] else min(scene.lamps, 48)
-    return studio.shoot(scene.solids, scene.yaw, scene.pitch, width, height, lamps, on_floor=scene.floor, progress=progress, frame=scene.frame)
+    return studio.shoot(scene.solids, scene.yaw, scene.pitch, width, height, lamps, margin=scene.fill, on_floor=scene.floor, progress=progress,
+                        frame=scene.frame, plain=width < SMALL[0])
 
 
 def line_text(fix: dict, count: int = 1) -> str:
@@ -69,11 +101,13 @@ def of_part(model: AssemblyModel, part: Part3D) -> Scene:
     tri = shapes.tri(real)
     found = fixings.lines(model, part=part)
     scene = Scene(part.name, [studio.Solid(tri, surface.material_name(part, paint=model.paint))])
+    if part.step > 0:
+        scene.cards.append(Card("place", words=f"ตำแหน่งติดตั้ง – {part.name}", ids=(part.id,)))
     lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
     heads = np.zeros(3)
     few = sum(len(points) for _fix, points in found) <= 16
     for no, (fix, points) in enumerate(found, 1):
-        scene.lines.append((no, line_text(fix, len(points)), points[0].id))
+        scene.cards.append(Card("point", no, line_text(fix, len(points)), tuple(p.id for p in points)))
         scene.waiting |= not fix["confirmed"]
         for p in points:
             bolt, nut = fixings.pieces(p, few)
@@ -148,9 +182,11 @@ def of_point(model: AssemblyModel, point: Part3D) -> Scene:
             place = float((t.reshape(-1, 3) @ along).mean())
             sheets.append((place, q, t, face))
     sheets.sort(key=lambda s: -s[0])
-    scene = Scene(fixings.text_of(fix), floor=False, waiting=not fix["confirmed"], lamps=90, lines=[(0, line_text(fix), point.id)])
+    like = next((points for _f, points in fixings.lines(model, step=fix["step"]) if point in points), [point])
+    scene = Scene(fixings.text_of(fix), floor=False, waiting=not fix["confirmed"], lamps=90,
+                  cards=[Card("point", 0, line_text(fix, len(like)), (point.id, *(p.id for p in like if p is not point)))])
     if fix["warn"]:
-        scene.lines.append((0, "⚠ " + fix["warn"], None))
+        scene.cards.append(Card("note", 0, "⚠ " + fix["warn"]))
     shift = gap * (len(sheets) - 1) / 2
     where = []
     for _place, q, t, face in sheets:
@@ -181,15 +217,22 @@ def _uneven(ahead: int) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- what the 3D view shows
-def lines_of_step(model: AssemblyModel, step: int, shown: set[str]) -> list[tuple]:
-    """The list beside the picture of a step: the bolts to be put in there, as far as they are in the picture. Beside a
-    picture of the whole body: how many there are, and where to find them."""
+def cards_of_step(model: AssemblyModel, step: int, shown: set[str]) -> list[Card]:
+    """The list beside the picture of a step: the bolts to be put in there and the parts that are fitted, as far as they are
+    in the picture. Beside a picture of the whole body: how many there are, and where to find them."""
     found = [(fix, [p for p in points if p.id in shown]) for fix, points in fixings.lines(model, step=step or None)]
     found = [(fix, points) for fix, points in found if points]
-    if step or not found:
-        return [(0, line_text(fix, len(points)), points[0].id) for fix, points in found]
+    if step:
+        cards = [Card("point", 0, line_text(fix, len(points)), tuple(p.id for p in points)) for fix, points in found]
+        same: dict[tuple, list[Part3D]] = {}
+        for p in model.parts_of_step(step):
+            if p.id in shown and not p.fix:
+                same.setdefault((fixings.plain_name(p.name), p.size), []).append(p)
+        return cards + [Card("place", 0, name + (f"  × {len(ps)} ชิ้น" if len(ps) > 1 else "") + (f"\n{size}" if size else ""), tuple(p.id for p in ps))
+                        for (name, size), ps in same.items()]
     count = sum(len(points) for _fix, points in found)
-    return [(0, f"ทั้งคันมีจุดยึด {count:,} จุด {len(found):,} รายการ – เปิดขั้นประกอบแล้วถ่ายภาพของขั้นนั้นเพื่อดูรายการ หรือกด “ตารางน็อต โบลต์…”", None)]
+    return [Card("note", 0, f"ทั้งคันมีจุดยึด {count:,} จุด {len(found):,} รายการ – เปิดขั้นประกอบแล้วถ่ายภาพของขั้นนั้นเพื่อดูภาพซูมของแต่ละจุด "
+                 "หรือกด “ตารางน็อต โบลต์…”")] if found else []
 
 
 def of_view(parts: list[tuple[Part3D, np.ndarray]], yaw: float, pitch: float, title: str = "", paint: str = "") -> Scene:

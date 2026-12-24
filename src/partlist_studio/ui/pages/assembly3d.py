@@ -10,18 +10,21 @@ from struct import error as struct_error
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QScrollArea, QSizePolicy, QSpinBox,
+                               QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressDialog, QScrollArea, QSizePolicy, QSpinBox,
                                QPlainTextEdit, QSlider, QSplitter, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import assembly3d as a3
 from ...core import cad_import, fixings, sequences
 from ...core import install_manual as im
+from ...core.library import Library
 from ...core import z3_model
 from ..assembly_view import Assembly3DView, prepare
+from ..manual_pdf import Manual, Photographer, write_manual
 from ..part_popup import PartPopup, encode_photo
 from ..state import AppState
 from ..studio_view import StudioDialog
 from ..widgets import FlowLayout, button, fill, run_async, table
+from ..zooms import Zooms
 
 PART_HEADERS = ["แสดง", "ชิ้นส่วน", "กลุ่ม", "ขั้น", "ขนาด", "Part No."]
 C_SHOW, C_NAME, C_GROUP, C_STEP, C_SIZE, C_PN = range(6)
@@ -32,6 +35,10 @@ ALL_GROUPS = "ทุกกลุ่ม"
 BODY_PAINTS = (("ขาว", ""), ("ดำ", "#2B2D31"), ("เทา", "#7C8289"), ("เงิน", "#C3C7CC"), ("แดง", "#A81C22"), ("น้ำเงิน", "#1E3F7A"))
 JOB_KEYS = ("product", "cab", "body_length", "body_width", "body_height", "cab_gap", "bolt_size", "bolt_grade",
             "rigid_subframe", "lamp_low", "lamp_high", "lamp_from_edge")
+
+
+PRODUCT_OF = {sequences.DUMP: "dump_body", sequences.TRAY: "flat_tray", sequences.TRAILER: "trailer_box"}  # what a CAD file turned out to be
+KEEP_EVERY = 4000  # ms between two looks at whether something of the standard model has changed
 
 
 class _CadProgress(QObject):
@@ -68,9 +75,17 @@ class _TextRoom(QScrollArea):
 
 
 class AssemblyTab(QWidget):
+    product_wanted = Signal(str)  # the CAD file is of another product than the job, and the user wants the job changed
+    progressed = Signal()  # a step was done, a bolt confirmed, another model is shown
+
     def __init__(self, state: AppState, get_job, parent=None):
         super().__init__(parent)
         self.state, self.get_job = state, get_job
+        self.library = Library(state.data_dir() / "standard_models")  # แบบประจำผลิตภัณฑ์
+        self.zooms = Zooms(self.library.folder / "zooms")  # the zoomed pictures that were made already
+        self._standard = ""  # the product whose standard model is shown ('' = a sample, or a model that is not kept)
+        self._sample_of = ""  # the product for which the user wants the sample, though there is a standard model
+        self._opening = ""  # the product whose standard model a worker is reading
         self._model: a3.AssemblyModel | None = None
         self.step = 0  # 0 = the whole assembly · 1 … = that step
         self._key = None
@@ -95,12 +110,16 @@ class AssemblyTab(QWidget):
                 ("นำเข้าโมเดล (STEP / IGES / ZW3D / OBJ / STL)…", lambda: self.import_files(), "accent",
                  "โมเดลจริงจาก CAD: STEP หรือ IGES ทั้งชุดประกอบ (ต้องติดตั้ง cadquery-ocp) · ไฟล์ ZW3D .Z3 (ชิ้นเป็นกล่องตามตำแหน่ง"
                  " + คำเตือนของแบบ) · หรือ OBJ (1 object ต่อ 1 ชิ้น) · หรือ STL (1 ไฟล์ต่อ 1 ชิ้น)"),
+                ("★ แบบประจำ", lambda: self._standard_menu(), "", "แบบจริงของ RRS ที่โปรแกรมจำไว้ให้ผลิตภัณฑ์นี้: เปิดเองทุกงาน และบันทึกการแก้ไข"
+                 "ทุกอย่าง (ชื่อ ขั้น สี จุดยึดที่ยืนยัน) อัตโนมัติ"),
                 ("เปิด…", lambda: self.open_model(), "", "เปิดไฟล์คู่มือประกอบ (.rrsasm)"),
                 ("บันทึก…", lambda: self.save_model(), "", "บันทึกโมเดล + ขั้นตอน (.rrsasm)"),
                 ("คู่มือประกอบ PDF", lambda: self.export_pdf(), "primary", "ภาพ 3 มิติทุกขั้น + ตารางชิ้นส่วน + จุดตรวจ")):
             b = button(text, kind, tip) if kind else button(text, tooltip=tip)
             b.clicked.connect(slot)
             row.addWidget(b)
+            if text.startswith("★"):
+                self.standard_btn = b
         lay.addLayout(row)
         self.note = QLabel()
         self.note.setObjectName("Hint")
@@ -118,6 +137,10 @@ class AssemblyTab(QWidget):
         self._play_timer.setSingleShot(True)
         self._play_timer.timeout.connect(self._play_next)
         self._waiting = True  # the first model is built when somebody looks at it
+        self._keep_timer = QTimer(self)
+        self._keep_timer.setInterval(KEEP_EVERY)
+        self._keep_timer.timeout.connect(self.keep_changes)
+        self._keep_timer.start()
 
     # ---- size: the whole tab on one screen ---------------------------------
     def sizeHint(self) -> QSize:
@@ -397,10 +420,20 @@ class AssemblyTab(QWidget):
         self._model = model
 
     def rebuild(self, force: bool = False) -> None:
+        """The model for the job: the standard model of its product where RRS has one, else a sample in the sizes of the job.
+        `force`: the sample, whatever is shown."""
         self._waiting = False
         job = self.get_job()
+        self._sample_of = job.product if force else self._sample_of if self._sample_of == job.product else ""
+        if self._opening == job.product and not force:
+            return  # a worker is reading it
+        other = self._standard not in ("", job.product)  # the standard model of another product went with that one
+        if not force and self._standard != job.product and self._sample_of != job.product and self.library.has(job.product) \
+                and (other or self._model is None or self._model.source == "auto" or self._opened_for != job.product):
+            self._open_standard(job.product)
+            return
         key = tuple(getattr(job, k) for k in JOB_KEYS)
-        if not force and (self.model is not None and self.model.source != "auto" or key == self._key):
+        if not force and not other and (self.model is not None and self.model.source != "auto" or key == self._key):
             self._show_step()  # the done marks may have changed (a job opened)
             return
         self._key = key
@@ -408,7 +441,10 @@ class AssemblyTab(QWidget):
         same = bool(old and model) and old.name.split(" ")[0] == model.name.split(" ")[0]  # the same product
         self.set_model(model, keep_step=not force and same)
 
-    def set_model(self, model: a3.AssemblyModel | None, keep_step: bool = False, ready: dict | None = None) -> None:
+    def set_model(self, model: a3.AssemblyModel | None, keep_step: bool = False, ready: dict | None = None, standard: str = "") -> None:
+        """`standard`: it is the one that is kept for this product: what is changed on it is kept by itself."""
+        self.keep_changes()  # of the one that goes
+        self._opening, self._standard, self._opened_for = "", standard, self.get_job().product
         self.stop_play()
         self.popup.put_away()
         self._close_studio()
@@ -416,7 +452,9 @@ class AssemblyTab(QWidget):
         self.step = min(self.step, len(model.steps)) if (model and keep_step) else 0
         self.view.hidden_groups, self.view.hidden_parts = set(), set()
         self.view.set_model(model, keep_view=keep_step and model is not None, ready=ready)
-        self.title.setText(model.name if model else "ยังไม่มีโมเดล 3 มิติสำหรับผลิตภัณฑ์นี้")
+        self.title.setText((f"★ {model.name}" if standard else model.name) if model else "ยังไม่มีโมเดล 3 มิติสำหรับผลิตภัณฑ์นี้")
+        self.title.setToolTip("แบบประจำของผลิตภัณฑ์นี้ – การแก้ไขบันทึกอัตโนมัติ" if standard else "")
+        self.standard_btn.setText("★ แบบประจำ ✓" if standard else "★ แบบประจำ")
         problems = model.problems() if model else []
         self._show_note(model.note if model else a3.why_no_model(self.get_job()), problems)
         self._show_paint()
@@ -425,6 +463,121 @@ class AssemblyTab(QWidget):
         self._options_changed()
         self.view.set_step(self.step or None, animate=False)
         self._show_step()
+        self.progressed.emit()
+
+    # ---- the standard model of a product -------------------------------------
+    def _open_standard(self, product: str) -> None:
+        """Read on a worker: a few seconds for a big one, instead of the minutes of the CAD file."""
+        about = self.library.about(product)
+        self.set_model(None)
+        self._opening = product
+        self.title.setText(f"★ กำลังเปิดแบบประจำ {about.get('name', '')} …")
+        self.note.setText(f"แบบจริงที่นำเข้าไว้เมื่อ {about.get('at', '-')} จาก {about.get('file') or 'ไฟล์'} – ใช้เวลาไม่กี่วินาที")
+
+        def read() -> tuple:
+            model = self.library.get(product)
+            return model, prepare(model)
+
+        def done(got: tuple) -> None:
+            if self._opening == product:  # nothing else was opened meanwhile
+                self.set_model(got[0], ready=got[1], standard=product)
+                step, self._go_to = self._go_to, 0
+                if step:
+                    self.go(step)
+
+        def failed(message: str) -> None:
+            if self._opening == product:
+                self._opening, self._sample_of = "", product
+                self.state.notify(f"เปิดแบบประจำไม่ได้ ({message}) – แสดงโมเดลตัวอย่างแทน นำเข้าไฟล์ STEP ใหม่เพื่อตั้งแบบประจำอีกครั้ง")
+                self._key = None
+                self.rebuild()
+
+        run_async(read, done, failed)
+
+    def use_as_standard(self, file: str = "", kept: bool = False) -> bool:
+        """The model that is shown becomes the one the program opens for every job of this product. `kept`: its files are
+        written already."""
+        product, model = self.get_job().product, self._model
+        if model is None:
+            return False
+        try:
+            if not kept:
+                self.library.put(product, model, file)
+        except OSError as e:
+            self.state.notify(f"เก็บแบบประจำไม่ได้: {e}")
+            return False
+        model.source = "file"
+        self._standard, self._sample_of = product, ""
+        self.title.setText(f"★ {model.name}")
+        self.title.setToolTip("แบบประจำของผลิตภัณฑ์นี้ – การแก้ไขบันทึกอัตโนมัติ")
+        self.standard_btn.setText("★ แบบประจำ ✓")
+        return True
+
+    def keep_changes(self) -> None:
+        """What was changed on the standard model since the last look is written (milliseconds; the triangles, when they are
+        others now, on a worker)."""
+        if not self._standard or self._model is None or self._putting or self._cad_busy:
+            return
+        product, model = self._standard, self._model
+        try:
+            what = self.library.keep_words(product, model)
+        except OSError as e:
+            self._standard = ""
+            self.state.notify(f"บันทึกแบบประจำอัตโนมัติไม่ได้: {e} – ใช้ปุ่ม บันทึก… แทน")
+            return
+        if what == "shapes":
+            self._putting = True
+
+            def over(_got) -> None:
+                self._putting = False
+
+            run_async(self.library.put, over, over, product, model, self.library.about(product).get("file", ""), quiet=True)
+        elif what == "kept":
+            self.progressed.emit()
+
+    _putting = False
+    _opened_for = ""  # the product of the job when the model that is shown was put here
+
+    def standard_actions(self) -> list[tuple[str, object]]:
+        """What can be done about the standard model now: (words, what it does; None = only to read)."""
+        product, name = self.get_job().product, self.get_job().product_spec.name
+        about = self.library.about(product)
+        kept = f"{about.get('name', '')} · {about.get('parts', 0):,} ชิ้น · นำเข้า {about.get('at', '-')}" if about else ""
+        out: list[tuple[str, object]] = []
+        if self._standard:
+            out.append((f"กำลังใช้: {kept}", None))
+        elif about:
+            out.append((f"เปิดแบบประจำ: {kept}", self._back_to_standard))
+        else:
+            out.append((f"ยังไม่มีแบบประจำของ {name} – นำเข้าไฟล์ STEP แล้วโปรแกรมจำให้เอง", None))
+        if not self._standard and self._model is not None and self._model.source != "auto":
+            out.append((f"ใช้โมเดลที่แสดงอยู่เป็นแบบประจำของ {name}", lambda: self.use_as_standard() and self.state.notify("ตั้งเป็นแบบประจำแล้ว – เปิดเองทุกงานของผลิตภัณฑ์นี้")))
+        if about:
+            out.append(("เลิกใช้แบบประจำนี้…", self.forget_standard))
+        return out
+
+    def _standard_menu(self) -> None:
+        menu = QMenu(self)
+        for words, does in self.standard_actions():
+            action = menu.addAction(words)
+            action.setEnabled(does is not None)
+            if does is not None:
+                action.triggered.connect(lambda _c=False, f=does: f())
+        menu.exec(self.standard_btn.mapToGlobal(self.standard_btn.rect().bottomLeft()))
+
+    def _back_to_standard(self) -> None:
+        self._sample_of, self._opened_for = "", ""
+        self.rebuild()
+
+    def forget_standard(self) -> None:
+        product = self.get_job().product
+        if QMessageBox.question(self, "แบบประจำ", "เลิกใช้แบบประจำของผลิตภัณฑ์นี้?\n\nชื่อ ลำดับ สี และจุดยึดที่ยืนยันไว้ในแบบนี้จะหายไปด้วย – "
+                                "กด บันทึก… เก็บเป็นไฟล์ .rrsasm ก่อนถ้ายังต้องใช้") != QMessageBox.Yes:
+            return
+        self._standard = ""
+        self.library.remove(product)
+        self.rebuild(force=True)
+        self.state.notify("เลิกใช้แบบประจำแล้ว – แสดงโมเดลตัวอย่าง")
 
     def _show_note(self, note: str, problems: list[str]) -> None:
         """The note of the model in a line or two: the log of a CAD import is long and would push the picture down.
@@ -512,6 +665,7 @@ class AssemblyTab(QWidget):
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self.popup.put_away()  # the card floats over the window: it must not stay over another page
+        self.keep_changes()
         super().hideEvent(event)
 
     def _part_clicked(self, part_id: str) -> None:
@@ -684,7 +838,7 @@ class AssemblyTab(QWidget):
     # ---- simulated pictures -------------------------------------------------
     def _studio_window(self) -> StudioDialog:
         if self.studio is None:
-            self.studio = StudioDialog(self.window(), self.model)
+            self.studio = StudioDialog(self.window(), self.model, self.zooms)
             self.studio.changed.connect(self.change_fixing)
             self.studio.destroyed.connect(self._studio_gone)
         return self.studio
@@ -834,6 +988,47 @@ class AssemblyTab(QWidget):
 
     def _record_key(self, step: int) -> str:
         return f"asm:{step}"
+
+    def shown_model(self) -> a3.AssemblyModel | None:
+        """The model as it is now, without having one built or read for this question."""
+        return self._model
+
+    def made(self) -> tuple[int, int]:
+        """(steps that are done, steps) of the model as it is now."""
+        count, record = len(self._model.steps) if self._model else 0, self.get_job().record
+        return sum(bool(record.get(self._record_key(n), {}).get("done")) for n in range(1, count + 1)), count
+
+    def step_list(self) -> list[a3.Step]:
+        """The steps of the model that is shown, or of the one that will be shown when this tab is opened."""
+        if self._model is not None and not self._waiting:
+            return self._model.steps
+        product = self.get_job().product
+        kind = im.PRODUCTS[product].kind if product in im.PRODUCTS else ""
+        if kind == "tipper":
+            return a3.dump_sequence()
+        return z3_model.trailer_sequence() if kind == "trailer" else a3.tray_sequence() if kind == "tray" else []
+
+    def show_step(self, step: int) -> None:
+        """From another tab: this step, as soon as the model is there."""
+        if self.model is not None:
+            self.go(step)
+        elif self._opening:
+            self._go_to = step
+
+    def go_on(self, points: bool = False) -> None:
+        """To the first step that is not done yet, or to the first bolt that nobody has confirmed."""
+        if self.model is None:
+            return
+        if points:
+            wait = next((p for p in fixings.fixings(self.model) if not p.fix["confirmed"]), None)
+            if wait is not None:
+                self.go(wait.step, animate=False)
+                self.open_studio(wait.id)
+            return
+        done = self.done_steps()
+        self.go(next((n for n in range(1, len(self.model.steps) + 1) if n not in done), 0))
+
+    _go_to = 0  # the step that was asked for while the model was still being read
 
     def done_steps(self) -> set[int]:
         job = self.get_job()
@@ -1200,6 +1395,7 @@ class AssemblyTab(QWidget):
         if self._loading or not self.step:
             return
         im.mark(self.get_job(), self._record_key(self.step), done=checked, by=getattr(self.state.actor, "name", ""))
+        self.progressed.emit()
         self.progress.setText(f"ประกอบแล้ว {len(self.done_steps())} / {len(self.model.steps)} ขั้น")
 
     # ---- demonstration ----------------------------------------------------
@@ -1307,7 +1503,7 @@ class AssemblyTab(QWidget):
             return None
         self.set_model(model)
         self.state.notify(self._imported(model, made, "ไฟล์"))
-        return model
+        return model  # triangles without names of their own (OBJ, STL): kept as the standard one only when asked for
 
     @staticmethod
     def _imported(model: a3.AssemblyModel, made: sequences.Sorted, name: str) -> str:
@@ -1315,6 +1511,7 @@ class AssemblyTab(QWidget):
         count = sum(p.step > 0 and not p.fix for p in model.parts)
         return (f"นำเข้า {name}: {count} ชิ้น {a3.face_count(model):,} หน้า · {len(model.steps)} {'ขั้น' if made.kind else 'กลุ่ม/ขั้น'}"
                 + (f" ({made.title} จัดตามชื่อชิ้นและกลุ่ม" + (f" · ยังไม่ได้จัด {made.unsorted} ชิ้น" if made.unsorted else "") + ")" if made.title else "")
+                + (" · ★ เก็บเป็นแบบประจำแล้ว เปิดเองทุกงาน" if made.kind in PRODUCT_OF and made.kept else "")
                 + (f" · จุดยึด {made.points} จุด (น็อต โบลต์ สกรู ที่เสนอ รอยืนยัน)" if made.points else "")
                 + " – แก้ชื่อ กลุ่ม และขั้นในตารางได้")
 
@@ -1379,9 +1576,16 @@ class AssemblyTab(QWidget):
             if use is not None:
                 return model, None, None
             self._cad_progress.changed.emit("จัดลำดับ ทิศประกอบ และหาจุดยึด", 0.96)
-            made = sequences.sort_model(model, job)
-            self._cad_progress.changed.emit("เตรียมภาพ 3 มิติ", 0.99)
-            return model, made, prepare(model)
+            made = sequences.sort_model(model, job, decided=lambda kind: self.library.decided(PRODUCT_OF.get(kind, "")))
+            self._cad_progress.changed.emit("เตรียมภาพ 3 มิติ", 0.98)
+            ready = prepare(model)
+            if made.kind in PRODUCT_OF:  # the program keeps it: the next job of this product starts with it
+                self._cad_progress.changed.emit("เก็บเป็นแบบประจำผลิตภัณฑ์", 0.99)
+                try:
+                    self.library.put(PRODUCT_OF[made.kind], model, name)
+                except OSError:
+                    made.kept = False
+            return model, made, ready
 
         def done(got: tuple) -> None:
             finish()
@@ -1390,7 +1594,10 @@ class AssemblyTab(QWidget):
                 self.note.setText(note)
                 use(model)
                 return
+            if PRODUCT_OF.get(made.kind) == self._standard:
+                self._standard = ""  # its files are those of the new one already: the old one must not be written over them
             self.set_model(model, ready=ready)
+            self._keep_import(made, name)
             self.state.notify(self._imported(model, made, name))
 
         def failed(message: str) -> None:
@@ -1400,6 +1607,21 @@ class AssemblyTab(QWidget):
 
         run_async(read, done, failed)
         return True
+
+    def _keep_import(self, made: sequences.Sorted, name: str) -> None:
+        """The model that was just read is of one of the bodies RRS builds: it is the standard one of that product now. The job
+        is of another product: asked whether it should be of this one."""
+        product = PRODUCT_OF.get(made.kind, "")
+        if not product or not made.kept:
+            return
+        if self.get_job().product != product:
+            wanted, now = im.PRODUCTS[product].name, self.get_job().product_spec.name
+            if QMessageBox.question(self, "นำเข้าโมเดล", f"{name} เป็น{wanted}\nแต่งานนี้เลือกผลิตภัณฑ์เป็น {now}\n\nเปลี่ยนผลิตภัณฑ์ของงานนี้ให้ตรงกับแบบ? "
+                                    "(ผลตรวจ BEMM และขั้นตอนติดตั้งจะเป็นของผลิตภัณฑ์นั้น)") != QMessageBox.Yes:
+                return
+            self._standard = product  # it is on the screen already
+            self.product_wanted.emit(product)
+        self.use_as_standard(name, kept=True)
 
     def _cad_progressed(self, stage: str, fraction: float) -> None:
         self._cad_stage = (stage, fraction)
@@ -1415,6 +1637,7 @@ class AssemblyTab(QWidget):
 
     def swap_up(self) -> None:
         if self.model:
+            self._close_studio()
             a3.swap_up_axis(self.model)
             self.view.set_model(self.model)
 
@@ -1443,17 +1666,75 @@ class AssemblyTab(QWidget):
             self.state.notify(f"บันทึก {Path(path).name} แล้ว")
         return path
 
-    def export_pdf(self, path: str = "") -> str:
-        """Every step drawn with its parts a little before their place (the dashed line shows the way in)."""
+    _photographer: Photographer | None = None  # at work for the manual
+
+    def _write_book(self, path: str, images: dict, cards: dict, zooms: dict, cover) -> None:
+        job = self.get_job()
+        files = {n: [(shots, [])] if isinstance(shots, str) else shots for n, shots in images.items()}
+        pages = write_manual(Manual(self.model, job.product_spec.name, job.job_no, job.customer, job.vin, job.cab_spec.name, cover, files, zooms, cards,
+                                    self.done_steps()), path)
+        self.state.notify(f"บันทึก {Path(path).name} แล้ว ({len(images)} ขั้นตอน {pages} หน้า)")
+
+    def _book_with_zooms(self, path: str, images: dict, quick: bool | None) -> None:
+        """`quick`: None = the user is asked, when there is much to be made."""
+        maker = Photographer(self, self.model, self.zooms)
+        if maker.seconds() > 40 and quick is None:
+            box = QMessageBox(QMessageBox.Question, "คู่มือประกอบ PDF", f"เล่มเต็มมีภาพซูมทุกจุดยึดและภาพหน้าปก – ต้องทำภาพอีก {len(maker.left)} ภาพ "
+                              f"ประมาณ {max(1, round(maker.seconds() / 60))} นาที (ทำครั้งเดียว ครั้งต่อไปใช้ภาพเดิม)\nระหว่างนั้นใช้โปรแกรมต่อได้", parent=self)
+            full = box.addButton("ทำเล่มเต็ม", QMessageBox.AcceptRole)
+            fast = box.addButton("เล่มเร็ว ไม่มีภาพซูมที่ยังไม่ได้ทำ", QMessageBox.DestructiveRole)
+            box.addButton("ยกเลิก", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() not in (full, fast):
+                maker.deleteLater()
+                return
+            quick = box.clickedButton() is fast
+        if quick or not maker.left:
+            self._write_book(path, images, maker.cards, maker.zooms, maker.cover)
+            maker.deleteLater()
+            return
+        self._photographer = maker
+        progress = QProgressDialog("กำลังทำภาพซูมจุดยึดสำหรับคู่มือ – ใช้โปรแกรมต่อได้", "ยกเลิก", 0, maker.count, self)
+        progress.setWindowTitle("คู่มือประกอบ PDF")
+        progress.setModal(False)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setMinimumDuration(0)
+        progress.canceled.connect(maker.stop)
+
+        def moved(done: int, count: int) -> None:
+            progress.setValue(done)
+            left = maker.seconds()
+            progress.setLabelText(f"กำลังทำภาพซูมจุดยึดสำหรับคู่มือ {done} / {count} – เหลือประมาณ {f'{round(left / 60)} นาที' if left > 90 else f'{left} วินาที'}\nใช้โปรแกรมต่อได้")
+
+        def finished(complete: bool) -> None:
+            self._photographer = None
+            progress.close()
+            progress.deleteLater()
+            if complete and self._model is maker.model:
+                self._write_book(path, images, maker.cards, maker.zooms, maker.cover)
+            else:
+                self.state.notify("ยกเลิกการทำคู่มือ PDF – ภาพที่ทำแล้วเก็บไว้ใช้ครั้งต่อไป")
+            maker.deleteLater()
+
+        maker.moved.connect(moved)
+        maker.finished.connect(finished)
+        maker.start()
+
+    def export_pdf(self, path: str = "", quick: bool | None = None) -> str:
+        """Every step drawn with its parts a little before their place (the dashed line shows the way in). As a PDF: the book
+        of `manual_pdf`, with every fastening point from close by unless `quick`; what is not made yet is made in the
+        background, and the file is written when all is there."""
         if not self.model or not self.model.steps:
+            return ""
+        if self._photographer is not None:
+            self.state.notify("กำลังทำคู่มือ PDF อยู่ – รอให้เสร็จก่อน")
             return ""
         if not path:
             path, _ = QFileDialog.getSaveFileName(self, "คู่มือประกอบ 3 มิติ", f"คู่มือประกอบ_{self.get_job().job_no or 'Ford'}.pdf",
                                                   "PDF (*.pdf);;HTML (*.html)")
         if not path:
             return ""
-        from .install import write_pdf
-
         self.stop_play()
         keep = (self.step, self.view.yaw, self.view.pitch, self.view.zoom, self.view.target.copy(), self.view.explode)
         looked_at = (set(self.view.focus), self.view.picked_line)
@@ -1464,7 +1745,7 @@ class AssemblyTab(QWidget):
         def picture(name: str) -> str:
             file = folder / name
             self.view.render_image(1280, 800, fit=True, margin=0.7).save(str(file))
-            return QUrl.fromLocalFile(str(file)).toString() if path.lower().endswith(".pdf") else f"{folder.name}/{file.name}"
+            return str(file) if path.lower().endswith(".pdf") else f"{folder.name}/{file.name}"
 
         for n in range(1, len(self.model.steps) + 1):
             self.view.set_step(n, animate=False)
@@ -1486,11 +1767,10 @@ class AssemblyTab(QWidget):
         self.step, self.view.yaw, self.view.pitch, self.view.zoom, self.view.target, self.view.explode = keep
         self.view.set_step(self.step or None, animate=False)
         self.view.set_focus(*looked_at, tell=False)
-        doc = a3.render_steps_html(self.model, images, self.get_job().job_no, self.done_steps())
         if path.lower().endswith(".pdf"):
-            write_pdf(path, doc)
-        else:
-            Path(path).write_text(doc, encoding="utf-8")
+            self._book_with_zooms(path, images, quick)
+            return path
+        Path(path).write_text(a3.render_steps_html(self.model, images, self.get_job().job_no, self.done_steps()), encoding="utf-8")
         self.state.notify(f"บันทึก {Path(path).name} แล้ว ({len(images)} ขั้นตอน)")
         return path
 

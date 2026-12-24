@@ -61,6 +61,10 @@ class Shot:
         z = float(q @ self.ahead)
         return w / 2 + self.focal * float(q @ self.right) / z, h / 2 - self.focal * float(q @ self.up) / z
 
+    def size(self, point, mm: float) -> float:
+        """So many mm at that point, in pixels."""
+        return self.focal * mm / float((np.asarray(point, dtype=float) - self.eye) @ self.ahead)
+
 
 def _look(name: str) -> tuple:
     if name in LOOKS:
@@ -137,8 +141,8 @@ def _crystals(p: np.ndarray, size: float) -> np.ndarray:
     return own
 
 
-def saw(tri: np.ndarray, lo, hi) -> tuple[np.ndarray, np.ndarray]:
-    """The piece of a part inside a box: (what is left of its skin, the faces of the cuts)."""
+def saw(tri: np.ndarray, lo, hi, faces: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """The piece of a part inside a box: (what is left of its skin, the faces of the cuts - unless nobody will see them)."""
     cut = np.zeros(len(tri), bool)
     for axis in range(3):
         for way, at in ((1.0, float(lo[axis])), (-1.0, float(hi[axis]))):
@@ -161,7 +165,7 @@ def saw(tri: np.ndarray, lo, hi) -> tuple[np.ndarray, np.ndarray]:
                 out += [np.stack([t[:, 0], p, q], axis=1)] if count == 1 else \
                     [np.stack([p, t[:, 1], t[:, 2]], axis=1), np.stack([p, t[:, 2], q], axis=1)]
                 flags += [cut[some]] * count
-            if edges:
+            if edges and faces:
                 face = _cut_face(np.concatenate(edges), axis)
                 out.append(face)
                 flags.append(np.ones(len(face), bool))
@@ -225,9 +229,10 @@ def _directions(n: int) -> np.ndarray:
 
 
 def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, height: int = 640, lights: int = 56, margin: float = 0.80,
-          on_floor: bool = True, progress=None, frame: tuple | None = None) -> Shot:
+          on_floor: bool = True, progress=None, frame: tuple | None = None, plain: bool = False) -> Shot:
     """Take the picture. `yaw`, `pitch`: where the camera stands, in degrees, as in the 3D view. `frame`: the box
-    (lowest, highest corner) that fills the picture; without it all the parts do."""
+    (lowest, highest corner) that fills the picture; without it all the parts do. `plain`: a small picture, without the
+    grain of paint and zinc that nobody can see in it: half the time."""
     tell = progress or (lambda _done: None)
     ss = 2
     w, h = width * ss, height * ss
@@ -309,11 +314,15 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     turn = np.stack([_unit(np.array([-ahead[0], -ahead[1], 0.0])), _unit(np.array([right[0], right[1], 0.0])), np.array([0.0, 0.0, 1.0])]).astype(F)
     ways = _directions(lights) @ turn  # turned with the camera
     glow = _studio(ways, 0.05, turn)
-    points = np.concatenate([place + n0 * (0.0012 * size + 0.15), ground[near] + (0, 0, 0.001 * size)]).astype(F)
-    facing = np.concatenate([normal, np.tile(np.array((0, 0, 1), F), (int(near.sum()), 1))])
+    m = len(place)
+    # in a small picture the light is measured at every second pixel in both ways, and shared with those between
+    asked = np.nonzero((hit % w % 2 == 0) & (hit // w % 2 == 0))[0] if plain else np.arange(m)
+    k = len(asked)
+    points = np.concatenate([place[asked] + n0[asked] * (0.0012 * size + 0.15), ground[near] + (0, 0, 0.001 * size)]).astype(F)
+    facing = np.concatenate([normal[asked], np.tile(np.array((0, 0, 1), F), (int(near.sum()), 1))])
     around = (tri - whole).astype(F)
     points -= whole.astype(F)
-    side = 900
+    side = 760 if plain else 900
     g = side / (1.04 * span)
     ready = [0]
 
@@ -347,9 +356,10 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
         got, open_, total = (sum(x) for x in zip(*pool.map(some_lights, [range(k, lights, hands) for k in range(hands)])))
     got *= 2.0 / lights  # the half room is 2π, a white surface gives back 1/π of what it gets
     seen = open_ / np.maximum(total, 1e-6)
-    m = len(place)
-    calm = _calm(np.stack([got[:m], seen[:m]], axis=1), hit, owner[number], normal, depth, w, h, 0.004 * size)
-    got[:m], seen[:m] = calm[:, 0], calm[:, 1]
+    value, known = np.zeros((m, 2), F), np.zeros(m, F)
+    value[asked], known[asked] = np.stack([got[:k], seen[:k]], axis=1), 1
+    value = _calm(value, known, hit, owner[number], normal, depth, w, h, 0.004 * size, (1, 1, 3) if plain else (1, 2, 4, 8))
+    got, seen = np.concatenate([value[:, 0], got[k:]]), np.concatenate([value[:, 1], seen[k:]])
     # ---- the parts
     looks = [_look(s.look) for s in solids]
     table = np.array([(*lk[0], *lk[1:]) for lk in looks], F)[owner[number]]
@@ -358,11 +368,11 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     plates = np.nonzero(np.array([s.look == "แผ่นตีนไก่" for s in solids])[owner[number]])[0]
     if len(plates):
         normal[plates] = _chequers(spot[plates], normal[plates])
-    if (uneven > 0).any():  # orange peel of the paint, the grain of a casting
+    if (uneven > 0).any() and not plain:  # orange peel of the paint, the grain of a casting
         wave = np.stack([_noise(spot, 7.0, s) + 0.6 * _noise(spot, 2.6, s + 3) for s in (1, 2, 3)], axis=1)
         normal = _unit(normal + wave * uneven[:, None])
     z = np.nonzero(zinc > 0)[0]
-    if len(z):
+    if len(z) and not plain:
         crystal, grain = _crystals(spot[z], 5.0), _noise(spot[z], 1.3, 21)
         base[z] *= (0.965 + 0.05 * crystal + 0.025 * grain)[:, None]
         rough[z] = np.clip(rough[z] + 0.08 * (crystal - 0.5) + 0.03 * grain, 0.12, 0.8)
@@ -412,13 +422,14 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     return Shot(rgb, eye, right, up, ahead, focal / ss)
 
 
-def _calm(values: np.ndarray, hit, owner, normal, depth, w: int, h: int, slack: float) -> np.ndarray:
+def _calm(values: np.ndarray, known: np.ndarray, hit, owner, normal, depth, w: int, h: int, slack: float, steps: tuple = (1, 2, 4, 8)) -> np.ndarray:
     """The studio has a few dozen lamps, not a glowing sky: the steps of their shadows are smoothed into one another, on
-    one surface only (a neighbour of another part, another direction or another depth does not count)."""
+    one surface only (a neighbour of another part, another direction or another depth does not count). `known`: 0 where
+    nothing was measured – what the neighbours have is taken there."""
     index = np.full(w * h, -1, np.int64)
     index[hit] = np.arange(len(hit))
-    for r in (1, 2, 4, 8):
-        total, weight = values.copy(), np.ones(len(hit), F)
+    for r in steps:
+        total, weight = values * known[:, None], known.copy()
         for dx, dy in ((r, 0), (-r, 0), (0, r), (0, -r)):
             j = index[np.clip(hit + dx + dy * w, 0, w * h - 1)]
             some = np.nonzero(j >= 0)[0]
@@ -427,9 +438,14 @@ def _calm(values: np.ndarray, hit, owner, normal, depth, w: int, h: int, slack: 
             some, j = some[same], j[same]
             same = np.einsum("ij,ij->i", normal[j], normal[some]) > 0.94
             some, j = some[same], j[same]
-            total[some] += values[j]
-            weight[some] += 1
-        values = total / weight[:, None]
+            total[some] += values[j] * known[j, None]
+            weight[some] += known[j]
+        some = weight > 0
+        values[some] = total[some] / weight[some, None]
+        known = some.astype(F)
+    if not known.all():  # a sliver with nobody beside it: like the last pixel that was measured
+        last = np.maximum.accumulate(np.where(known > 0, np.arange(len(hit)), 0))
+        values = values[last]
     return values
 
 

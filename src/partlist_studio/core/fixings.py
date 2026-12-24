@@ -97,9 +97,11 @@ def plain_name(name: str) -> str:
 
 
 # --------------------------------------------------------------------------- finding the points
-def find(model: AssemblyModel, job=None) -> int:
-    """Put the fastening points on the model, as parts of their own (`Part3D.fix`). Returns how many."""
-    kept = {_place(p.fix): p.fix for p in fixings(model) if p.fix["confirmed"] or p.fix.get("edited")}
+def find(model: AssemblyModel, job=None, decided: list[dict] = ()) -> int:
+    """Put the fastening points on the model, as parts of their own (`Part3D.fix`). Returns how many. `decided`: points of an
+    earlier version of the drawing that a person changed or confirmed – where the same holes still are, that stands."""
+    kept = {_place(f): f for f in decided}
+    kept |= {_place(p.fix): p.fix for p in fixings(model) if p.fix["confirmed"] or p.fix.get("edited")}
     model.parts = [p for p in model.parts if not p.fix]
     real = [p for p in model.parts if p.step > 0]
     found = [h for p in real if not FASTENER.search(p.name) for h in holes.holes_of(p)]
@@ -183,7 +185,37 @@ def _filled(shapes: fitting.Shapes, joint: holes.Joint, real: list[Part3D]) -> b
         if off.max() < 2.0 and abs((mid - joint.centre) @ joint.axis) < half @ np.abs(joint.axis) + joint.grip / 2:
             if FASTENER.search(p.name) or (across < r + 1.0 and (id(p) not in mine)):
                 return True
+        if id(p) not in mine and _stuck_in(shapes.tri(p), joint.centre, joint.axis, r, joint.grip):
+            return True
     return False
+
+
+def _stuck_in(tri: np.ndarray, at: np.ndarray, axis: np.ndarray, r: float, grip: float) -> bool:
+    """Does the shank of this part fill the hole - a pin with a ring or a loop on its end, whose box says nothing? What stands
+    in the hole faces away from its middle, the rim of another sheet towards it."""
+    near = tri[(np.abs(tri.mean(axis=1) - at) < 400).all(axis=1)]
+    if not len(near) or grip < 1.0:
+        return False
+    normal = np.cross(near[:, 1] - near[:, 0], near[:, 2] - near[:, 0])
+    normal /= np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    a, b = near, near[:, [1, 2, 0]]  # the edges, as far as they are inside the hole: a shank is drawn with edges as long as itself
+    from_, to = (a - at) @ axis, (b - at) @ axis
+    with np.errstate(divide="ignore", invalid="ignore"):
+        u, v = (-grip / 2 - from_) / (to - from_), (grip / 2 - from_) / (to - from_)
+    level = np.abs(to - from_) < 1e-6
+    t0, t1 = np.clip(np.where(level, 0.0, np.minimum(u, v)), 0, 1), np.clip(np.where(level, 1.0, np.maximum(u, v)), 0, 1)
+    f = t0[..., None] + (t1 - t0)[..., None] * np.linspace(0, 1, 4)
+    q = (a[:, :, None] + (b - a)[:, :, None] * f[..., None] - at).reshape(len(near), -1, 3)
+    along = q @ axis
+    out = q - along[..., None] * axis
+    far = np.linalg.norm(out, axis=2)
+    inside = (np.abs(along) < grip / 2 + 0.5) & (far < r + 0.4) & (far > 0.3 * r) & (np.einsum("ijk,ik->ij", out, normal) > 0.5 * far)
+    if inside.sum() < 6:
+        return False
+    u = np.cross(axis, (1.0, 0.0, 0.0) if abs(axis[0]) < 0.8 else (0.0, 1.0, 0.0))
+    v = np.cross(axis, u)
+    sides = {(bool(a), bool(b)) for a, b in zip(out[inside] @ u > 0, out[inside] @ v > 0)}
+    return len(sides) == 4 and float(np.ptp(along[inside])) > 0.7 * grip
 
 
 def _base(joint_parts: list[Part3D], at: np.ndarray, axis: np.ndarray, start: float, end: float, widths: str) -> dict:

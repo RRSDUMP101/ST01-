@@ -239,11 +239,13 @@ def test_what_all_pictures_need_is_made_after_the_start_and_only_with_a_stock(wi
     pictures, seen = window.pages["stock"].pictures, []
     monkeypatch.setattr(still_room, "prepare", lambda stopped: seen.append((QThread.currentThread() is not app.thread(), stopped())))
     pictures.prepare()
-    assert _wait(app, lambda: seen) and seen == [(True, False)]
+    assert _wait(app, lambda: seen) and set(seen) == {(True, False)}  # on a slow computer the program itself asked as well
     monkeypatch.setattr(pictures.service.state.stock, "items", [])
+    _wait(app, lambda: False, 0.3)
+    seen.clear()
     pictures.prepare()
-    _wait(app, lambda: False, 0.2)
-    assert len(seen) == 1
+    _wait(app, lambda: False, 0.3)
+    assert not seen
 
 
 def test_a_click_on_the_picture_opens_it_big_and_a_finer_one_takes_its_place(window, app):

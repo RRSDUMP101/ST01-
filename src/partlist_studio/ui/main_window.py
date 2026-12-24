@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout,
                                QWidget)
 
@@ -37,31 +37,37 @@ from .pages.production import ProductionPage
 from .pages.settings import SettingsPage
 from .pages.stock import StockPage
 from .pages.today import TodayPage
+from .sidebar import SideMenu
 from .state import AppState
 from .widgets import StepBar, fit_to_screen
 from .work_dialogs import CompareDialog
 from .workflow import STEP_PAGES, next_action, workflow_steps
 
-# The sidebar in the order of the work: start, the 6 steps from the drawing to the store, then the master data
+# The sidebar: the side of the production and the side of the store, each in the order of its work. ① – ⑥ is the one work path
+# through both (the bar on top of the pages, Ctrl+1 … Ctrl+6).  (heading, colour of the block, [(page, words)])
 NAV_GROUPS = [
-    ("", [("dashboard", "▦   ภาพรวม / เริ่มงาน"), ("today", "☑   งานวันนี้ของสโตร์"), ("board", "◔   แดชบอร์ดสโตร์")]),
-    ("ขั้นตอนงาน", [
+    ("", "", [("dashboard", "▦   ภาพรวม / เริ่มงาน")]),
+    ("ฝั่งงานผลิต", "#5FA8E8", [
         ("drawings", "①   แบบ 2D (DWG/DXF)"),
         ("parts", "②   Part List"),
         ("production", "③   งานผลิต (SO)"),
         ("nesting", "④   ตัดเลเซอร์"),
+        ("models", "▣   แบบกระบะมาตรฐาน"),
+    ]),
+    ("ฝั่งงานสโตร์", "#4FBF8B", [
+        ("today", "☑   งานวันนี้ของสโตร์"),
         ("stock", "⑤   สโตร์ / พร้อมประกอบ"),
         ("movements", "⑥   เบิก / รับ สต็อก"),
+        ("board", "◔   แดชบอร์ดสโตร์"),
     ]),
-    ("ข้อมูลหลัก & เชื่อมต่อ", [
-        ("models", "▣   แบบกระบะมาตรฐาน"),
+    ("เชื่อมต่อ & ตั้งค่า", "", [
         ("express", "₿   Express"),
         ("sheets", "⇅   Google Sheets"),
         ("mobile", "▯   มือถือ & AR"),
         ("settings", "⚙   ตั้งค่า"),
     ]),
 ]
-NAV = [entry for _title, entries in NAV_GROUPS for entry in entries]
+NAV = [entry for _title, _side, entries in NAV_GROUPS for entry in entries]
 STEP_KEYS = ["dashboard", "drawings", "parts", "production", "nesting", "stock", "movements"]  # Ctrl+0 … Ctrl+6
 HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
 <ol>
@@ -72,6 +78,7 @@ HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
 <li><b>สโตร์</b> – สต็อก (ตาราง หรือการ์ดพร้อมรูป) ผลตรวจวัตถุดิบ Min/Max ชิ้นส่วนพร้อมประกอบ สต็อกเหล็ก</li>
 <li><b>เบิก / รับ</b> – ตรวจใบร่าง PD / FR / RR / AJ แล้วกด <i>บันทึก</i> เพื่อตัด/รับสต็อก แล้วคีย์เข้า Express</li>
 </ol>
+<p>เมนูซ้ายแบ่งเป็น 2 ฝั่ง: <b>ฝั่งงานผลิต</b> (① – ④ และแบบกระบะมาตรฐาน) กับ <b>ฝั่งงานสโตร์</b> (งานวันนี้ ⑤ ⑥ และแดชบอร์ด)</p>
 <p>ปุ่ม <b>ขั้นต่อไป</b> (มุมขวาบน) พาไปทำสิ่งที่รออยู่ต่อทันที</p>
 <p><b>มือถือ & AR</b> – เปิดใช้งาน แล้วสแกน QR บนจอด้วยมือถือ: ติดตามการผลิต บันทึกเสร็จ/เสีย แจ้งปัญหา
 สแกน AR นับสต็อก หยิบของนำทางด้วย AR (Android · iPhone · iPad ผ่าน Wi-Fi)</p>
@@ -117,6 +124,7 @@ class MainWindow(QMainWindow):
         sub.setWordWrap(True)
         sl.addWidget(brand)
         sl.addWidget(sub)
+        self.brand_sub = sub
         self.palette_btn = QPushButton("⌕   ค้นหาคำสั่ง…        Ctrl+K")
         self.palette_btn.setObjectName("PaletteButton")
         self.palette_btn.setCursor(Qt.PointingHandCursor)
@@ -129,27 +137,11 @@ class MainWindow(QMainWindow):
         self.help_btn.setToolTip("ถามวิธีใช้เป็นภาษาไทย หรือให้พาทำทีละขั้น")
         self.help_btn.clicked.connect(lambda: self.assistant.toggle())
         sl.addWidget(self.help_btn)
-        self.nav = QListWidget()
-        self.nav.setObjectName("NavList")
-        self.nav.setCursor(Qt.PointingHandCursor)
-        for title, entries in NAV_GROUPS:
-            if title:
-                head = QListWidgetItem(title.upper())
-                head.setFlags(Qt.NoItemFlags)
-                head.setForeground(QColor("#6F87A5"))
-                font = head.font()
-                font.setPointSizeF(max(7.0, font.pointSizeF() - 1))
-                font.setBold(True)
-                head.setFont(font)
-                head.setSizeHint(QSize(200, 24))
-                self.nav.addItem(head)
-            for key, label in entries:
-                item = QListWidgetItem(label)
-                item.setData(Qt.UserRole, key)
-                item.setSizeHint(QSize(200, 30))  # all 14 fit a 1366 x 768 screen without scrolling
-                if key in STEP_KEYS:
-                    item.setToolTip(f"{label.split('   ', 1)[-1]}  (Ctrl+{STEP_KEYS.index(key)})")
-                self.nav.addItem(item)
+        self.nav = SideMenu(NAV_GROUPS)
+        for row in range(self.nav.count()):
+            item = self.nav.item(row)
+            if item.data(Qt.UserRole) in STEP_KEYS:
+                item.setToolTip(f"{item.text().split('   ', 1)[-1]}  (Ctrl+{STEP_KEYS.index(item.data(Qt.UserRole))})")
         sl.addWidget(self.nav, 1)
         self.foot = QLabel(f"v{__version__}")
         self.foot.setObjectName("SidebarFoot")
@@ -222,6 +214,10 @@ class MainWindow(QMainWindow):
         self._setup_users()
         if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto"):
             QTimer.singleShot(800, self._start_mobile)
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self.brand_sub.setVisible(self.height() >= 740)  # a laptop screen: the room goes to the menu
 
     def _open_alert(self, section: str) -> None:
         self.go("today")
@@ -386,6 +382,7 @@ class MainWindow(QMainWindow):
                                                       self.pages["nesting"].run()))
         work.addAction("④ คิวเลเซอร์ / บันทึกตัดเสร็จ",
                        lambda: (self.go("nesting"), self.pages["nesting"].tabs.setCurrentIndex(2)))
+        work.addSeparator()  # the side of the production above, the side of the store below
         work.addAction("⑤ ชิ้นส่วนพร้อมประกอบ (แยกกลุ่ม)",
                        lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentWidget(self.pages["stock"].ready)))
         work.addAction("⑤ Min / Max & เตือนสั่งซื้อ", lambda: (self.go("stock"), self.pages["stock"].tabs.setCurrentIndex(2),

@@ -123,13 +123,10 @@ QMainWindow, QDialog, #Content {{ background: {BG}; }}
 #Brand {{ color: white; font-size: 17px; font-weight: 700; padding: 14px 16px 2px 18px; }}
 #BrandSub {{ color: #8FA7C4; font-size: 11px; padding: 0 16px 10px 18px; }}
 #NavList {{ background: transparent; border: none; outline: none; color: #C9D6E6; }}
-#NavList::item {{ padding: 7px 12px; margin: 1px 10px; border-radius: 8px; }}
 #NavList QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
 #NavList QScrollBar::handle:vertical {{ background: #2A4566; border-radius: 3px; min-height: 30px; }}
 #NavList QScrollBar::add-line, #NavList QScrollBar::sub-line {{ height: 0; }}
 #NavList QScrollBar::add-page, #NavList QScrollBar::sub-page {{ background: transparent; }}
-#NavList::item:hover {{ background: {NAVY_DARK}; color: white; }}
-#NavList::item:selected {{ background: {NAVY}; color: white; font-weight: 600; }}
 #SidebarFoot {{ color: #6F87A5; font-size: 11px; padding: 12px 18px; }}
 QPushButton#PaletteButton {{ background: {NAVY_DARK}; color: #9FB3CC; border: 1px solid #22344C; border-radius: 8px;
     padding: 6px 12px; margin: 0 10px 8px 10px; text-align: left; font-size: 12px; }}

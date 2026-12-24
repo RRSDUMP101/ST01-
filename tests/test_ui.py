@@ -49,6 +49,30 @@ def test_all_pages_open(window, app):
     assert headers and all(not (h.flags() & h.flags().ItemIsSelectable) for h in headers)  # group titles
 
 
+def test_the_menu_has_a_side_for_the_production_and_one_for_the_store(window, app):
+    from partlist_studio.ui.sidebar import SIDE
+
+    sides, colours, side = {}, {}, ""
+    for r in range(window.nav.count()):
+        item = window.nav.item(r)
+        side = side if item.data(0x0100) else item.text()
+        if item.data(0x0100):
+            sides.setdefault(side, []).append(item.data(0x0100))
+        colours.setdefault(side, set()).add(item.data(SIDE))
+    assert sides["ฝั่งงานผลิต"] == ["drawings", "parts", "production", "nesting", "models"]
+    assert sides["ฝั่งงานสโตร์"] == ["today", "stock", "movements", "board"]
+    assert set(sum(sides.values(), [])) == set(window.pages)
+    assert len(colours["ฝั่งงานผลิต"]) == len(colours["ฝั่งงานสโตร์"]) == 1 and colours["ฝั่งงานผลิต"] != colours["ฝั่งงานสโตร์"]
+    for size in ((1366, 690), (1366, 768), (1500, 961)):  # a laptop with its taskbar, and bigger: nothing to scroll
+        window.resize(*size)
+        window.go("settings")
+        for _ in range(4):
+            app.processEvents()
+        assert window.nav.verticalScrollBar().maximum() == 0, size
+        page = window.nav.visualItemRect(window.nav.currentItem())
+        assert window.nav.viewport().rect().contains(page) and not window.nav.grab().isNull()
+
+
 def test_work_path_and_next_step(window, app, monkeypatch):
     from partlist_studio.core import dwg_io, production
     from partlist_studio.ui import workflow

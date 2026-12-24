@@ -807,7 +807,7 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
 
     def still(self, item) -> tuple[Path, SimModel] | None:
         """(file, model) of the simulated picture of a stock item for the PC; the file is drawn when it is first asked for
-        (core/still.py). None: nothing honest to show."""
+        (core/still.py), a big one of the same name in the folder `big` when somebody looks closely. None: nothing honest to show."""
         from .still import STYLE
 
         model = self._sim(item.code, item.name, spec=item.spec, material=item.material)

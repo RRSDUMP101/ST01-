@@ -270,6 +270,7 @@ class StockPage(QWidget):
         self.views.addWidget(self.cards)
         self.panel = ItemPanel(hub.service, self.pictures)
         self.panel.act.connect(self.act)
+        self.cards.doubleClicked.connect(lambda _i: self.panel.enlarge())
         self.split.addWidget(self.panel)
         self.panel.hide()
         self._known: dict[int, dict] = {}
@@ -484,7 +485,7 @@ class StockPage(QWidget):
         narrow = self.stock_search.text().strip() or self.show_what.currentData()
         found = f"พบ {shown:,} จาก {total:,} รายการ · " if narrow else f"{total:,} รายการ · "
         if self.is_cards():
-            self.source_label.setText(f"{found}แตะการ์ดเพื่อดูรูปใหญ่ และเบิก / รับ / นับ / ขอซื้อ ทางขวา")
+            self.source_label.setText(f"{found}แตะการ์ดเพื่อเบิก / รับ / นับ / ขอซื้อ ทางขวา · ดับเบิลคลิกเพื่อขยายรูป")
             return
         self.source_label.setText(
             f"{found}จาก {len(self.state.active_sources)} แหล่ง (รหัสซ้ำกันใช้แหล่งที่อยู่บนก่อน · ตัวเลขคงเหลือมาจาก"

@@ -8,11 +8,13 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from conftest import ROOT  # noqa: E402
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from partlist_studio.core.access import Perm  # noqa: E402
+from partlist_studio.ui.picture_viewer import PictureDialog  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -142,7 +144,8 @@ def test_cards_show_the_same_rows_with_pictures(window, app):
     page.view_buttons["cards"].click()
     assert page.is_cards() and page.panel.isVisible() and not page.src_box.isVisible() and w.state.settings.get("stock/view") == "cards"
     drawn = w.mobile_hub.service.data_dir / "stills"
-    assert _wait(app, lambda: list(drawn.glob("*.jpg")) and not page.pictures.busy)
+    assert _wait(app, lambda: list(drawn.glob("*.jpg")) and not page.pictures.busy, 60)
+    assert not list(drawn.glob("*.tmp"))
     kinds = {i.code: page.pictures.info(i)["kind"] for i in w.state.stock.items}
     assert kinds["RRS-T-022-L-84"] == "sim" and kinds["RRS-A-127"] in ("standard", "taken", "sim", "")
     before = page.stock_proxy.rowCount()
@@ -151,6 +154,124 @@ def test_cards_show_the_same_rows_with_pictures(window, app):
     page.stock_search.clear()
     page.view_buttons["table"].click()
     assert not page.is_cards() and page.src_box.isVisible() and not page.panel.isVisible()
+
+
+def _cards(w, app, code):
+    w.go("stock")
+    page = w.pages["stock"]
+    page.show_item(code)
+    assert _wait(app, lambda: (page.panel.picture.repaint(), page.panel.picture.there)[1], 60)
+    return page, page.panel.picture
+
+
+def _photo(path, wide, high):
+    from PIL import Image
+
+    Image.effect_noise((wide, high), 80).convert("RGB").save(path, "JPEG")
+    return str(path)
+
+
+def test_a_click_on_the_picture_opens_it_big_and_a_finer_one_takes_its_place(window, app):
+    from partlist_studio.core import still
+
+    page, small = _cards(window, app, "RRS-T-022-L-84")
+    assert page.pictures.info(page.panel.item)["kind"] == "sim" and "ไม่ใช่รูปถ่าย" in page.panel.note.text()
+    QTest.mouseClick(small, Qt.LeftButton, pos=QPoint(40, 40))
+    dlg = window.findChild(PictureDialog)
+    assert dlg.isVisible() and "RRS-T-022-L-84" in dlg.title.text() and "ไม่ใช่รูปถ่าย" in dlg.note.text()
+    view = dlg.view
+    assert view.item.pixmap().width() == still.SIZE[0] and "กำลังสร้างภาพละเอียด" in dlg.note.text()  # something to see at once
+    view.zoom_to(3)
+    assert _wait(app, lambda: view.item.pixmap().width() == still.BIG[0], 60) and "กำลังสร้าง" not in dlg.note.text()
+    dlg.reject()
+    app.processEvents()
+    app.sendPostedEvents(None, 52)  # DeferredDelete
+    assert window.findChild(PictureDialog) is None
+    again = page.panel.enlarge()  # kept: big from the start
+    assert again.view.item.pixmap().width() == still.BIG[0]
+    again.close()
+
+
+def test_zooming_a_picture(window, app, tmp_path, monkeypatch):
+    page, small = _cards(window, app, "RRS-T-022-L-84")
+    photo = {"path": _photo(tmp_path / "p.jpg", 1600, 1200), "kind": "taken", "source": "ถ่ายจากมือถือ", "note": ""}
+    monkeypatch.setattr(window.mobile_hub.service, "photo", lambda code, name: photo)
+    page.pictures.forget()
+    small.setFocus()
+    assert _wait(app, lambda: (small.repaint(), small.there)[1])
+    QTest.keyClick(small, Qt.Key_Return)
+    dlg = window.findChild(PictureDialog)
+    view = dlg.view
+    assert view.item.pixmap().width() == 1600 and "ถ่ายจากมือถือ" in dlg.note.text() and "จำลอง" not in dlg.note.text()
+    app.processEvents()
+    assert view.zoom == 1 and not dlg.less.isEnabled() and dlg.much.text() == "100%"
+    whole = view.mapToScene(view.viewport().rect()).boundingRect()
+    assert whole.contains(view.sceneRect().adjusted(2, 2, -2, -2))  # all of it is seen
+    # what is under the pointer stays there
+    at = QPoint(view.viewport().width() // 2 + 90, view.viewport().height() // 2 - 60)
+    where = QPointF(at)
+    app.sendEvent(view.viewport(), QWheelEvent(where, QPointF(view.viewport().mapToGlobal(at)), QPoint(), QPoint(0, 120), Qt.NoButton,
+                                               Qt.NoModifier, Qt.NoScrollPhase, False))
+    assert view.zoom == 1.25
+    view.zoom_to(2, at)
+    before = view.mapToScene(at)
+    view.zoom_to(4, at)
+    after = view.mapToScene(at)
+    assert abs(before.x() - after.x()) < 2 and abs(before.y() - after.y()) < 2
+    assert dlg.much.text() == "400%" and dlg.less.isEnabled() and dlg.whole.isEnabled()
+    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=at)  # dragged: the picture goes with the pointer
+    QTest.mouseMove(view.viewport(), at + QPoint(-60, 40))
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=at + QPoint(-60, 40))
+    dragged = view.mapToScene(at + QPoint(-60, 40))
+    assert abs(dragged.x() - before.x()) < 3 and abs(dragged.y() - before.y()) < 3
+    QTest.keyClick(dlg, Qt.Key_Plus)
+    assert view.zoom == 5
+    QTest.keyClick(dlg, Qt.Key_0)
+    assert view.zoom == 1
+    QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=at)
+    assert view.zoom == 3
+    QTest.mouseDClick(view.viewport(), Qt.LeftButton, pos=at)
+    assert view.zoom == 1
+    for _ in range(20):
+        dlg.more.click()
+    assert view.zoom == 12 and not dlg.more.isEnabled()
+    dlg.resize(700, 500)
+    app.processEvents()
+    assert view.zoom == 12  # another size of the window: as close as before
+    QTest.keyClick(dlg, Qt.Key_Escape)
+    assert not dlg.isVisible()
+
+
+def test_a_double_click_on_a_card_opens_its_picture(window, app):
+    page, _small = _cards(window, app, "RRS-T-022-L-84")
+    page.cards.doubleClicked.emit(page.cards.currentIndex())
+    assert window.findChild(PictureDialog).isVisible()
+
+
+def test_a_simulated_picture_fills_its_box_and_keeps_the_part_in_it():
+    from PySide6.QtCore import QSize
+
+    from partlist_studio.core import still
+    from partlist_studio.ui.stock_cards import cover
+
+    full = QSize(*still.SIZE)
+    for box in (QSize(238, 128), QSize(204, 128), QSize(302, 196), QSize(600, 196)):
+        size = cover(full, box)
+        assert size.height() >= box.height() - 1 and size.width() >= min(box.width(), 2.19 * box.height()) - 1
+        assert min(box.height(), size.height()) / size.height() > .88  # the part is in the middle 1.5 : 1 of the picture
+        assert box.width() >= 1.34 * size.height() - 1
+
+
+def test_pictures_drawn_the_old_way_are_thrown_away(window):
+    from partlist_studio.core import still
+
+    pictures = window.pages["stock"].pictures
+    folder = window.mobile_hub.service.data_dir / "stills"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("A-abc-1.jpg", f"A-abc-{still.STYLE}.jpg"):
+        (folder / name).write_bytes(b"x")
+    pictures.tidy()
+    assert not (folder / "A-abc-1.jpg").exists() and (folder / f"A-abc-{still.STYLE}.jpg").exists()
 
 
 def test_numbers_of_the_table_come_first_and_are_not_saved_as_edits(window, app, monkeypatch):

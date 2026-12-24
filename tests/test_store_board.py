@@ -148,15 +148,28 @@ def test_an_empty_store_says_so(service):
 def test_the_simulated_picture_is_drawn_once_and_named_after_its_shape(service):
     from PIL import Image
 
-    from partlist_studio.core.still import draw
+    from partlist_studio.core import still
 
     item = next(i for i in service.state.stock.items if i.code == "RRS-T-022-L-84")
     path, model = service.still(item)
-    data = draw(model.bodies()[0].parts)
+    data = still.picture(model)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     im = Image.open(path)
-    assert im.format == "JPEG" and im.size == (480, 320) and len(data) < 60_000
-    colours = im.convert("L").getextrema()
-    assert colours[0] < 90 and colours[1] > 200  # a dark piece on light paper
+    assert im.format == "JPEG" and im.size == still.SIZE and len(data) < 120_000
+    grey = im.convert("L")
+    w, h = im.size
+    floor, steel = grey.crop((0, 0, 60, h)), grey.crop((w // 2 - 60, h // 2 - 40, w // 2 + 60, h // 2 + 40))
+    mean = sum(k * n for k, n in enumerate(floor.histogram())) / (60 * h)
+    assert 70 < mean < 175 and sum(n > 0 for n in floor.histogram()) > 25  # concrete with its grit beside the piece, no blank paper
+    low, high = steel.getextrema()
+    assert high - low > 40  # light and shade on the steel
+    assert still.picture(model) == data  # the same piece looks the same every time
     assert service.still(item)[0] == path and os.sep + "stills" + os.sep in str(path)
+
+
+def test_a_simulated_picture_cannot_be_made_of_nothing():
+    from partlist_studio.core import still
+
+    with pytest.raises(ValueError):
+        still.draw([])

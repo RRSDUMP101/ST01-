@@ -187,7 +187,8 @@ def test_the_page_opens_the_standard_model_and_keeps_what_is_changed(window, mon
     assert tab.model.source == "auto" and any("ยังไม่มีแบบประจำ" in words for words, _f in tab.standard_actions())
     sample = tab.model
     tab.model.parts[4].name = "คานของ RRS"
-    assert tab.use_as_standard("แบบจริง.stp") and tab.title.text().startswith("★") and tab.library.has("flat_tray")
+    assert tab.use_as_standard("แบบจริง.stp") and tab.title.text().startswith("★")
+    assert _until(lambda: not tab._putting) and tab.library.has("flat_tray")  # written on a worker
     tab.model.paint = "#1E3F7A"
     tab.keep_changes()
     # another product, and back: it is read again, with everything that was changed
@@ -216,6 +217,7 @@ def test_a_drawing_of_another_product_changes_the_job_when_wanted(window, monkey
     from PySide6.QtWidgets import QMessageBox
 
     from partlist_studio.core import sequences
+    from partlist_studio.core.library import owner_of
 
     page = window.pages["install"]
     tab = page.assembly
@@ -223,10 +225,12 @@ def test_a_drawing_of_another_product_changes_the_job_when_wanted(window, monkey
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **_k: asked.append(a[2]) or QMessageBox.Yes)
     model = a3.build_for_job(_job("trailer_box"))
     model.source = "file"
-    tab.library.put("trailer_box", model, "หาง.stp")
     tab.set_model(model)
-    tab._keep_import(sequences.Sorted("trailer"), "หาง.stp")
+    whose = owner_of(tab.library, sequences.TRAILER, "หาง.stp", model, "flat_tray")
+    assert (whose.product, whose.sure) == ("trailer_box", True)  # the first of its kind: no question which product it is
+    assert tab._settle(whose, sequences.TRAILER, "หาง.stp") == "trailer_box"
     assert "หางลาก" in asked[0] and page.job.product == "trailer_box" and tab._standard == "trailer_box" and tab.model is model
+    assert _until(lambda: tab.library.has("trailer_box") and not tab._putting)
 
 
 def test_the_name_of_the_page_its_form_and_how_far_the_job_is(window):

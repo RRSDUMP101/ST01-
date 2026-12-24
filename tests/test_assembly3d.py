@@ -540,13 +540,13 @@ def test_assembly_tab(window, tmp_path):
     assert "asm:6" in page.job.record  # the marks stay with the job
     # a part moved to another step by hand: the model is no longer rebuilt from the job
     row = next(r for r in range(tab.parts.rowCount()) if tab.parts.item(r, 1).text() == "คานท้าย")
-    tab.parts.item(row, 3).setText("3")
-    tab.parts.item(row, 5).setText("RRS-F-900")
+    tab.parts.item(row, 4).setText("3")
+    tab.parts.item(row, 6).setText("RRS-F-900")
     assert tab.model.source == "file" and [b.name for b in tab.model.bom(3)][0] == "คานท้าย"
     page.inputs["body_length"].setValue(2000)
     assert "1.85" in tab.title.text()
     tab.go(3, animate=False)
-    assert tab.bom.rowCount() == 3 and tab.bom.item(0, 3).text() == "RRS-F-900"
+    assert tab.bom.rowCount() == 3 and tab.bom.item(0, 5).text() == "RRS-F-900"
     tab.step_title.setText("ปูพื้น + คานท้าย")
     tab._step_text_edited()
     saved = tab.save_model(str(tmp_path / "m.rrsasm"))
@@ -803,8 +803,10 @@ def test_a_tap_on_a_part_opens_its_detail_card(window, tmp_path):
     assert popup.all_same.text() == "ใช้ที่แก้กับชิ้นชื่อเดียวกันทั้ง 12 ชิ้น" and popup.form.rowCount() >= 10
     assert popup.mini.model.parts[0].name == bolt.name and len(popup.mini.model.parts) == 1  # the part alone, to turn
     assert popup.media.currentIndex() == 0 and "ยังไม่มีรูปจริง" in popup.photo.text() and not popup.has_photo()
-    inside = tab.view.rect().adjusted(0, 0, -1, -1)  # it opens over the picture (and floats over the whole window)
-    assert popup.parentWidget() is window and inside.contains(tab.view.mapFrom(window, popup.pos()))
+    # it opens over the picture and floats over the whole window: on a low screen it is higher than the picture, with all
+    # its buttons in the window
+    assert popup.parentWidget() is window and window.rect().contains(popup.geometry())
+    assert 0 <= tab.view.mapFrom(window, popup.pos()).x() < tab.view.width() and popup.height() > min(tab.view.height(), 600) - 20
     assert popup.width() <= popup.WIDTH
     # a tap on the card is not a tap on the picture under it
     QTest.qWait(QApplication.doubleClickInterval() + 80)  # for that long the card lets a second click through
@@ -912,7 +914,7 @@ def test_card_keeps_what_differs_and_follows_the_model(window, tmp_path):
     assert not popup.isHidden() and popup.has_photo()
     assert tab.delete_step(ask=False) and popup.isHidden()
     tab.view.part_clicked.emit(a.id)
-    tab.parts.item(0, 3).setText("2")  # a step typed in the table
+    tab.parts.item(0, 4).setText("2")  # a step typed in the table
     assert popup.isHidden()
     window.state.dirty = False
 
@@ -1038,7 +1040,7 @@ def test_the_card_can_be_dragged_out_of_the_way(window):
     assert popup.pos().x() <= window.width() - 120 and popup.pos().y() <= window.height() - 48
     # a double click on its head: back to opening beside the part
     QTest.mouseDClick(popup, Qt.LeftButton, Qt.NoModifier, QPoint(60, 18))
-    assert not popup.is_pinned() and view.rect().contains(view.mapFrom(window, popup.pos()))
+    assert not popup.is_pinned() and 0 <= view.mapFrom(window, popup.pos()).x() < view.width() and window.rect().contains(popup.geometry())
     # it floats over the window: it goes when another tab or page is shown
     page.tabs.setCurrentIndex(0)
     assert popup.isHidden()

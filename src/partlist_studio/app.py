@@ -24,19 +24,25 @@ def main(argv: list[str] | None = None) -> int:
 
     from .ui import theme
     from .ui.main_window import MainWindow
+    from .ui.trouble import Trouble
 
     app.setStyle("Fusion")  # same look on Windows and macOS
     app.setFont(theme.app_font())
     app.setStyleSheet(theme.STYLE_SHEET)
-    from .core import cad_import
+    from .core import cad_import, intake
 
     app.aboutToQuit.connect(cad_import.stop_children)  # a CAD file still being read does not keep the program alive
     window = MainWindow()
+    trouble = Trouble(window.state.data_dir() / "logs", app).install()  # an error nobody expected is written down and said
+    app.aboutToQuit.connect(trouble.remove)
     window.restore_session()  # the size, place and page it was left with (maximized on a laptop screen)
     window.show()
     for arg in argv[1:]:
         if arg.endswith(".rrspl"):
             window.actions.open(arg)
+            break
+        if Path(arg).is_file() and intake.wanted(arg):  # a 3D file opened with the program
+            window.pages["install"].take_files([arg])
             break
     return app.exec()
 

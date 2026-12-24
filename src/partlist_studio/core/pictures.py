@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import fitting, fixings, studio, surface
+from . import fitting, fixings, shop_names, studio, surface
 from .assembly3d import AssemblyModel, Part3D
 
 NOTE = "ภาพจำลองจากแบบ CAD – ไม่ใช่รูปถ่าย"
@@ -40,6 +40,7 @@ class Card:
     no: int = 0
     words: str = ""
     ids: tuple = ()  # the part, or the points of this kind: the first is the one that is shown from close by
+    call: str = ""  # what the workshop calls it
 
 
 @dataclass
@@ -99,15 +100,17 @@ def of_part(model: AssemblyModel, part: Part3D) -> Scene:
     shapes = fitting.Shapes()
     real = part.detailed()
     tri = shapes.tri(real)
+    if not len(tri):
+        raise ValueError(studio.NOTHING)
     found = fixings.lines(model, part=part)
     scene = Scene(part.name, [studio.Solid(tri, surface.material_name(part, paint=model.paint))])
     if part.step > 0:
-        scene.cards.append(Card("place", words=f"ตำแหน่งติดตั้ง – {part.name}", ids=(part.id,)))
+        scene.cards.append(Card("place", words=f"ตำแหน่งติดตั้ง – {part.name}", ids=(part.id,), call=shop_names.call_of(part)))
     lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
     heads = np.zeros(3)
     few = sum(len(points) for _fix, points in found) <= 16
     for no, (fix, points) in enumerate(found, 1):
-        scene.cards.append(Card("point", no, line_text(fix, len(points)), tuple(p.id for p in points)))
+        scene.cards.append(Card("point", no, line_text(fix, len(points)), tuple(p.id for p in points), shop_names.call_of(points[0])))
         scene.waiting |= not fix["confirmed"]
         for p in points:
             bolt, nut = fixings.pieces(p, few)
@@ -184,7 +187,7 @@ def of_point(model: AssemblyModel, point: Part3D) -> Scene:
     sheets.sort(key=lambda s: -s[0])
     like = next((points for _f, points in fixings.lines(model, step=fix["step"]) if point in points), [point])
     scene = Scene(fixings.text_of(fix), floor=False, waiting=not fix["confirmed"], lamps=90,
-                  cards=[Card("point", 0, line_text(fix, len(like)), (point.id, *(p.id for p in like if p is not point)))])
+                  cards=[Card("point", 0, line_text(fix, len(like)), (point.id, *(p.id for p in like if p is not point)), shop_names.call_of(point))])
     if fix["warn"]:
         scene.cards.append(Card("note", 0, "⚠ " + fix["warn"]))
     shift = gap * (len(sheets) - 1) / 2
@@ -223,12 +226,12 @@ def cards_of_step(model: AssemblyModel, step: int, shown: set[str]) -> list[Card
     found = [(fix, [p for p in points if p.id in shown]) for fix, points in fixings.lines(model, step=step or None)]
     found = [(fix, points) for fix, points in found if points]
     if step:
-        cards = [Card("point", 0, line_text(fix, len(points)), tuple(p.id for p in points)) for fix, points in found]
+        cards = [Card("point", 0, line_text(fix, len(points)), tuple(p.id for p in points), shop_names.call_of(points[0])) for fix, points in found]
         same: dict[tuple, list[Part3D]] = {}
         for p in model.parts_of_step(step):
             if p.id in shown and not p.fix:
                 same.setdefault((fixings.plain_name(p.name), p.size), []).append(p)
-        return cards + [Card("place", 0, name + (f"  × {len(ps)} ชิ้น" if len(ps) > 1 else "") + (f"\n{size}" if size else ""), tuple(p.id for p in ps))
+        return cards + [Card("place", 0, name + (f"  × {len(ps)} ชิ้น" if len(ps) > 1 else "") + (f"\n{size}" if size else ""), tuple(p.id for p in ps), shop_names.call_of(ps[0]))
                         for (name, size), ps in same.items()]
     count = sum(len(points) for _fix, points in found)
     return [Card("note", 0, f"ทั้งคันมีจุดยึด {count:,} จุด {len(found):,} รายการ – เปิดขั้นประกอบแล้วถ่ายภาพของขั้นนั้นเพื่อดูภาพซูมของแต่ละจุด "

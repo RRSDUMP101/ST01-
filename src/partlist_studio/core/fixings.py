@@ -26,9 +26,10 @@ HEADS = {"M4": 8.0, "M5": 10.0, "M6": 12.0, "M8": 16.0, "M10": 20.0, "M12": 24.0
 # ISO 273: the narrowest hole each bolt goes through without force
 CLEAR = {"M4": 4.3, "M5": 5.3, "M6": 6.4, "M8": 8.4, "M10": 10.5, "M12": 13.0, "M14": 15.0, "M16": 17.0, "M20": 21.0, "M24": 25.0}
 NORMAL = {"M4": 4.5, "M5": 5.5, "M6": 6.6, "M8": 9.0, "M10": 11.0, "M12": 13.5, "M14": 15.5, "M16": 17.5, "M20": 22.0, "M24": 26.0}
-#          across flats, head, nut (with its nylon ring), washer: outside, thickness - ISO 4014, 7040, 7089
+#          across flats (DIN 931 / 933, the number on the spanner: see shop_names), head, nut (with its nylon ring),
+#          washer: outside, thickness - ISO 4014, 7040, 7089
 SIZES = {"M4": (7, 2.8, 5, 9, 0.8), "M5": (8, 3.5, 6.3, 10, 1.0), "M6": (10, 4.0, 8, 12, 1.6), "M8": (13, 5.3, 9.5, 16, 1.6),
-         "M10": (16, 6.4, 11.9, 20, 2.0), "M12": (18, 7.5, 14.9, 24, 2.5), "M14": (21, 8.8, 17, 28, 2.5), "M16": (24, 10, 19.1, 30, 3.0),
+         "M10": (17, 6.4, 11.9, 20, 2.0), "M12": (19, 7.5, 14.9, 24, 2.5), "M14": (22, 8.8, 17, 28, 2.5), "M16": (24, 10, 19.1, 30, 3.0),
          "M20": (30, 12.5, 22.8, 37, 3.0), "M24": (36, 15, 27.1, 44, 4.0)}
 PITCH = {"M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25, "M10": 1.5, "M12": 1.75, "M14": 2.0, "M16": 2.0, "M20": 2.5, "M24": 3.0}
 LENGTHS = (10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100, 110, 120, 130, 140, 150)
@@ -441,6 +442,8 @@ def _number(size: str) -> float:
 def refresh(part: Part3D) -> None:
     """The name, the text and the shape of a point after its bolt was chosen or changed."""
     fix = part.fix
+    if part.name and part.name != text_of(fix):
+        part.call = ""  # another bolt has another name in the workshop
     part.name = text_of(fix)
     part.size = CONFIRMED if fix["confirmed"] else WAITING
     part.mesh, fix["nut_from"] = _shape(fix)
@@ -551,19 +554,23 @@ def pieces(part: Part3D, fine: bool = False) -> tuple[np.ndarray, np.ndarray]:
 # --------------------------------------------------------------------------- the list to be confirmed
 def rows(model: AssemblyModel) -> list[dict]:
     """Every kind of fastening point on one line, and the bolts that are in the drawing already."""
+    from .shop_names import call_of
+
     out = []
     for fix, ps in sorted(lines(model), key=lambda x: (x[0]["step"], x[0]["what"])):
         out.append({"step": fix["step"], "what": fix["what"], "count": len(ps), "kind": fix["kind"], "size": fix["size"], "length": fix["length"],
                     "grade": fix["grade"], "washers": {"โบลต์": 2, SUNK: 1}.get(fix["kind"], 0), "nut": int(fix["kind"] in ("โบลต์", SUNK)),
                     "torque": torque_text(fix), "holes": fix["holes"], "grip": fix["grip"], "from": fix["from"], "warn": fix["warn"],
-                    "state": CONFIRMED if fix["confirmed"] else WAITING})
+                    "state": CONFIRMED if fix["confirmed"] else WAITING, "call": call_of(ps[0])})
     drawn: dict[tuple, int] = {}
+    calls: dict[str, str] = {}
     for p in model.parts:
         if p.step > 0 and not p.fix and FASTENER.search(p.name):
+            calls[p.name] = call_of(p)
             drawn[(p.step, p.group, p.name)] = drawn.get((p.step, p.group, p.name), 0) + 1
     for (step, group, name), n in sorted(drawn.items()):
         out.append({"step": step, "what": group, "count": n, "kind": name, "size": "", "length": "", "grade": "", "washers": 0, "nut": 0, "torque": "",
-                    "holes": "", "grip": "", "from": "มีชิ้นนี้ในแบบแล้ว", "warn": "", "state": "ตามแบบ"})
+                    "holes": "", "grip": "", "from": "มีชิ้นนี้ในแบบแล้ว", "warn": "", "state": "ตามแบบ", "call": calls[name]})
     return out
 
 
@@ -601,26 +608,27 @@ def to_xlsx(model: AssemblyModel, path) -> int:
           "โปรแกรมเสนอจากรูในแบบ ยังไม่ใช่สเปกที่ยืนยัน · ช่องสีเหลือง: ใส่สเปกจริงที่ใช้ หรือพิมพ์ “ถูกต้อง”",
           [("ที่", 5), ("ขั้น", 6), ("ยึดอะไรกับอะไร", 36), ("จำนวนจุด", 9), ("ชนิด", 20), ("ขนาด", 8), ("ยาว (มม.)", 9), ("เกรด", 7), ("แหวน/จุด", 8),
            ("น็อต/จุด", 8), ("แรงขัน (Ford 1.12)", 15), ("รูในแบบ", 24), ("หนารวม (มม.)", 9), ("ที่มา", 28), ("ข้อสังเกต", 52), ("สถานะ", 11),
-           ("สเปกจริงของ RRS", 26)])
+           ("สเปกจริงของ RRS", 26), ("ชิ้นส่วนที่ช่างเรียก", 38)])
     table = rows(model)
     for n, x in enumerate(table, 1):
         write(sheet, n + 4, [n, x["step"], x["what"], x["count"], x["kind"], x["size"], x["length"], x["grade"], x["washers"], x["nut"], x["torque"],
-                             x["holes"], x["grip"], x["from"], x["warn"], x["state"], None], (1, 2, 4, 6, 7, 8, 9, 10, 11, 13, 16))
+                             x["holes"], x["grip"], x["from"], x["warn"], x["state"], None, x["call"]], (1, 2, 4, 6, 7, 8, 9, 10, 11, 13, 16))
         sheet.cell(n + 4, 17).fill = fill
         if x["warn"]:
             sheet.cell(n + 4, 15).fill = warm
     last = len(table) + 4
     if table:
-        sheet.auto_filter.ref = f"A4:Q{last}"
+        sheet.auto_filter.ref = f"A4:R{last}"
     buy = book.create_sheet("สรุปจำนวนซื้อ")
     start(buy, "สรุปจำนวนที่ต้องใช้ต่อคัน", "นับจากแผ่น “จุดยึด” เฉพาะจุดที่โปรแกรมเสนอ (ไม่รวมชิ้นที่มีในแบบแล้ว) · ยังไม่เผื่อเสีย",
-          [("รายการ", 40), ("ขนาด", 10), ("ยาว (มม.)", 10), ("เกรด", 8), ("จำนวน", 10)])
+          [("รายการ", 40), ("ขนาด", 10), ("ยาว (มม.)", 10), ("เกรด", 8), ("จำนวน", 10), ("ชิ้นส่วนที่ช่างเรียก", 38)])
+    calls = {(x["kind"], x["size"], x["length"], x["grade"]): x["call"] for x in table}
     kinds = list(dict.fromkeys((x["kind"], x["size"], x["length"], x["grade"]) for x in table if x["size"]))
     kinds.sort(key=lambda k: (KINDS.index(k[0]) if k[0] in KINDS else 9, _number(k[1]), k[2]))
     r = 5
     span = lambda col: f"'จุดยึด'!${col}$5:${col}${max(last, 5)}"  # noqa: E731
     for kind, size, length, grade in kinds:
-        write(buy, r, [kind, size, length, grade or None, None], (2, 3, 4, 5))
+        write(buy, r, [kind, size, length, grade or None, None, calls.get((kind, size, length, grade), "")], (2, 3, 4, 5))
         of_grade = f",{span('H')},D{r}" if grade else ""
         buy.cell(r, 5).value = f"=SUMIFS({span('D')},{span('E')},A{r},{span('F')},B{r},{span('G')},C{r}{of_grade})"
         r += 1

@@ -27,16 +27,21 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from ..core import fixings, pictures, places
+from ..core import fixings, pictures, places, shop_names
 from ..core.assembly3d import AssemblyModel
 from . import theme
 from .widgets import button, fit_to_screen, run_async
+from .shop_names_dialog import NameBox
 from .zooms import Zooms, signature
 
 FAMILY = "Tahoma"
 INK, BLUE, AMBER, HERE = QColor("#1E2A3A"), QColor("#1F5FA8"), QColor("#C46A00"), QColor(places.HERE)
 QUICK = (500, 314)  # pixels of the first, rough picture
 MOST_LINES = 24  # more than so many lines under a saved picture nobody reads
+
+
+class _Gone(Exception):
+    """The window the picture was for was closed: nobody waits for it."""
 
 
 class Darkroom(QObject):
@@ -64,12 +69,16 @@ class Darkroom(QObject):
         self._busy = True
 
         def tell(done: float) -> None:
-            if isValid(self):
-                self.going.emit(done)
+            if not isValid(self):
+                raise _Gone
+            self.going.emit(done)
 
         def work():
-            scene = make()
-            return scene, pictures.take(scene, width, height, tell)
+            try:
+                scene = make()
+                return scene, pictures.take(scene, width, height, tell)
+            except _Gone:
+                return None
 
         def over() -> bool:
             if not isValid(self):
@@ -249,6 +258,12 @@ def map_picture(m: pictures.Map, width: int = 0) -> QPixmap:
     return pixmap
 
 
+def card_words(card: pictures.Card, where: str = "") -> str:
+    """'2.  โบลต์ M14×45 …', under it what the workshop calls it, and where it is."""
+    first, _, rest = card.words.partition("\n")
+    return "\n".join(x for x in ((f"{card.no}.  " if card.no else "") + first, f"ช่างเรียก: {card.call}" if card.call else "", rest, where) if x)
+
+
 def with_list(pixmap: QPixmap, scene: pictures.Scene, zooms: dict | None = None) -> QPixmap:
     """The picture as it is saved: its title over it, and under it what stands beside it on the screen: every place from close
     by, and in words. `zooms`: number of the card → (zoomed picture, small picture, where it is)."""
@@ -269,7 +284,7 @@ def with_list(pixmap: QPixmap, scene: pictures.Scene, zooms: dict | None = None)
     cells = []  # (what is drawn, how high it is)
     for n, card in cards[:MOST_LINES]:
         zoom, small, where = zooms.get(n, (None, None, ""))
-        words = (f"{card.no}   " if card.no else "") + card.words + (f"\n{where}" if where else "")
+        words = card_words(card, where)
         top = wide * zoom.height() / zoom.width() + 6 * unit if zoom else 0.0
         beside = min(0.40 * wide, 190 * unit) if small else 0.0
         if alone:
@@ -387,7 +402,11 @@ class _CardView(QFrame):
         return self.words.text()
 
     def _write(self) -> None:
-        self.words.setText((f"{self.card.no}.  " if self.card.no else "") + self.card.words + (f"\n{self.where}" if self.where else ""))
+        self.words.setText(card_words(self.card, self.where))
+
+    def rewrite(self) -> None:
+        self._write()
+        self._fit()
 
     def put(self, zoom: QPixmap, small: QPixmap, where: str) -> None:
         self.zoom, self.small, self.where, self.done = zoom, small, where, True
@@ -679,6 +698,15 @@ class StudioDialog(QDialog):
         super().resizeEvent(event)
         self._zoom_next()
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """What the pictures were made of goes at once: some hundred MB, and the parts of this window hold one another."""
+        super().closeEvent(event)
+        self.room._next = self.small_room._next = None
+        self._kept.clear()
+        self._back.clear()
+        self.cards, self.scene, self._scene, self._scenery, self._make = [], None, (None, None), None, None
+        self.model = AssemblyModel("", [])
+
     def _ask_buttons(self) -> None:
         self.back_btn.setEnabled(bool(self._back))
         self.save_btn.setEnabled(self.scene is not None and not self.bar.isVisible() and not self._save_to)
@@ -706,6 +734,22 @@ class StudioDialog(QDialog):
         self._kept.clear()
         self.cards = []  # their words have changed
         self._show(self._make, False, fixings.text_of(self.model.part(part_id).fix) if self.model.part(part_id) else "", self._turn)
+
+    def renamed(self) -> None:
+        """The workshop calls some parts by another name now: the words change, the pictures stay."""
+        def again(card: pictures.Card) -> pictures.Card:
+            part = self.model.part(card.ids[0]) if card.ids and card.what != "note" else None
+            return replace(card, call=shop_names.call_of(part)) if part is not None else card
+
+        for view in self.cards:
+            view.card = again(view.card)
+            view.rewrite()
+        for scene in {id(s): s for s in (self.scene, self._scene[1], *(got[0] for got in self._kept.values())) if s is not None}.values():
+            scene.cards = [again(c) for c in scene.cards] if scene.cards else scene.cards
+        self._back = [(*b[:5], [again(c) for c in b[5]]) for b in self._back]
+        part = self.model.part(self._point) if self._point else None
+        if part is not None and not self.form.isHidden():
+            self.form.call.show_part(part, self.form.names)
 
     def save(self, path: str = "") -> str:
         """The picture and its list as a file; the zoomed pictures that nobody has looked at yet are made first."""
@@ -748,6 +792,9 @@ class FixForm(QWidget):
             box.lineEdit().setPlaceholderText(tip)
         self.length.addItems([str(n) for n in fixings.LENGTHS])
         self.grade.addItems(["8.8", "10.9", "12.9", "A2-70", "A4-70"])
+        self.call = NameBox()
+        form.addRow("ช่างเรียก", self.call)
+        self.names = None  # the dictionary of the workshop
         self.confirmed = QCheckBox("ยืนยันแล้ว – ใช้ขนาดนี้จริง")
         self.all_same = QCheckBox()
         self.all_same.setChecked(True)
@@ -774,6 +821,7 @@ class FixForm(QWidget):
         self.size.setCurrentText(fix["size"])
         self.length.setCurrentText(str(fix["length"]))
         self.grade.setCurrentText(fix.get("grade", ""))
+        self.call.show_part(part, self.names)
         self.confirmed.setChecked(bool(fix["confirmed"]))
         same = sum(fixings.key_of(p.fix) == fixings.key_of(fix) for p in fixings.fixings(model))
         self.all_same.setText(f"ใช้กับจุดที่เหมือนกันทั้ง {same} จุด")
@@ -794,6 +842,8 @@ class FixForm(QWidget):
         values = {"kind": self.kind.currentText(), "size": self.size.currentText().strip().upper(),
                   "length": self.length.currentText().strip(), "grade": self.grade.currentText().strip() if self.grade.isEnabled() else "",
                   "confirmed": self.confirmed.isChecked()}
+        if self.call.changed():
+            values["call"] = self.call.text()
         problem = fixings.wrong(values["kind"], values["size"], values["length"])
         self.wrong.setText(problem)
         self.wrong.setVisible(bool(problem))

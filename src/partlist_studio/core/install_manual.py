@@ -47,6 +47,9 @@ CABS: dict[str, CabSpec] = {
     "super": CabSpec("super", "Super Cab (แคป)", 1816, 795, 1990, 2190, (24, 51), 2, 2, 845, (1188, 506)),
     "double": CabSpec("double", "Double Cab (4 ประตู)", 1518, 497, 2010, 1890, (21, 54), 2, 3, 840, (890, 506)),
 }
+OTHER = "other"  # a vehicle the program has no data of: nothing is judged, the maker's own guide is what counts
+FORD_CABS = tuple(CABS)
+CABS[OTHER] = CabSpec(OTHER, "รถยี่ห้อ / รุ่นอื่น", 2286, 1265, 1960, 2670, None, 2, 0, 850, ())
 
 
 class VEHICLE:  # values common to all cab styles
@@ -127,6 +130,8 @@ class Product:
     cg_z: int = 0  # mm – above the top of the frame
     body_cg_z: int = 0  # mm – CG of the empty body above the frame, and its floor: how high may the load lie?
     floor_z: int = 0
+    cab: str = ""  # the vehicle it is made for (a key of CABS); '' = whichever the job has
+    vehicle: str = ""  # make and model, when that is another vehicle than the Ford
 
 
 PRODUCTS: dict[str, Product] = {
@@ -159,6 +164,7 @@ class InstallJob:
     customer: str = ""
     vin: str = ""
     cab: str = "single"
+    vehicle: str = ""  # make and model, when it is another vehicle than the Ford
     product: str = "flat_tray"
     # body geometry (mm)
     body_length: int = 2600
@@ -220,13 +226,23 @@ class InstallJob:
         return PRODUCTS.get(self.product, PRODUCTS["flat_tray"])
 
     @property
+    def is_ford(self) -> bool:
+        return self.cab != OTHER
+
+    @property
+    def vehicle_name(self) -> str:
+        """'Single Cab (ตอนเดียว)', or the make and model of another vehicle."""
+        return self.cab_spec.name if self.is_ford else self.vehicle.strip() or "รถรุ่นอื่น"
+
+    @property
     def added_mass(self) -> float:
         return float(self.body_mass) + float(self.payload)
 
     def apply_product(self) -> None:
-        """The dimensions of the chosen RRS product as the starting values."""
+        """The dimensions of the chosen RRS product as the starting values. A product whose sizes nobody has typed yet leaves
+        those of the job."""
         p = self.product_spec
-        self.body_length, self.body_width, self.body_height = p.length, p.width, p.height
+        self.body_length, self.body_width, self.body_height = p.length or self.body_length, p.width or self.body_width, p.height or self.body_height
         names = {"body_mass": "mass", "payload": "payload", "cg_x": "cg_x", "cg_y": "cg_y", "cg_z": "cg_z"}
         now = tuple(getattr(self, n) for n in names)
         if p.mass:
@@ -235,6 +251,8 @@ class InstallJob:
         elif any(q.mass and now == tuple(getattr(q, of) for of in names.values()) for q in PRODUCTS.values()):
             for n in names:  # still the starting values of another product: not those of this one
                 setattr(self, n, type(self).__dataclass_fields__[n].default)
+        if p.cab in CABS:
+            self.cab, self.vehicle = p.cab, p.vehicle if p.cab == OTHER else self.vehicle
         self.rigid_subframe = p.kind == "box"
         if p.kind == "trailer" and not self.tow_hitch:
             self.tow_hitch, self.hitch_for_trailer = "4.5T", True
@@ -247,19 +265,39 @@ class InstallJob:
 
     @classmethod
     def from_dict(cls, data: dict) -> InstallJob:
-        names = {f.name for f in fields(cls)}
-        job = cls(**{k: v for k, v in data.items() if k in names})
+        """A file somebody edited, or one of another version: what does not fit keeps its starting value."""
+        kinds = {f.name: type(f.default) for f in fields(cls) if f.name != "record"}
+        good = {}
+        for k, v in (data if isinstance(data, dict) else {}).items():
+            if k == "record":
+                good[k] = {str(n): r for n, r in v.items() if isinstance(r, dict)} if isinstance(v, dict) else {}
+            elif k in kinds and v is not None:
+                try:
+                    good[k] = bool(v) if kinds[k] is bool else round(float(v)) if kinds[k] is int else float(v) if kinds[k] is float else str(v)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        choices = {"cab": CABS, "bolt_size": BOLT_SIZES, "bolt_grade": BOLT_GRADES, "tow_hitch": ("", "3.5T", "4.5T")}
+        good = {k: v for k, v in good.items() if v == v and (k not in choices or v in choices[k])}  # v == v: not a number
+        job = cls(**good)
         job.product = RETIRED_PRODUCTS.get(job.product, job.product)
         return job
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps({"format": "rrs-install/1", "job": self.to_dict()}, ensure_ascii=False,
-                                         indent=1), encoding="utf-8")
+        data = {"format": "rrs-install/1", "job": self.to_dict(), "product": asdict(self.product_spec)}  # another computer may not know it
+        Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
     @classmethod
     def load(cls, path: str | Path) -> InstallJob:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("ไม่ใช่ไฟล์งานติดตั้ง")
         return cls.from_dict(data.get("job", data))
+
+
+def product_in(path: str | Path) -> dict | None:
+    """The product as it stands in the file of a job (None in the files of earlier versions)."""
+    product = json.loads(Path(path).read_text(encoding="utf-8")).get("product")
+    return product if isinstance(product, dict) else None
 
 
 # --------------------------------------------------------------------------- checks
@@ -318,6 +356,8 @@ def _range(out: list[Finding], rule, topic, value, lo=None, hi=None, unit="ม�
 def check(job: InstallJob) -> list[Finding]:
     c, p, v = job.cab_spec, job.product_spec, VEHICLE
     out: list[Finding] = []
+    if not job.is_ford:
+        return _other_vehicle(job)
     out.append(Finding("doc", "เอกสาร", INFO, f"ตรวจตาม {BEMM_DOC} – ตรวจฉบับออนไลน์ล่าสุดก่อนเริ่มงาน", "1.1.1"))
 
     if p.kind in _BODY:
@@ -435,6 +475,27 @@ def check(job: InstallJob) -> list[Finding]:
                            "แบตเตอรี่สำรองต่อผ่าน DC/DC charger, กราวด์โหลดที่จุดกราวด์ตัวรถ/แท็บ BMS ห้ามต่อขั้วลบแบตโดยตรง, "
                            "ขั้ว M6 ขัน 9 Nm, ตัดแบตหลักที่ 12.7 V", "4.2.1"))
     return out
+
+
+def _other_vehicle(job: InstallJob) -> list[Finding]:
+    """The limits in this program are Ford's. For any other vehicle it says what has to be looked up, and judges nothing."""
+    p, name = job.product_spec, job.vehicle_name
+    out = [Finding("doc", "เอกสาร", INFO, f"เกณฑ์ในโปรแกรมเป็นของ Ford Ranger Super Duty เท่านั้น – สำหรับ {name} โปรแกรมไม่ตัดสินผ่าน/ไม่ผ่าน "
+                   "ให้เทียบทุกข้อด้านล่างกับคู่มือผู้ต่อเติมตัวถัง (Body Builder) ของผู้ผลิตรถ", value=name)]
+    size = f"{job.body_length:,} × {job.body_width:,} × {job.body_height:,} มม."
+    rows = [("น้ำหนัก & จุด CG", "น้ำหนักรวม น้ำหนักลงเพลาหน้า/หลัง และจุด CG ของมวลที่เพิ่ม", f"{job.added_mass:,.0f} กก.")]
+    if p.kind in _BODY:
+        rows = [("ขนาดตัวถัง", "ความกว้าง ความยาว ความสูง และระยะยื่นหลังเพลาหลังที่ผู้ผลิตยอมให้", size),
+                ("ขนาดตัวถัง", "ช่องห่างหลังเก๋ง และเหนือหลังคาเก๋ง", f"{job.cab_gap:,} มม."), *rows,
+                ("การยึด", "ตำแหน่งแท่นยึดบนแชสซี ขนาด เกรด และแรงขันของสลักยึด", f"{job.bolt_size} {job.bolt_grade}"),
+                ("การยึด", "ข้อห้ามเจาะ เชื่อม หรือต่อแชสซี", ""),
+                ("ไฟส่องสว่าง", "จุดต่อไฟท้าย ไฟหรี่ ไฟเบรก กล้องถอย และตำแหน่งโคมตามกฎหมาย", ""),
+                ("เชื้อเพลิง", "คอเติมน้ำมัน ท่อหายใจ และระยะห่างจากตัวถัง", "")]
+    if p.kind == "tipper":
+        rows.append(("กระบะดั้มพ์", "โครงล่าง จุดหมุน ชุดยก และแหล่งจ่ายไฟปั๊มที่ผู้ผลิตยอมให้", f"{job.pump_kw:g} kW"))
+    if p.kind == "trailer" or job.tow_hitch:
+        rows.append(("ลากจูง", "พิกัดลากจูง น้ำหนักกดลูกบอล และระบบเบรกหางลาก", f"{job.trailer_tare + job.trailer_load:,.0f} กก."))
+    return out + [Finding(f"other{n}", topic, WARN, text, "คู่มือผู้ผลิต", value) for n, (topic, text, value) in enumerate(rows)]
 
 
 def _tipper(job: InstallJob, out: list[Finding]) -> None:
@@ -669,10 +730,26 @@ STEPS: list[Step] = [
 ]
 
 
+OTHER_STEPS: list[Step] = [  # on a vehicle the program has no data of: good practice, no numbers of Ford
+    Step("oth_doc", PHASES[0], "หาคู่มือผู้ต่อเติมตัวถังของรถรุ่นนี้", "ขนาดตัวถังสูงสุด พิกัดเพลา จุด CG จุดยึดบนแชสซี แรงขัน และข้อห้าม – จดค่าไว้ใช้ทุกขั้นตอนถัดไป", GENERAL),
+    Step("oth_vin", PHASES[0], "บันทึก VIN / รุ่น / อุปกรณ์จากโรงงาน และถ่ายรูปรอบคัน", "ชั่งน้ำหนักเพลาหน้า–หลังของรถเปล่าไว้เทียบ", GENERAL),
+    Step("oth_batt", PHASES[1], "ถอดขั้วแบตเตอรี่ และคลุมป้องกันรถ", "ก่อนงานเชื่อม งานไฟฟ้า และงานเจาะทุกครั้ง", GENERAL),
+    Step("oth_lines", PHASES[1], "ตรวจแนวท่อน้ำมัน ท่อเบรก สายไฟ ใต้และข้างแชสซี", "ทำเครื่องหมายจุดห้ามเจาะ ห้ามเชื่อม ห้ามกดทับ", GENERAL),
+    Step("oth_mount", PHASES[2], "วางโครงและตัวถังให้ตรงแท่นยึด", "ยกวางโดยไม่ต้องงัด ใช้จุดยึดครบทุกจุดตามแบบของผู้ผลิตรถ", GENERAL, kinds=_BODY),
+    Step("oth_bolt", PHASES[2], "ขันสลักยึด แล้วทำเครื่องหมายสี", "ขนาด เกรด และแรงขันตามคู่มือผู้ผลิตรถ – ขันไล่จากกลางออกหัว–ท้าย", GENERAL, torque="ตามคู่มือผู้ผลิตรถ", kinds=_BODY),
+    Step("oth_tip", PHASES[2], "ติดตั้งชุดยก จุดหมุนท้าย และขาค้ำนิรภัย", "ทาจาระบีทุกเพลา ใส่ปิ้นล็อกครบ", GENERAL, "ห้ามเข้าใต้กระบะที่ยกค้างโดยไม่ใส่ขาค้ำนิรภัย", kinds=_TIP),
+    Step("oth_fuel", PHASES[3], "คอเติมน้ำมันและท่อหายใจ", "ท่อลาดลงต่อเนื่อง ไม่หักพับ ไม่เสียดสีตัวถัง", GENERAL, kinds=_BODY),
+    Step("oth_elec", PHASES[4], "ต่อไฟท้าย ไฟเลี้ยว ไฟเบรก ไฟป้าย กล้องถอย", "ต่อที่จุดที่ผู้ผลิตเตรียมไว้ ร้อยท่อ รัดสายทุก 300 มม.", GENERAL),
+    Step("oth_tow", PHASES[5], "ต่อหางลากกับรถ โซ่นิรภัย ปลั๊กไฟ และเบรก", "น้ำหนักหาง น้ำหนักกดหัวลาก และขนาดลูกบอล ไม่เกินพิกัดของรถ", GENERAL, kinds=("trailer",)),
+    Step("oth_test", PHASES[6], "ทดสอบการทำงานทุกระบบ และทดลองวิ่ง", "ฝา กลอน ไฟ เบรก เสียงผิดปกติ แล้วขันสลักยึดซ้ำหลังทดลองวิ่ง", GENERAL),
+    Step("oth_weigh", PHASES[6], "ชั่งน้ำหนักเพลาหน้า–หลังหลังติดตั้ง", "เทียบกับพิกัดเพลาและน้ำหนักรวมของรถรุ่นนี้", GENERAL),
+]
+
+
 def procedure(job: InstallJob) -> list[Step]:
     kind = job.product_spec.kind
     out = []
-    for s in STEPS:
+    for s in STEPS if job.is_ford else OTHER_STEPS:
         if kind not in s.kinds:
             continue
         if s.when and not getattr(job, s.when, False):
@@ -687,6 +764,7 @@ SHOWN_IN_3D = {
     "tip_pivot": "จุดหมุนท้าย", "fuel_filler": "คอเติมน้ำมัน", "def_filler": "คอเติมน้ำมัน", "vents": "ท่อหายใจ", "elec_route": "สายไฟ",
     "elec_lamps": "ไฟท้าย", "elec_signals": "ไฟท้าย", "elec_sensors": "กล้องถอย", "tip_power": "สายไฟปั๊ม", "tip_controls": "สวิตช์ในเก๋ง",
     "tow_hitch": "ต่อพ่วงกับรถ", "tow_wiring": "ต่อพ่วงกับรถ", "tow_couple": "ต่อพ่วงกับรถ", "tow_chains": "ต่อพ่วงกับรถ", "tow_lights": "ไฟ ป้าย",
+    "oth_mount": "ยกโครงวาง|วางโครงล่างบน", "oth_bolt": "ขันสลักยึด", "oth_tip": "จุดหมุนท้าย", "oth_fuel": "คอเติมน้ำมัน", "oth_elec": "ไฟท้าย", "oth_tow": "ต่อพ่วงกับรถ",
     "tow_run": "ชุดเพลา / ล้อ", "tip_test": "ทดสอบยกเท", "fin_torque": "ขั้นสุดท้าย", "fin_weigh": "ขั้นสุดท้าย",
 }
 
@@ -733,7 +811,11 @@ th{background:#E8EEF6;text-align:left}.s-ผ่าน{color:#2E9D5B;font-weight:
 def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
     e = html.escape
     findings = findings if findings is not None else check(job)
-    c, p = job.cab_spec, job.product_spec
+    p, ford = job.product_spec, job.is_ford
+    on = "Ford Ranger Super Duty" if ford else job.vehicle_name
+    source = f"อ้างอิง {BEMM_DOC}" if ford else "ไม่มีเกณฑ์ของรถรุ่นนี้ในโปรแกรม – ใช้คู่มือผู้ผลิตรถ"
+    end = "เอกสารนี้สรุปข้อกำหนดจาก BEMM เพื่อใช้ในโรงงาน – ไม่แทนที่คู่มือ Ford, Workshop Manual และกฎหมายท้องถิ่น" if ford else \
+        "ขั้นตอนนี้เป็นแนวปฏิบัติทั่วไปของ RRS – ไม่แทนที่คู่มือของผู้ผลิตรถและกฎหมายท้องถิ่น"
     counts = summary(findings)
     rows = "".join(
         f"<tr><td>{e(f.topic)}</td><td>{e(f.text)}</td><td>{e(f.value)}</td><td>{e(f.limit)}</td>"
@@ -759,14 +841,14 @@ def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
                           f"<span class='muted' style='font-size:8pt'>{who}</span></td></tr>")
     done, total = progress(job)
     return f"""<html><head><meta charset="utf-8"><title>คู่มือการประกอบและติดตั้ง {e(job.job_no)}</title><style>{_CSS}</style></head><body>
-<h1>ใบขั้นตอนติดตั้ง – Ford Ranger Super Duty</h1>
-<p class="muted">RRS · อ้างอิง {e(BEMM_DOC)} · พิมพ์ {datetime.now():%d/%m/%Y %H:%M}</p>
+<h1>ใบขั้นตอนติดตั้ง – {e(on)}</h1>
+<p class="muted">RRS · {e(source)} · พิมพ์ {datetime.now():%d/%m/%Y %H:%M}</p>
 <table width="100%"><tr><th width="15%">เลขที่งาน</th><td>{e(job.job_no)}</td><th>ลูกค้า</th><td>{e(job.customer)}</td></tr>
-<tr><th>VIN</th><td>{e(job.vin)}</td><th>รุ่นเก๋ง</th><td>{e(c.name)}</td></tr>
+<tr><th>VIN</th><td>{e(job.vin)}</td><th>รถ</th><td>{e(job.vehicle_name)}</td></tr>
 <tr><th>ผลิตภัณฑ์</th><td colspan="3">{e(p.name)}</td></tr>
 <tr><th>ขนาดตัวถัง</th><td>ยาว {job.body_length} × กว้าง {job.body_width} × สูง {job.body_height} มม.</td>
 <th>มวลที่เพิ่ม</th><td>{job.added_mass:,.0f} กก. (ตัวถัง {job.body_mass:,.0f} + บรรทุก {job.payload:,.0f})</td></tr></table>
-<h2>ผลตรวจตาม BEMM – ไม่ผ่าน {counts[FAIL]} · ตรวจเพิ่ม {counts[WARN]} · ผ่าน {counts[PASS]}</h2>
+<h2>{"ผลตรวจตาม BEMM" if ford else "สิ่งที่ต้องตรวจกับคู่มือผู้ผลิตรถ"} – ไม่ผ่าน {counts[FAIL]} · ตรวจเพิ่ม {counts[WARN]} · ผ่าน {counts[PASS]}</h2>
 <table width="100%"><tr><th width="13%">หัวข้อ</th><th width="45%">ข้อกำหนด</th><th width="12%">ค่าจริง</th><th width="12%">เกณฑ์</th><th width="8%">ผล</th><th width="10%">BEMM</th></tr>{rows}</table>
 <h2>ขั้นตอนติดตั้ง ({done}/{total})</h2>
 <table width="100%"><tr><th width="4%">#</th><th width="56%">ขั้นตอน</th><th width="20%">ค่าที่วัด</th><th width="10%">BEMM</th><th width="10%">เสร็จ</th></tr>{''.join(steps_html)}</table>
@@ -774,5 +856,5 @@ def render_html(job: InstallJob, findings: list[Finding] | None = None) -> str:
 <table width="100%"><tr><td style="height:48px">ช่างติดตั้ง<br><br>.................................. วันที่ ........</td>
 <td>หัวหน้างาน / QC<br><br>.................................. วันที่ ........</td>
 <td>ผู้รับรถ<br><br>.................................. วันที่ ........</td></tr></table>
-<p class="muted">เอกสารนี้สรุปข้อกำหนดจาก BEMM เพื่อใช้ในโรงงาน – ไม่แทนที่คู่มือ Ford, Workshop Manual และกฎหมายท้องถิ่น</p>
+<p class="muted">{e(end)}</p>
 </body></html>"""

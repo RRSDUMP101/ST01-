@@ -193,7 +193,7 @@ def test_the_page_opens_a_z3_on_a_worker(app, tmp_path, monkeypatch):
     try:
         w.go("install")
         tab = w.pages["install"].assembly
-        assert "*.z3" in page.MODEL_FILTER and "*.z3asm" in page.MODEL_FILTER
+        assert "*.z3" in page.intake.FILTER and "*.z3asm" in page.intake.FILTER
         path = trailer(tmp_path)
         assert tab.import_files([str(path)]) is None and tab._cad_busy == path.name
         assert not tab.import_z3(str(path))  # one at a time
@@ -223,7 +223,7 @@ def test_the_page_opens_a_z3_on_a_worker(app, tmp_path, monkeypatch):
         img = QImage(8, 8, QImage.Format_RGB32)
         img.fill(QColor("white"))
         img.save(str(photo))
-        assert tab.media_btn.text() == "แนบวิดีโอ / รูปงานจริง…"
+        assert tab.media_btn.text() == "วิดีโอ / รูป…"
         assert tab.attach_step_media([str(clip), str(photo), str(clip)]) == 2 and tab.media_btn.text().endswith("(2)…")
         assert tab.model.steps[17].media == [str(clip.resolve()), str(photo.resolve())]
         html = a3.render_steps_html(tab.model, {})

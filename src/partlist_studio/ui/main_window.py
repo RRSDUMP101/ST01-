@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineE
                                QWidget)
 
 from .. import APP_NAME, __version__
-from ..core import access
+from ..core import access, intake
 from ..core.access import AccessDenied, Perm
 from ..core.movements import DOC_TYPES
 from . import theme
@@ -572,10 +572,18 @@ class MainWindow(QMainWindow):
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         drawings = [p for p in paths if Path(p).suffix.lower() in (".dwg", ".dxf")]
         projects = [p for p in paths if p.endswith(".rrspl")]
+        jobs = [p for p in paths if Path(p).suffix.lower() == ".rrsinst"]
+        models = [p for p in paths if Path(p).is_dir() or intake.wanted(p)]
         if projects:
             QTimer.singleShot(0, lambda: self.actions.open(projects[0]))
+        elif jobs:
+            QTimer.singleShot(0, lambda: (self.go("install"), self.pages["install"].open_job(jobs[0])))
         elif drawings:
             QTimer.singleShot(0, lambda: self.actions.import_drawings(drawings))
+        elif models:  # a 3D model, or an archive with one: to the manual of assembly
+            QTimer.singleShot(0, lambda: self.pages["install"].take_files(models))
+        elif paths:
+            self.state.notify(intake.advice(paths[0]))
 
     def closeEvent(self, event):  # noqa: N802
         if self.actions.confirm_discard():

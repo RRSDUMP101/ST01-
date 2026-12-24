@@ -93,6 +93,7 @@ class Part3D:
     file_group: str = ""  # the group before the 13 steps gave the part the group the technician reads …
     auto_group: str = ""  # … and that group: while `group` still is this one, sorting again starts from file_group
     drawing: str = ""  # the 2D drawing of the CAD file that shows the part ('ประตูตู้ 1_2D') …
+    call: str = ""  # what the workshop calls it, when a person has said so (see shop_names)
     drawing_how: str = ""  # … and why that one: its own, its mirrored twin's, its assembly's, the general drawing
 
     def detailed(self) -> Part3D:
@@ -170,6 +171,7 @@ class BomLine:
     size: str
     qty: int
     group: str
+    call: str = ""  # what the workshop calls it
 
 
 @dataclass
@@ -201,6 +203,8 @@ class AssemblyModel:
 
     def bom(self, step: int | None = None, group: str | None = None) -> list[BomLine]:
         """Same parts on one line (name + part number + size), numbered in the order they are met."""
+        from .shop_names import call_of
+
         if step is not None and self.crowded(step):
             return self._bom_by_group(step, group)
         lines: dict[tuple, BomLine] = {}
@@ -211,7 +215,7 @@ class AssemblyModel:
                 continue
             key = (p.name, p.part_no, p.size)
             if key not in lines:
-                lines[key] = BomLine(len(lines) + 1, p.name, p.part_no, p.size, 0, p.group)
+                lines[key] = BomLine(len(lines) + 1, p.name, p.part_no, p.size, 0, p.group, call_of(p))
             lines[key].qty += 1
         return list(lines.values())
 
@@ -225,13 +229,15 @@ class AssemblyModel:
     def _bom_by_group(self, step: int, group: str | None = None) -> list[BomLine]:
         """The list of a crowded step: the lines of one group follow one another, so the numbers of a group are one
         run ('บานพับ № 48–54'), and a line never holds parts of two groups."""
+        from .shop_names import call_of
+
         lines: dict[tuple, BomLine] = {}
         for p in self.parts:
             if p.step != step:
                 continue
             key = (p.group, p.name, p.part_no, p.size)
             if key not in lines:
-                lines[key] = BomLine(0, p.name, p.part_no, p.size, 0, p.group)
+                lines[key] = BomLine(0, p.name, p.part_no, p.size, 0, p.group, call_of(p))
             lines[key].qty += 1
         order: list[str] = []
         for b in lines.values():
@@ -718,6 +724,11 @@ def file_name(p: Part3D) -> str:
     return p.note.split(IN_FILE, 1)[1].split(" · ")[0].strip() if IN_FILE in p.note else p.name
 
 
+def plain_words(name: str) -> str:
+    """A name without its side and without the number of the copy."""
+    return re.sub(r"[\s_]\d{1,2}$", "", " ".join(SIDE.sub("", MIRROR.sub("", name)).split())).strip()
+
+
 def known_part(sorting: Sorting, p: Part3D) -> Known | None:
     if not sorting.known:
         return None
@@ -840,7 +851,10 @@ def _with_side(name: str, side: str) -> str:
 
 
 def rename_part(model: AssemblyModel, part: Part3D, name: str) -> None:
-    """A new name for a part; the photo of the real part, kept by name, goes with it."""
+    """A new name for a part; the photo of the real part, kept by name, goes with it. A part of a CAD file keeps the name it
+    has there in its note: by that one it is found in the next edition of the drawing."""
+    if part.shape == "mesh" and part.step > 0 and not part.fix and IN_FILE not in part.note and name != part.name:
+        part.note = " · ".join(x for x in (part.note, IN_FILE + part.name) if x)
     old, part.name = part.name, name
     if old != name and old in model.photos:
         model.photos.setdefault(name, model.photos[old])
@@ -1087,6 +1101,7 @@ def dump_sequence(job=None) -> list[Step]:
 
     cab = CABS.get(getattr(job, "cab", "single"), CABS["single"])
     pairs, spacing = len(cab.mount_spacing) + 1, " / ".join(f"{s:,}" for s in cab.mount_spacing)
+    ford = bool(cab.mount_spacing)  # else a vehicle whose mounts the program does not know
     torque = _torque_text(job) if job is not None else "M12 เกรด 10.9: 95–125 Nm"
     gap = f" – งานนี้ {job.cab_gap:g} มม." if job is not None else ""
     body, sub, lift, on = DUMP_PHASES
@@ -1105,7 +1120,8 @@ def dump_sequence(job=None) -> list[Step]:
         Step("เชื่อมโครงล่าง (ซับเฟรม) และขายึดแชสซี",
              "เชื่อมโครงล่างยาวต่อเนื่องเต็มความยาว พร้อมขายึดแชสซีให้ตรงแท่นยึดของ Ford ทุกคู่ "
              "และจุดรับชุดยก ปั๊ม มอเตอร์ ถังน้ำมัน และจุดหมุนท้าย",
-             check=f"ขายึด {pairs} คู่ ห่าง {spacing} มม. ตรงแท่นยึด {cab.name} (Ford) · โครงล่างยาวถึงหลังเก๋ง",
+             check=f"ขายึด {pairs} คู่ ห่าง {spacing} มม. ตรงแท่นยึด {cab.name} (Ford) · โครงล่างยาวถึงหลังเก๋ง" if ford else
+             "ขายึดตรงแท่นยึดของรถทุกคู่ (วัดจากรถจริง) · โครงล่างยาวถึงหลังเก๋ง",
              tools="จิ๊ก ตลับเมตร เครื่องเชื่อม", ref="5.1.7 / 5.1.4", phase=sub, without=body),
         Step("วางโครงล่างบนแท่นยึดแชสซี",
              "ทำความสะอาดหน้าแท่นยึดทุกจุด ตรวจแนวท่อ DEF และสายไฟใต้รางแชสซี ยกโครงล่างวางให้ขายึดนั่งเต็มหน้าแท่นทุกจุด "
@@ -1461,9 +1477,10 @@ def load_stl(path: str | Path, scale: float = 1.0, y_up: bool = False) -> Part3D
     tris: list[list[list[float]]] = []
     count = struct.unpack_from("<I", data, 80)[0] if len(data) >= 84 else 0
     if len(data) == 84 + 50 * count and count:
-        for i in range(count):
-            vals = struct.unpack_from("<9f", data, 84 + 50 * i + 12)
-            tris.append([list(vals[k:k + 3]) for k in (0, 3, 6)])
+        import numpy as np
+
+        rows = np.frombuffer(data, np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]), count, 84)
+        tris = rows["v"].astype(float).round(4).tolist()
     else:
         nums = re.findall(r"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data.decode("utf-8", errors="replace"))
         pts = [[float(a), float(b), float(c)] for a, b, c in nums]
@@ -1477,17 +1494,22 @@ def load_stl(path: str | Path, scale: float = 1.0, y_up: bool = False) -> Part3D
 def model_from_files(paths: list[str | Path], y_up: bool = False) -> AssemblyModel:
     """OBJ / STL files → a model with a step per group and an exploded position per part.
     A model smaller than 50 units is taken as metres (× 1000)."""
+    from . import mesh_files
+
     parts: list[Part3D] = []
     for path in paths:
-        got = load_obj(path, y_up=y_up) if str(path).lower().endswith(".obj") else [load_stl(path, y_up=y_up)]
-        for p in got:
+        kind = Path(path).suffix.lower()
+        for p in mesh_files.load(path) if kind in mesh_files.SUFFIXES else load_obj(path, y_up=y_up) if kind == ".obj" else [load_stl(path, y_up=y_up)]:
+            if not p.mesh:
+                continue
             p.id = f"m{len(parts) + 1}"
             parts.append(p)
     if not parts:
-        raise ValueError("ไม่พบชิ้นส่วนในไฟล์ (ต้องเป็น OBJ หรือ STL)")
+        raise ValueError("ไม่พบชิ้นส่วนในไฟล์ (OBJ, STL, 3MF, PLY หรือ GLB)")
     model = AssemblyModel(Path(paths[0]).stem, parts, source="file")
     lo, hi = model.bounds()
-    if max(hi[i] - lo[i] for i in range(3)) < 50:
+    sure = all(Path(path).suffix.lower() in (".3mf", ".glb") for path in paths)  # those say their unit
+    if max(hi[i] - lo[i] for i in range(3)) < 50 and not sure:
         for p in parts:
             p.mesh = [[[c * 1000 for c in pt] for pt in f] for f in p.mesh]
         model.note = "ขนาดโมเดลเล็กกว่า 50 หน่วย – ถือว่าเป็นเมตร (× 1000 เป็น มม.)"
@@ -1719,7 +1741,7 @@ def _torque_text(job) -> str:
 _THREAD = re.compile(r"(?i)(?<![a-z0-9])M(\d{1,2})((?:\s*[x×]\s*\d+(?:\.\d+)?){0,2})")
 _GRADE = re.compile(r"(?:เกรด|grade|class)\s*(\d{1,2}\.\d)|-(\d{1,2}\.\d)(?:_\d+)?$|-(\d{1,2})(?:_\d+)?$", re.IGNORECASE)
 _STANDARD = re.compile(r"(?i)\b(ISO|DIN|JIS|ANSI)\s*-?\s*(\d{3,5})")
-_KINDS = (("washer", "แหวนรอง"), ("แหวน", "แหวนรอง"), ("nut", "น็อต"), ("น็อต", "น็อต"), ("screw", "สลักเกลียว"), ("bolt", "สลักเกลียว"),
+_KINDS = (("washer", "แหวนรอง"), ("แหวน", "แหวนรอง"), ("nut", "น็อต"), ("น็อต", "น็อต"), ("screw", "สลักเกลียว"), ("bolt", "สลักเกลียว"), ("โบลต์", "สลักเกลียว"),
           ("สลัก", "สลักเกลียว"), ("สกรู", "สกรู"))
 _NUT_CLASSES = ("4", "5", "6", "8", "10", "12")
 
@@ -1765,7 +1787,11 @@ def part_details(model: AssemblyModel, part: Part3D, job=None) -> dict:
     lo, hi = part.bounds()
     box = sorted((hi[i] - lo[i] for i in range(3)), reverse=True)
     c = part.centre()
+    from .shop_names import call_of, tool_of
+
     rows: list[tuple[str, str]] = [("กลุ่ม", part.group)]
+    if tool_of(part):
+        rows.append(("ประแจ", tool_of(part)))
     held = fixing_rows(model, part)
     rows += held if part.fix else []
     if step is not None:
@@ -1806,7 +1832,7 @@ def part_details(model: AssemblyModel, part: Part3D, job=None) -> dict:
     return {"title": part.name, "subtitle": subtitle, "description": step.detail if step is not None else "", "rows": rows,
             "fixings": held[0][1] if held and not part.fix else "",
             "step": part.step if step is not None else 0, "count": len(same), "photo": model.photos.get(part.name, ""),
-            "drawing": part.drawing, "drawing_file": model.drawing_files.get(part.drawing, "") if part.drawing else ""}
+            "call": call_of(part), "drawing": part.drawing, "drawing_file": model.drawing_files.get(part.drawing, "") if part.drawing else ""}
 
 
 def fixing_rows(model: AssemblyModel, part: Part3D) -> list[tuple[str, str]]:
@@ -1882,8 +1908,11 @@ def render_steps_html(model: AssemblyModel, images: dict, job_no: str = "", done
     cols = ("<tr><th width='8%'>#</th><th width='40%'>ชิ้นส่วน</th><th width='27%'>ขนาด</th><th width='15%'>Part No.</th>"
             "<th width='10%'>จำนวน</th></tr>")
 
+    def called(name: str) -> str:
+        return f"<br><span style='color:#1F5FA8'>ช่างเรียก: {e(name)}</span>" if name else ""
+
     def rows_of(lines) -> str:
-        return "".join(f"<tr><td align='center'>{b.no}</td><td>{e(b.name)}</td><td>{e(b.size)}</td><td>{e(b.part_no)}</td>"
+        return "".join(f"<tr><td align='center'>{b.no}</td><td>{e(b.name)}{called(b.call)}</td><td>{e(b.size)}</td><td>{e(b.part_no)}</td>"
                        f"<td align='center'>{b.qty}</td></tr>" for b in lines)
 
     def bought(step: Step) -> str:  # items with no CAD shape: under the parts, marked so

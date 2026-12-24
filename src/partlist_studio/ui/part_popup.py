@@ -27,6 +27,7 @@ from ..core import assembly3d as a3
 from ..core import fixings, pictures
 from . import theme
 from .assembly_view import Assembly3DView
+from .shop_names_dialog import NameBox
 from .studio_view import Darkroom, picture
 from .widgets import FlowLayout, button
 
@@ -90,6 +91,7 @@ class PartPopup(QFrame):
     """A card over the 3D picture for the part that was tapped. It changes nothing by itself: the page listens."""
 
     saved = Signal(str, str, str, bool)  # part id, Part No., note, also for every part of the same name
+    called = Signal(str, str)  # part id, what the workshop calls it now
     go_step = Signal(int)
     zoom = Signal(str)  # part id
     play = Signal(str)  # part id: show how this part is fitted (it travels to its place)
@@ -114,6 +116,7 @@ class PartPopup(QFrame):
         self._at = QPoint(0, 0)
         self._pinned: QPoint | None = None  # where the user dragged the card to: it stays there for the next parts
         self._grab: QPoint | None = None  # while it is dragged: the point of the card under the finger
+        self.names = None  # the dictionary of the workshop, from the page
         self._opened = ("", "")  # Part No. and note as the card got them: only what was changed is saved
         # The card may lie over the point that was tapped. For the length of a double click it lets the mouse
         # through, so that the second click still reaches the picture (double click = zoom to the part).
@@ -193,6 +196,13 @@ class PartPopup(QFrame):
         self.media.addWidget(self.studio)
         lay.addWidget(self.media)
 
+        # ---- what the workshop calls it: always in sight, typed over at any time
+        called = QHBoxLayout()
+        self.call = NameBox()
+        called.addWidget(self._key("ช่างเรียก"))
+        called.addWidget(self.call, 1)
+        lay.addLayout(called)
+
         # ---- content: what to do with it, and its data
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -234,7 +244,7 @@ class PartPopup(QFrame):
         # ---- actions
         row_box = QWidget()
         row = FlowLayout(row_box, h_spacing=6)
-        self.save_btn = button("บันทึก", "primary", "บันทึก Part No. และหมายเหตุของชิ้นนี้")
+        self.save_btn = button("บันทึก", "primary", "บันทึกชื่อที่ช่างเรียก Part No. และหมายเหตุของชิ้นนี้")
         self.save_btn.clicked.connect(self._save)
         self.step_btn = button("ไปขั้นประกอบ", tooltip="แสดงขั้นที่ประกอบชิ้นนี้ พร้อมสาธิต")
         self.step_btn.clicked.connect(lambda: self.go_step.emit(self._step))
@@ -325,7 +335,7 @@ class PartPopup(QFrame):
                   media: int | None = None, keep_edits: bool = False) -> None:
         """Fill the card for `part` and put it beside the point `at` of the picture (kept inside the picture).
         With `keep_edits` (the same part shown again, e.g. after its photo changed) what was typed stays."""
-        typed = (self.part_no.text(), self.note.text(), self.all_same.isChecked()) if keep_edits else None
+        typed = (self.part_no.text(), self.note.text(), self.all_same.isChecked(), self.call.text()) if keep_edits else None
         info = a3.part_details(model, part, job)
         self.part_id, self._step = part.id, info["step"]
         self.title.setText(info["title"])
@@ -344,6 +354,7 @@ class PartPopup(QFrame):
                 text.setObjectName("PopupWarn")
             self.form.addRow(self._key(key), text)
         self._opened = (part.part_no, part.note)
+        self.call.show_part(part, self.names)
         self.part_no.setText(part.part_no)
         self.note.setText(part.note)
         self.all_same.setText(f"ใช้ที่แก้กับชิ้นชื่อเดียวกันทั้ง {info['count']} ชิ้น")
@@ -354,6 +365,7 @@ class PartPopup(QFrame):
             self.part_no.setText(typed[0])
             self.note.setText(typed[1])
             self.all_same.setChecked(typed[2])
+            self.call.setCurrentText(typed[3])
         self.step_btn.setText(f"ไปขั้นที่ {self._step}" if self._step else "ไปขั้นประกอบ")
         self.step_btn.setEnabled(bool(self._step))
         self.play_btn.setText("▶ เล่นชิ้นนี้")
@@ -424,8 +436,10 @@ class PartPopup(QFrame):
         width = min(self.WIDTH, room.width() - 16)
         self.setFixedWidth(width)
         self.body.adjustSize()
-        fixed = sum(w.sizeHint().height() for w in (self.title, self.subtitle, self.tab_3d)) + MEDIA_HEIGHT + 150
-        height = max(260, min(fixed + self.body.sizeHint().height(), room.height() - 16, self.MAX_HEIGHT))
+        fixed = sum(w.sizeHint().height() for w in (self.title, self.subtitle, self.tab_3d)) + MEDIA_HEIGHT + 150 + self.call.sizeHint().height()
+        # on a low screen the picture is lower than the card wants to be: the card may go over what is above and below it
+        tall = host.rect().adjusted(0, 4, 0, -4) if room.height() < self.MAX_HEIGHT else room
+        height = max(260, min(fixed + self.body.sizeHint().height(), tall.height() - 16, self.MAX_HEIGHT))
         self.resize(width, height)
         if self._pinned is not None:
             self.move(self._kept_inside(self._pinned))
@@ -435,7 +449,8 @@ class PartPopup(QFrame):
             x = at.x() - 22 - width
         if x < box.left() + 8:
             x = box.left() + 8 if at.x() > box.center().x() else box.right() - width - 8
-        y = min(max(box.top() + 8, at.y() - 70), max(box.top() + 8, box.bottom() - height - 8))
+        y = min(max(box.top() + 8, at.y() - 70), max(tall.top() + 8, box.bottom() - height - 8)) if height + 16 <= box.height() \
+            else max(tall.top() + 8, min(box.top() + 8, tall.bottom() - height - 8))
         self.move(x, y)
 
     def _kept_inside(self, pos: QPoint) -> QPoint:
@@ -472,6 +487,8 @@ class PartPopup(QFrame):
         return self.part_no.text().strip() != self._opened[0].strip(), self.note.text().strip() != self._opened[1].strip()
 
     def _save(self) -> None:
+        if self.call.changed():
+            self.called.emit(self.part_id, self.call.text())
         self.saved.emit(self.part_id, self.part_no.text().strip(), self.note.text().strip(),
                         self.all_same.isVisibleTo(self) and self.all_same.isChecked())
         self.put_away()

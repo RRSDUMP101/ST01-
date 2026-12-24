@@ -228,6 +228,9 @@ def _directions(n: int) -> np.ndarray:
     return np.stack([r * np.cos(a), r * np.sin(a), z], axis=1).astype(F)
 
 
+NOTHING = "ชิ้นนี้ไม่มีรูปทรงในแบบให้ถ่ายภาพ"
+
+
 def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, height: int = 640, lights: int = 56, margin: float = 0.80,
           on_floor: bool = True, progress=None, frame: tuple | None = None, plain: bool = False) -> Shot:
     """Take the picture. `yaw`, `pitch`: where the camera stands, in degrees, as in the 3D view. `frame`: the box
@@ -254,7 +257,11 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
         tris.append(t), normals.append(nn), rows.append(row), corners.append(bent)
         whose.append(np.full(len(t), n, np.int32))
     tri, flat, row, bent, owner = (np.concatenate(x) for x in (tris, normals, rows, corners, whose))
+    if not len(tri):
+        raise ValueError(NOTHING)
     lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
+    if not np.isfinite(hi - lo).all() or np.linalg.norm(hi - lo) < 1e-6:
+        raise ValueError(NOTHING)
     whole, span = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
     if frame is not None:
         lo, hi = (np.asarray(c, dtype=float) for c in frame)
@@ -279,6 +286,8 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     buffer = zbuffer.new_buffer(w, h)
     zbuffer.fill(buffer, w, h, screen(tri))
     hit = np.nonzero(buffer != zbuffer.EMPTY)[0]
+    if not len(hit):
+        raise ValueError(NOTHING)
     number = (buffer[hit] & zbuffer.INDEX_MASK).astype(np.int64)
     # ---- the place and the normal of the surface at every pixel; and of the floor round it
     px, py = (np.arange(w * h) % w + 0.5 - w / 2) / focal, (h / 2 - np.arange(w * h) // w - 0.5) / focal

@@ -15,10 +15,12 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from . import assembly3d as a3
-from . import fitting
+from . import drafts, fitting
 from .assembly3d import LAST_TURN, AssemblyModel, Known, Part3D
+from .revise import Changes, carry
 
 DUMP, TRAY, TRAILER = "dump", "tray", "trailer"
+STRANGE = 0.25  # so many of the parts may be unknown to the 13 steps of a flat tray
 TITLES = {DUMP: "ลำดับกระบะดั้มพ์ 15 ขั้น (ร่าง)", TRAY: "ลำดับกระบะพื้นเรียบ 13 ขั้น", TRAILER: "ลำดับหางลาก {n} ขั้น"}
 
 
@@ -30,7 +32,7 @@ class Sorted:
     title: str = ""
     unsorted: int = 0  # parts whose name does not say what they are
     points: int = 0  # fastening points found
-    kept: bool = True  # as the standard model of its product (see `library`)
+    changes: Changes | None = None  # against the drawing of the same product before this one
 
 
 def kind_of(model: AssemblyModel) -> str:
@@ -39,14 +41,19 @@ def kind_of(model: AssemblyModel) -> str:
         return DUMP
     if trailer_fits(model):
         return TRAILER
-    return TRAY if a3.tray_sequence_fits(model) >= 4 else ""
+    steps = a3.tray_sequence_fits(model)
+    if steps < 4:
+        return ""
+    # any body has beams, a floor, a flap and lamps: the 13 steps are for one whose parts are (nearly) all known in them
+    real = [p for p in model.parts if p.group != a3.REF_GROUP and not p.fix]
+    return TRAY if steps >= 8 or len(real) < drafts.LEAST_PARTS or len(a3.tray_unsorted(model)) <= STRANGE * len(real) else ""
 
 
 def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bool = True, levels: dict[str, str] | None = None,
-               decided=None) -> Sorted:
+               decided: list[dict] = (), before: AssemblyModel | None = None) -> Sorted:
     """Steps, ways, materials, vehicle and fastening points for a model that was just read. `kind`: what it is, when the
-    caller knows. `levels`: see apply_tray_sequence. `decided(kind)`: the bolts that were confirmed on the model of that kind
-    before this one."""
+    caller knows. `levels`: see apply_tray_sequence. `decided`: the bolts that were confirmed on the model of this product
+    before this one; `before`: that model, whose names, steps and Part No. go over to this one."""
     from . import fixings
 
     kind = kind_of(model) if kind is None else kind
@@ -60,6 +67,9 @@ def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bo
         dress_tray(model)
     elif kind == TRAILER:
         out.unsorted = apply_trailer_sequence(model, tidy=tidy)
+    elif drafts.fits(model):
+        out.unsorted = drafts.apply(model, job, tidy=tidy)
+        out.title = f"ลำดับร่าง {len(model.steps)} ขั้น"
     else:
         a3.auto_steps(model)
         for p in model.parts:
@@ -68,9 +78,15 @@ def sort_model(model: AssemblyModel, job=None, kind: str | None = None, tidy: bo
         fit_ways(model)
     if has_shapes(model):
         _skins(model)
-    out.title = TITLES.get(kind, "").format(n=len(model.steps))
+    out.title = out.title or TITLES.get(kind, "").format(n=len(model.steps))
+    if before is not None:
+        out.changes = carry(before, model)
+        if out.changes:
+            out.title = ""  # the steps are those a person has worked on
+            if out.changes.any():
+                model.note = f"ต่างจากแบบก่อน: {out.changes.text()}" + (f" · {model.note}" if model.note else "")
     if has_shapes(model):
-        out.points = fixings.find(model, job, decided(kind) if decided else ())
+        out.points = fixings.find(model, job, decided)
     return out
 
 

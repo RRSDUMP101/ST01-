@@ -42,7 +42,7 @@ class _Maker:
 # --------------------------------------------------------------------------- small parts that come again and again
 def bolt(d: float, length: float) -> np.ndarray:
     """A hexagon bolt with its nut: the underside of the head at 0, the shank down to −length."""
-    flats = {6: 10, 8: 13, 10: 16, 12: 18, 14: 21, 16: 24}.get(int(d), d * 1.5)
+    flats = {6: 10, 8: 13, 10: 17, 12: 19, 14: 22, 16: 24}.get(int(d), d * 1.5)
     r = flats / 2 / math.cos(math.pi / 6)
     head = turned([(0, 0), (0, r), (d * 0.55, r), (d * 0.62, flats / 2 * 0.95), (d * 0.62, 0)], 6)
     shank = turned([(-length, 0), (-length, d * 0.4), (d * 0.1 - length, d / 2), (0, d / 2), (0, 0)], 14)

@@ -1116,8 +1116,9 @@ def test_tab_imports_cad_on_a_worker(app, window, tmp_path, monkeypatch):
 
     tab = window.pages["install"].assembly
     for pattern in ("*.step", "*.stp", "*.igs", "*.iges", "*.obj", "*.stl"):
-        assert pattern in page.MODEL_FILTER
-    before = tab.model
+        assert pattern in page.intake.FILTER
+    before, asked = tab.model, []
+    monkeypatch.setattr(tab, "ask_whose", lambda whose, kind, file: asked.append(file) or "")  # none of the bodies RRS builds: only looked at
     path = _tray(tmp_path / "กระบะ.step")
     assert tab.import_files([str(path)]) is None and tab._cad_busy == "กระบะ.step"  # at once: the worker reads
     assert tab.model is before and "กำลังนำเข้า กระบะ.step" in tab.note.text()
@@ -1128,13 +1129,14 @@ def test_tab_imports_cad_on_a_worker(app, window, tmp_path, monkeypatch):
         time.sleep(0.005)
         ticks += 1
     _wait(app, tab)
+    assert asked == ["กระบะ.step"] and window.pages["install"].job.product == "flat_tray" and not tab.library.has("flat_tray")
     assert ticks > 3 and tab.model is not before and len(tab.model.parts) == 9 and tab.model.source == "file"
     assert tab.parts.rowCount() == 9 and tab.title.text() == "กระบะ" and "นำเข้าจาก STEP" in tab.note.text()
     assert tab.groups.count() == 3 and not tab._cad_timer.isActive()
     tab.view.resize(700, 500)
     assert not tab.view.render_image(700, 500, fit=True).isNull() and tab.view.face_total() == a3.face_count(tab.model)
     tab.go(1, animate=False)
-    assert tab.bom.rowCount() == 2 and tab.bom.item(0, 1).text() == "คานตามยาว" and tab.bom.item(0, 4).text() == "2"
+    assert tab.bom.rowCount() == 2 and tab.bom.item(0, 1).text() == "คานตามยาว" and tab.bom.item(0, 3).text() == "2"
     # a file that cannot be read: told, and the model stays
     said = []
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, text: said.append((title, text)))

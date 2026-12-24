@@ -37,6 +37,9 @@ partlist_studio = ["resources/*.png", "resources/mobile/*", "resources/mobile/*/
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# a test that hangs (a window that waits for a person) says where, and ends the run instead of holding it for hours
+faulthandler_timeout = 300
+faulthandler_exit_on_timeout = true
 
 [tool.ruff]
 line-length = 120

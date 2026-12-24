@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import gc
+import sys
 import threading
 import traceback
+from contextlib import contextmanager
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIntValidator, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QBoxLayout, QDialog,
                                QDialogButtonBox, QFrame, QGraphicsScene, QGraphicsView, QHBoxLayout, QHeaderView, QLabel,
                                QLayout, QLineEdit, QProgressBar, QPushButton, QScrollArea, QStyle, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from shiboken6 import isValid
 
 from . import theme
 
@@ -746,34 +749,76 @@ class Worker(QRunnable):
         try:
             result = self.fn(*self.args, **self.kwargs)
         except Exception as exc:  # noqa: BLE001 - reported in the UI
+            if sys.is_finalizing() or not isValid(self.signals):
+                return  # the program is being closed: nobody is there to hear it
             traceback.print_exc()
-            self.signals.failed.emit(str(exc))
+            for log in ERROR_LOGS:
+                log(traceback.format_exc())
+            self._say(self.signals.failed, "หน่วยความจำของเครื่องไม่พอ – ปิดโปรแกรมอื่นแล้วลองใหม่" if isinstance(exc, MemoryError) else str(exc) or type(exc).__name__)
         else:
-            self.signals.done.emit(result)
+            self._say(self.signals.done, result)
         finally:
             _hold_gc(False)
 
+    @staticmethod
+    def _say(signal, value) -> None:
+        try:
+            signal.emit(value)
+        except RuntimeError:  # the window it was for is gone
+            pass
 
+
+ERROR_LOGS: list = []  # who writes down what went wrong on a worker (ui.trouble)
 _ACTIVE: set[Worker] = set()
 # Python's garbage collector runs in whatever thread happens to allocate: inside a worker (reading a DXF makes
 # many objects) it could free widgets left over from the UI thread, and Qt objects freed off their thread crash
 # the program (seen in CI: a segfault "Garbage-collecting" in the DXF reader). So the UI thread collects before a
-# worker starts, and automatic collection waits while workers run (it is the same for the whole program).
-_GC = {"held": 0, "was_on": True}
+# worker starts, and automatic collection waits while workers run (it is the same for the whole program). It is the UI
+# thread that switches it on again: switched on by the worker, all that had gathered meanwhile was collected at once, in
+# the worker (the tests hung in CI, 24 Dec 2026).
+_GC = {"held": 0, "off": False}
 _GC_LOCK = threading.Lock()
+_OVER: list = []  # workers that have said their result; dropped on the UI thread when none is running
 
 
 def _hold_gc(hold: bool) -> None:
     with _GC_LOCK:
-        if hold:
-            if not _GC["held"]:
-                _GC["was_on"] = gc.isenabled()
-                gc.disable()
-            _GC["held"] += 1
-        else:
-            _GC["held"] = max(0, _GC["held"] - 1)
-            if not _GC["held"] and _GC["was_on"]:
-                gc.enable()
+        if hold and not _GC["off"] and gc.isenabled():
+            _GC["off"] = True
+            gc.disable()
+        _GC["held"] = max(0, _GC["held"] + (1 if hold else -1))
+
+
+class _Tidy(QTimer):
+    """On the UI thread: garbage is collected again as soon as no worker runs."""
+
+    def __init__(self):
+        super().__init__()
+        self.setInterval(250)
+        self.timeout.connect(self.look)
+
+    def look(self) -> None:
+        with _GC_LOCK:
+            if _GC["held"]:
+                return
+            on, _GC["off"] = _GC["off"], False
+        _OVER.clear()
+        self.stop()
+        if on:
+            gc.enable()
+
+
+_TIDY: list[_Tidy] = []
+
+
+@contextmanager
+def waiting():
+    """The pointer says 'wait' for a second or two of work that cannot be left to a worker."""
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        yield
+    finally:
+        QApplication.restoreOverrideCursor()
 
 
 def run_async(fn, on_done, on_error, *args, quiet: bool = False, **kwargs) -> None:
@@ -783,11 +828,16 @@ def run_async(fn, on_done, on_error, *args, quiet: bool = False, **kwargs) -> No
         QApplication.setOverrideCursor(Qt.BusyCursor)
     worker = Worker(fn, *args, **kwargs)
     _ACTIVE.add(worker)
+    if not _TIDY or not isValid(_TIDY[0]):
+        _TIDY[:] = [_Tidy()]
 
     def finish(callback, value):
         if not quiet:
             QApplication.restoreOverrideCursor()
+        _OVER.append(worker)  # its thread may still be on the way out: not freed there
         _ACTIVE.discard(worker)
+        if not _TIDY[0].isActive():
+            _TIDY[0].start()
         callback(value)
 
     worker.signals.done.connect(lambda r: finish(on_done, r))

@@ -1,4 +1,4 @@
-"""คู่มือติดตั้ง Ford Ranger Super Duty: ข้อมูลงาน → ผลตรวจตาม BEMM → ขั้นตอนติดตั้ง (เช็กลิสต์) → ใบขั้นตอนพิมพ์ได้."""
+"""คู่มือการประกอบและติดตั้ง: ข้อมูลงาน → ผลตรวจกับคู่มือรถ (Ford: BEMM) → ขั้นตอนติดตั้ง (เช็กลิสต์) → ใบขั้นตอนพิมพ์ได้."""
 
 from __future__ import annotations
 
@@ -7,12 +7,15 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-                               QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
+                               QFrame, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QTabWidget, QVBoxLayout,
                                QWidget)
 
 from ...core import fixings
 from ...core import install_manual as im
+from ...core.catalogue import Catalogue, is_own
+from ...core.shop_names import WRENCH
 from .. import theme
+from ..products_dialog import ProductDialog
 from ..state import AppState
 from ..widgets import PageHeader, StatusChipRow, button, fill, table
 from .assembly3d import AssemblyTab
@@ -22,7 +25,7 @@ from .z3_files import Z3Tab
 FORM = {
     "งาน & รถ": [
         ("job_no", "เลขที่งาน / SO", "text"), ("customer", "ลูกค้า", "text"), ("vin", "VIN", "text"),
-        ("cab", "รุ่นเก๋ง", "cab"), ("product", "ผลิตภัณฑ์ RRS", "product"),
+        ("cab", "รถ", "cab"), ("vehicle", "ยี่ห้อ / รุ่นรถ", "text"), ("product", "ผลิตภัณฑ์ RRS", "product"),
         ("tub_removed", "ถอดกระบะ/ไฟท้ายเดิม (Cab-Chassis)", "bool"),
         ("parking_sensors", "มีเซนเซอร์ถอย", "bool"), ("aux_battery", "ติดแบตเตอรี่สำรอง", "bool"),
     ],
@@ -68,8 +71,8 @@ FORM = {
 ONLY_FOR = {"น้ำหนัก & จุด CG": ("tray", "box", "tipper"), "การยึด": ("tray", "box", "tipper"), "กระบะดั้มพ์": ("tipper",),
             "ไฟ & เซนเซอร์ (มม.)": ("tray", "box", "tipper")}  # the kinds of product a part of the form is for; not named: all
 COMBOS = {
-    "cab": [(c.name, k) for k, c in im.CABS.items()],
-    "product": [(p.name, k) for k, p in im.PRODUCTS.items()],
+    "cab": [((f"Ford Ranger Super Duty – {c.name}" if k in im.FORD_CABS else "รถยี่ห้อ / รุ่นอื่น"), k) for k, c in im.CABS.items()],
+    "product": [],  # filled by the page: products are added while the program runs (core.catalogue)
     "bolt_size": [(s, s) for s in im.BOLT_SIZES],
     "bolt_grade": [(g, g) for g in im.BOLT_GRADES],
     "hitch": [("ไม่มี", ""), ("3.5T – ลูกบอล Ø50", "3.5T"), ("4.5T – ลูกบอล Ø70", "4.5T")],
@@ -83,6 +86,7 @@ class InstallPage(QWidget):
     def __init__(self, state: AppState, actions, parent=None):
         super().__init__(parent)
         self.state, self.actions = state, actions
+        self.catalogue = Catalogue(state.data_dir() / "products.json")
         self.job = im.InstallJob()
         self.job.apply_product()
         self.path = ""
@@ -93,8 +97,8 @@ class InstallPage(QWidget):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 24, 18)
-        head = PageHeader("คู่มือการประกอบและติดตั้ง – Ford Ranger Super Duty",
-                          f"กระบะดั้มพ์ / พื้นเรียบ / ตู้ทึบ / หางลาก: ตรวจตาม {im.BEMM_DOC} ประกอบทีละขั้นด้วยภาพ 3 มิติ และบันทึกค่าที่วัด")
+        head = PageHeader("คู่มือการประกอบและติดตั้ง",
+                          "กระบะดั้มพ์ / พื้นเรียบ / ตู้ทึบ / หางลาก / สินค้าใหม่ บนรถทุกยี่ห้อ: ประกอบทีละขั้นด้วยภาพ 3 มิติ ตรวจกับคู่มือรถ และบันทึกค่าที่วัด")
         for text, slot, kind, tip in (
                 ("งานใหม่", self.new_job, "", "เริ่มงานติดตั้งคันใหม่"),
                 ("เปิด…", self.open_job, "", "เปิดไฟล์งานติดตั้ง (.rrsinst)"),
@@ -118,9 +122,9 @@ class InstallPage(QWidget):
         form.setWidget(self._form_tab())
         self.form_scroll = form
         self.tabs.addTab(form, "ข้อมูลงาน")
-        self.tabs.addTab(self._findings_tab(), "ผลตรวจ BEMM")
+        self.tabs.addTab(self._findings_tab(), "ผลตรวจรถ")
         self.tabs.addTab(self._steps_tab(), "ขั้นตอนติดตั้ง")
-        self.assembly = AssemblyTab(state, lambda: self.job)
+        self.assembly = AssemblyTab(state, lambda: self.job, products=self.catalogue)
         self.tabs.addTab(self.assembly, "ประกอบ 3D")
         self.z3 = Z3Tab(state)
         self.tabs.addTab(self.z3, "ไฟล์ ZW3D")
@@ -128,6 +132,7 @@ class InstallPage(QWidget):
         lay.addWidget(self.tabs, 1)
         self.tabs.setCornerWidget(self._status_strip(), Qt.TopRightCorner)
         self.assembly.product_wanted.connect(self._set_product)
+        self.assembly.products_changed.connect(self._fill_products)
         self.assembly.progressed.connect(self._show_status)
         self.load_job(self.job)
 
@@ -138,7 +143,7 @@ class InstallPage(QWidget):
         row.setContentsMargins(0, 0, 0, 4)
         row.setSpacing(6)
         self.status: dict[str, QPushButton] = {}
-        for key, tip in (("bemm", "ผลตรวจตามคู่มือ Ford – คลิกเพื่อดูทุกข้อ"), ("steps", "ขั้นตอนติดตั้งบนรถที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำต่อ"),
+        for key, tip in (("bemm", "ผลตรวจตามคู่มือผู้ผลิตรถ – คลิกเพื่อดูทุกข้อ"), ("steps", "ขั้นตอนติดตั้งบนรถที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำต่อ"),
                          ("asm", "ขั้นประกอบ 3 มิติที่ติ๊กเสร็จแล้ว – คลิกเพื่อทำขั้นถัดไป"),
                          ("points", "จุดยึดที่ RRS ยืนยันขนาดน็อต โบลต์ สกรูแล้ว – คลิกเพื่อไปที่จุดแรกที่ยังรอยืนยัน")):
             b = QPushButton()
@@ -162,7 +167,7 @@ class InstallPage(QWidget):
         fail, warn = counts[im.FAIL], counts[im.WARN]
         green, amber, red, grey = ("#E2F3E5", "#1E7B34"), ("#FFF1DC", "#A85B00"), ("#FBE3E1", "#B4231B"), ("#E9EDF2", "#4B5A6B")
         for key, text, (back, ink) in (
-                ("bemm", f"BEMM ✖ ไม่ผ่าน {fail}" if fail else f"BEMM ✔ · ตรวจเพิ่ม {warn}" if warn else "BEMM ✔ ผ่านครบ", red if fail else amber if warn else green),
+                ("bemm", f"คู่มือผู้ผลิตรถ · ตรวจ {warn}" if not self.job.is_ford else f"BEMM ✖ ไม่ผ่าน {fail}" if fail else f"BEMM ✔ · ตรวจเพิ่ม {warn}" if warn else "BEMM ✔ ผ่านครบ", red if fail else amber if warn else green),
                 ("steps", f"ติดตั้ง {done}/{total}", green if done == total else amber if done else grey),
                 ("asm", f"ประกอบ 3D {made}/{steps}" if steps else "ประกอบ 3D", green if steps and made == steps else amber if made else grey),
                 ("points", f"จุดยึดยืนยัน {sure:,}/{len(points):,}", green if points and sure == len(points) else amber)):
@@ -190,6 +195,42 @@ class InstallPage(QWidget):
             self.tabs.setCurrentWidget(self.assembly)
             self.assembly.go_on(points=what == "points")
 
+    def take_files(self, paths: list[str]) -> None:
+        """3D files that were dropped on the window."""
+        self.window().go("install") if hasattr(self.window(), "go") else None
+        self.tabs.setCurrentWidget(self.assembly)
+        self.assembly.import_files(paths)
+
+    # ---- products
+    def _fill_products(self) -> None:
+        """The list of products as it is now; the one that is chosen stays."""
+        box = self.inputs["product"]
+        box.blockSignals(True)
+        box.clear()
+        for key, p in im.PRODUCTS.items():
+            box.addItem(("＊ " if is_own(key) else "") + p.name, key)
+        box.setCurrentIndex(max(0, box.findData(self.job.product)))
+        box.blockSignals(False)
+
+    def edit_product(self, new: bool = False) -> bool:
+        """A product is added, changed or taken away."""
+        now = self.job.product
+        window = ProductDialog(self.window(), self.catalogue, None if new else self.job.product_spec, None if new else self.assembly.shown_model())
+        if window.exec() != ProductDialog.Accepted:
+            return False
+        if window.gone:
+            for key in (now, f"{now}~1"):
+                self.assembly.library.remove(key)
+            self.assembly.forget(now)
+            self.job.product = next(iter(im.PRODUCTS))
+        elif window.saved is not None:
+            self.job.product = window.saved.key
+        self._fill_products()
+        self._set_product(self.job.product)
+        self.state.notify("ลบผลิตภัณฑ์แล้ว" if window.gone else f"บันทึก “{self.job.product_spec.name}” แล้ว"
+                          + (" – นำเข้าไฟล์ CAD ในแท็บ ประกอบ 3D เพื่อเก็บเป็นแบบประจำ" if new else ""))
+        return True
+
     def _set_product(self, product: str) -> None:
         self.inputs["product"].setCurrentIndex(self.inputs["product"].findData(product))
         self.apply_product()
@@ -198,9 +239,9 @@ class InstallPage(QWidget):
         """Only what this product asks for: a trailer has no hoist and no mounts on the chassis."""
         kind = self.job.product_spec.kind
         shown = [box for title, box in self.boxes.items() if kind in ONLY_FOR.get(title, (kind,))]
-        if shown == self._boxes_shown:
+        if (shown, self.job.is_ford) == self._boxes_shown:
             return
-        self._boxes_shown = shown
+        self._boxes_shown = shown, self.job.is_ford
         for box in self.boxes.values():
             self.form_grid.removeWidget(box)
             box.setVisible(box in shown)
@@ -209,9 +250,11 @@ class InstallPage(QWidget):
         for name in ("cab_gap", "cab_top_gap", "tub_removed"):
             widget = self.inputs[name]
             form = widget.parentWidget().layout()
-            form.setRowVisible(widget, kind != "trailer")
+            form.setRowVisible(widget, kind != "trailer" and (self.job.is_ford or name != "tub_removed"))
+        for name, on in (("vehicle", not self.job.is_ford), ("parking_sensors", self.job.is_ford)):
+            self.inputs[name].parentWidget().layout().setRowVisible(self.inputs[name], on)
 
-    _boxes_shown: list | None = None
+    _boxes_shown: tuple | None = None
     _titles: list = []
 
     # ---- tabs -------------------------------------------------------------
@@ -230,13 +273,30 @@ class InstallPage(QWidget):
                 name, label, kind = entry[:3]
                 widget = self._input(kind, entry[3] if len(entry) > 3 else None)
                 self.inputs[name] = widget
-                form.addRow(label, widget)
+                form.addRow(label, self._with_buttons(widget) if name == "product" else widget)
             if title == "งาน & รถ":
                 std = button("ใช้ขนาดมาตรฐานของผลิตภัณฑ์", tooltip="ใส่ ยาว/กว้าง/สูง ตามแบบ RRS ของผลิตภัณฑ์ที่เลือก")
                 std.clicked.connect(self.apply_product)
                 form.addRow("", std)
             grid.addWidget(box, n // 2, n % 2)
             self.boxes[title] = box
+        return w
+
+    def _with_buttons(self, box: QComboBox) -> QWidget:
+        """The list of products, and beside it what adds one and what changes one."""
+        self._fill_products()
+        box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        box.setMinimumContentsLength(18)
+        w = QWidget()
+        row = QHBoxLayout(w)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(box, 1)
+        for text, new, tip in (("＋ สินค้าใหม่", True, "เพิ่มผลิตภัณฑ์แบบใหม่ของ RRS: ชื่อ ชนิด ขนาด – แล้วนำเข้าไฟล์ CAD เป็นแบบประจำของสินค้านั้น"),
+                               ("แก้ไข…", False, "แก้ชื่อ ขนาด น้ำหนัก ของผลิตภัณฑ์ที่เลือก หรือลบสินค้าที่เพิ่มเอง")):
+            b = button(text, tooltip=tip)
+            b.clicked.connect(lambda _c=False, n=new: self.edit_product(n))
+            row.addWidget(b)
         return w
 
     def _input(self, kind: str, rng) -> QWidget:
@@ -303,14 +363,14 @@ class InstallPage(QWidget):
                 ("รูเจาะแชสซีสูงสุด", f"Ø {v.max_frame_hole} มม."), ("น็อตล้อ", f"{v.wheel_nut_torque} Nm (ขันแบบดาว)"),
                 ("เครื่องยนต์", v.engine)]
         spec += [(f"{c.name}: แชสซีหลังเก๋ง / ยาวพื้นสูงสุด / กว้างสูงสุด",
-                  f"{c.frame_behind_cab} / {c.max_load_length} / {c.max_body_width} มม.") for c in im.CABS.values()]
+                  f"{c.frame_behind_cab} / {c.max_load_length} / {c.max_body_width} มม.") for k, c in im.CABS.items() if k in im.FORD_CABS]
         t1 = table(["รายการ", "ค่า (BEMM)"], [380, 260])
         fill(t1, [list(x) for x in spec])
-        t2 = table(["ขนาด", "เกรด 8.8 (Nm)", "เกรด 10.9 (Nm)"], [60, 110, 110])
-        fill(t2, [[s, f"{g['8.8'][1]:g}–{g['8.8'][0]:g}", f"{g['10.9'][1]:g}–{g['10.9'][0]:g}"] for s, g in im.TORQUE.items()])
+        t2 = table(["ขนาด", "ช่างเรียก", "เกรด 8.8 (Nm)", "เกรด 10.9 (Nm)"], [56, 86, 110, 110])
+        fill(t2, [[s, f"เบอร์ {WRENCH[s]}" if WRENCH.get(s) else "–", f"{g['8.8'][1]:g}–{g['8.8'][0]:g}", f"{g['10.9'][1]:g}–{g['10.9'][0]:g}"] for s, g in im.TORQUE.items()])
         t3 = table(["สัญญาณ", "สาย", "สูงสุด", "ตำแหน่ง", "BEMM"], [260, 230, 120, 230, 100])
         fill(t3, [list(x) for x in im.WIRES])
-        for title, t, pos in (("ข้อมูลรถ", t1, (0, 0, 1, 1)), ("แรงขันแนะนำ (1.12)", t2, (0, 1, 1, 1)),
+        for title, t, pos in (("ข้อมูลรถ Ford Ranger Super Duty", t1, (0, 0, 1, 1)), ("แรงขันแนะนำ (1.12)", t2, (0, 1, 1, 1)),
                               ("สายสัญญาณสำหรับผู้ติดตั้ง (4.x)", t3, (1, 0, 1, 2))):
             box = QGroupBox(title)
             QVBoxLayout(box).addWidget(t)
@@ -326,7 +386,8 @@ class InstallPage(QWidget):
         for name, w in self.inputs.items():
             value = getattr(job, name)
             if isinstance(w, QLineEdit):
-                w.setText(str(value))
+                if w.text() != str(value):  # the cursor stays where somebody types
+                    w.setText(str(value))
             elif isinstance(w, QCheckBox):
                 w.setChecked(bool(value))
             elif isinstance(w, QComboBox):
@@ -366,7 +427,11 @@ class InstallPage(QWidget):
         self.ftable.resizeRowsToContents()
         self.chips.set_counts(counts)
         fails = [f for f in self.findings if f.status == im.FAIL]
-        if fails:
+        if not self.job.is_ford:
+            self.verdict.setText(f"ℹ  {self.job.vehicle_name}: ยังไม่มีเกณฑ์ของรถรุ่นนี้ในโปรแกรม จึงไม่ตัดสินผ่าน/ไม่ผ่าน – ตรวจ {counts[im.WARN]} ข้อกับคู่มือผู้ผลิตรถ · "
+                                 f"{self.job.product_spec.name}")
+            self.verdict.setStyleSheet(f"color:{theme.status_color(im.WARN).name()}; font-weight:bold;")
+        elif fails:
             self.verdict.setText("❌  ไม่ผ่านตาม BEMM: " + " · ".join(f"{f.text.split(' – ')[0]} ({f.value} / {f.limit})"
                                                                 for f in fails[:4]))
             self.verdict.setStyleSheet(f"color:{theme.status_color(im.FAIL).name()}; font-weight:bold;")
@@ -418,7 +483,7 @@ class InstallPage(QWidget):
         t.blockSignals(False)
         t.resizeRowsToContents()
         done, total = im.progress(self.job)
-        self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.cab_spec.name}")
+        self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.vehicle_name}")
 
     def _step_clicked(self, row: int, column: int) -> None:
         """'▶ ขั้น 7': the picture of this step of the installation."""
@@ -451,12 +516,12 @@ class InstallPage(QWidget):
         self._paint_state(r, s)
         self.stable.blockSignals(False)
         done, total = im.progress(self.job)
-        self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.cab_spec.name}")
+        self.progress.setText(f"ทำแล้ว {done} / {total} ขั้นตอน · {self.job.product_spec.name} บน {self.job.vehicle_name}")
         self._show_status()
 
     # ---- files ------------------------------------------------------------
     def new_job(self) -> None:
-        job = im.InstallJob(cab=self.job.cab, product=self.job.product)
+        job = im.InstallJob(cab=self.job.cab, vehicle=self.job.vehicle, product=self.job.product)
         job.apply_product()
         self.path = ""
         self.load_job(job)
@@ -466,8 +531,15 @@ class InstallPage(QWidget):
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "เปิดงานติดตั้ง", "", "งานติดตั้ง (*.rrsinst *.json)")
         if path:
+            try:
+                job, product = im.InstallJob.load(path), im.product_in(path)
+                if product and self.catalogue.take(product):  # made on another computer
+                    self._fill_products()
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                QMessageBox.warning(self, "เปิดงานติดตั้ง", f"อ่าน {Path(path).name} ไม่ได้ – ไฟล์เสียหรือไม่ใช่งานติดตั้งของโปรแกรมนี้\n\n{e}")
+                return
             self.path = path
-            self.load_job(im.InstallJob.load(path))
+            self.load_job(job)
             self.state.notify(f"เปิด {Path(path).name} แล้ว")
 
     def save_job(self, path: str = "") -> None:
@@ -475,7 +547,11 @@ class InstallPage(QWidget):
         name = f"{self.job.job_no or 'งานติดตั้ง'}.rrsinst"
         path = path or self.actions.save_path("บันทึกงานติดตั้ง", name, "งานติดตั้ง (*.rrsinst)")
         if path:
-            self.job.save(path)
+            try:
+                self.job.save(path)
+            except OSError as e:
+                QMessageBox.warning(self, "บันทึกงานติดตั้ง", f"บันทึก {Path(path).name} ไม่ได้ – ตรวจที่ว่างและสิทธิ์เขียนของโฟลเดอร์\n\n{e}")
+                return
             self.path = path
             self.state.notify(f"บันทึก {Path(path).name} แล้ว")
 
@@ -483,15 +559,20 @@ class InstallPage(QWidget):
         self.read_form()
         doc_html = im.render_html(self.job, self.findings)
         if not path:
-            stem = f"ใบขั้นตอนติดตั้ง_{self.job.job_no or 'Ford'}"
+            stem = f"ใบขั้นตอนติดตั้ง_{self.job.job_no or 'งานใหม่'}"
             path = self.actions.save_path("ใบขั้นตอนติดตั้ง", f"{stem}.{fmt}",
                                           "PDF (*.pdf);;HTML (*.html)" if fmt == "pdf" else "HTML (*.html)")
         if not path:
             return ""
-        if path.lower().endswith(".html"):
-            Path(path).write_text(doc_html, encoding="utf-8")
-        else:
-            write_pdf(path, doc_html)
+        try:
+            if path.lower().endswith(".html"):
+                Path(path).write_text(doc_html, encoding="utf-8")
+            else:
+                open(path, "ab").close()  # still open in a reader: Qt would write nothing and say nothing
+                write_pdf(path, doc_html)
+        except OSError as e:
+            QMessageBox.warning(self, "ใบขั้นตอนติดตั้ง", f"บันทึก {Path(path).name} ไม่ได้ – ถ้าเปิดไฟล์นี้อยู่ให้ปิดก่อน\n\n{e}")
+            return ""
         self.state.notify(f"บันทึก {Path(path).name} แล้ว")
         return path
 

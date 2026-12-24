@@ -16,7 +16,7 @@ from PySide6.QtCore import QMarginsF, QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPageLayout, QPageSize, QPainter, QPdfWriter, QPen, QPixmap
 
 from ..core import assembly3d as a3
-from ..core import fixings, pictures, places
+from ..core import fixings, pictures, places, shop_names
 from . import theme
 from .studio_view import Darkroom, map_picture, picture
 from .zooms import Zooms, signature
@@ -344,7 +344,7 @@ def _cover(b: _Book, m: Manual) -> None:
     b.write("RRS", LEFT, 90, 900, 64, True, QColor("#F28C28"))
     b.write("คู่มือการประกอบและติดตั้ง", LEFT, 185, RIGHT - LEFT, 96, True, QColor(Qt.white))
     b.write(m.product, LEFT, 330, RIGHT - LEFT, 52, True, QColor(Qt.white))
-    b.write(f"บน Ford Ranger Super Duty · {m.vehicle}", LEFT, 415, RIGHT - LEFT, 38, False, QColor("#C7D6E8"))
+    b.write(f"บน {m.vehicle or 'Ford Ranger Super Duty'}", LEFT, 415, RIGHT - LEFT, 38, False, QColor("#C7D6E8"))
     if m.cover is not None and not m.cover.isNull():
         b.picture(m.cover, 0, 560, WIDTH, WIDTH * m.cover.height() / m.cover.width())
         b.y = 560 + WIDTH * m.cover.height() / m.cover.width() + 60
@@ -401,18 +401,23 @@ def _to_fetch(b: _Book, m: Manual) -> None:
         half = -(-len(names) // 2)
         rows = [[False, names[i], _steps(tools[names[i]]), *( [False, names[i + half], _steps(tools[names[i + half]])] if i + half < len(names) else ["", "", ""])] for i in range(half)]
         b.table([("", 0.6, "c"), ("เครื่องมือ", 4, "l"), ("ใช้ในขั้น", 2.4, "l")] * 2, rows)
+    spanners = shop_names.tools_text(m.model.parts)
+    if spanners:
+        b.paragraph(f"ประแจและแอลที่น็อตในเล่มนี้ใช้: {spanners}", 34, True, NAVY)
     bolts: dict[tuple, list[int]] = {}
+    called: dict[tuple, str] = {}
     for fix, ps in fixings.lines(m.model):
         key = (fix["kind"], fix["size"], fix["length"], fix.get("grade", ""))
         got = bolts.setdefault(key, [0, 0])
+        called[key] = shop_names.call_of(ps[0])
         got[0] += len(ps)
         got[1] += len(ps) if fix["confirmed"] else 0
     if bolts:
         b.heading("น็อต โบลต์ สกรู ที่ต้องเบิกทั้งคัน")
         order = sorted(bolts, key=lambda k: (fixings.KINDS.index(k[0]) if k[0] in fixings.KINDS else 9, float(k[1].strip("MØ") or 0), k[2]))
         washers = {"โบลต์": "แหวน 2 + น็อตล็อก 1 ต่อจุด", fixings.SUNK: "แหวน 1 + น็อตล็อก 1 ต่อจุด"}
-        b.table([("เบิกแล้ว", 1.1, "c"), ("รายการ", 4, "l"), ("เกรด", 1, "c"), ("จำนวน", 1.2, "c"), ("ใช้คู่กับ", 3.6, "l"), ("สถานะ", 2, "c")],
-                [[False, f"{k[0]} {k[1]}×{k[2]}", k[3] or "–", f"{bolts[k][0]:,}", washers.get(k[0], "–"),
+        b.table([("เบิกแล้ว", 1.1, "c"), ("รายการ", 2.7, "l"), ("ช่างเรียก", 4.4, "l"), ("เกรด", 0.9, "c"), ("จำนวน", 1.1, "c"), ("ใช้คู่กับ", 3.4, "l"), ("สถานะ", 1.5, "c")],
+                [[False, f"{k[0]} {k[1]}×{k[2]}", called[k] or "–", k[3] or "–", f"{bolts[k][0]:,}", washers.get(k[0], "–"),
                   (fixings.CONFIRMED, GREEN) if bolts[k][1] == bolts[k][0] else (fixings.WAITING if not bolts[k][1] else f"ยืนยัน {bolts[k][1]}/{bolts[k][0]}", AMBER)] for k in order])
     items = [(n, i) for n, s in enumerate(m.model.steps, 1) for i in s.items]
     if items:
@@ -438,7 +443,7 @@ def _step(b: _Book, m: Manual, n: int) -> None:
         b.y += high + 24
     if s.detail:
         b.paragraph(s.detail, 36)
-    facts = [(what, text, colour) for what, text, colour in (("แรงขัน", s.torque, NAVY), ("เครื่องมือ", s.tools, INK), ("จุดตรวจ", s.check, INK),
+    facts = [(what, text, colour) for what, text, colour in (("แรงขัน", s.torque, NAVY), ("เครื่องมือ", s.tools, INK), ("เบอร์ประแจ", shop_names.tools_text(model.parts_of_step(n)), INK), ("จุดตรวจ", s.check, INK),
                                                              ("ระวัง", s.warning, RED), ("อ้างอิง", f"Ford BEMM {s.ref}" if s.ref else "", GREY)) if text]
     if facts:
         highs = [b.high(text, RIGHT - LEFT - 260, 33, what in ("แรงขัน", "ระวัง")) + 12 for what, text, _c in facts]
@@ -489,7 +494,7 @@ PART_COLUMNS = [("#", 0.8, "c"), ("ชิ้นส่วน", 6, "l"), ("ขน�
 
 
 def _row(x) -> list:
-    return [str(x.no), x.name, x.size, x.part_no, str(x.qty)]
+    return [str(x.no), x.name + (f"\nช่างเรียก: {x.call}" if x.call else ""), x.size, x.part_no, str(x.qty)]
 
 
 def _parts(b: _Book, lines: list, s: a3.Step) -> None:
@@ -515,6 +520,7 @@ def _points(b: _Book, m: Manual, n: int) -> None:
         point = m.model.part(card.ids[0])
         fix, no = point.fix, plan.no_of.get(point.id) if plan else m.model.bom_no(point)
         first = f"{no}.  {first}" if no else first  # the number it has in the picture of the step
+        rest = "\n".join(x for x in (f"ช่างเรียก: {card.call}" if card.call else "", rest) if x)
         top = wide * 0.62 if zoom is not None and not zoom.isNull() else 0.0
         beside = 0.36 * wide if top and small is not None and not small.isNull() else 0.0
         words = wide - 32 - (beside + 14 if beside else 0)

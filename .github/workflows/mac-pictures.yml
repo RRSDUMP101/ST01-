@@ -1,0 +1,28 @@
+name: mac-pictures
+
+# The store pages as a Mac shows them (fonts, buttons, cards), with the made-up data of tools/mobile_demo.py.
+# Runs when this file or the tool that takes the pictures is changed, and by hand.
+on:
+  push:
+    paths: [".github/workflows/mac-pictures.yml", "tools/store_shots.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pictures:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sh scripts/macos_deps.sh
+      - run: python tools/store_shots.py mac-pictures --new-store
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-pictures
+          path: mac-pictures
+          retention-days: 7

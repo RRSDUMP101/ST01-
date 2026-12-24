@@ -24,6 +24,13 @@ HINTS = {
     "used": "เรียงจากของที่ถูกเบิกหรือขายบ่อยที่สุดใน 12 เดือน (นับจากยอดที่ลดในแต่ละเดือน) – วางไว้ใกล้มือ และตั้ง Min ให้พอ",
     "month": "ยอดของเดือนคือ รับ ลบ เบิก ของแต่ละรายการ – รายการที่รับและเบิกเท่ากันในเดือนเดียวจะไม่ขึ้น",
 }
+NOTHING = {  # why a list is empty, and what fills it
+    "used": "ยังไม่มีการเบิกให้นับ – ตั้งโฟลเดอร์ข้อมูล Express หรือบันทึกใบเบิกในโปรแกรม แล้วรายการนี้จะขึ้นเอง",
+    "still": "ยังไม่มีรายการที่รู้ว่าไม่เคลื่อนไหว – ตั้งโฟลเดอร์ข้อมูล Express เพื่อเห็นวันที่เคลื่อนไหวย้อนหลัง",
+    "month": "เดือนนี้ไม่มีรายการที่ยอดเปลี่ยน",
+    "minus": "ไม่มียอดติดลบ",
+    "stock": "ยังไม่มีสต็อก – นำเข้าไฟล์สต็อกที่หน้า สโตร์ / พร้อมประกอบ",
+}
 NEVER = "ไม่เคยมีใบรับเข้าเลย เช่น สินค้าสำเร็จรูปที่ผลิตแล้วขาย – การนับไม่ช่วยให้ยอดถูก ต้องทำใบรับเข้าก่อนขาย"
 
 
@@ -34,10 +41,13 @@ class BoardPage(QWidget):
         self.rows: list[dict] = []
         self.data: dict = {}
         self._stale = True
+        self._asked = False  # somebody chose a list: it stays, also when it is empty
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(12)
         header = PageHeader("แดชบอร์ดสโตร์", "ภาพรวมของในสโตร์ – แตะตัวเลขหรือแท่งกราฟ เพื่อดูรายการที่อยู่เบื้องหลังด้านล่าง")
+        self.cards_btn = header.add_action(button("▦  ดูสต็อกเป็นการ์ด ›", "primary", "ทุกรายการพร้อมรูปชิ้นงาน ยอดใช้ได้ ช่องเก็บ และปุ่มเบิก / รับ / นับ"))
+        self.cards_btn.clicked.connect(lambda: self.open_cards())
         again = header.add_action(button("อ่านใหม่", tooltip="อ่านข้อมูลจาก Express อีกครั้งเดี๋ยวนี้ (ปกติโปรแกรมอ่านเองทุก 5 นาที)"))
         again.clicked.connect(lambda: self.feed.refresh(True))
         self.folder_btn = header.add_action(button("ตั้งโฟลเดอร์ข้อมูล Express…", tooltip="โฟลเดอร์ข้อมูลบริษัทใน Express (มี ISINFO.DBF)"))
@@ -116,7 +126,7 @@ class BoardPage(QWidget):
         lay.addWidget(self.hint)
         self.table = table(BOARD_HEADERS["stock"], WIDTHS["stock"])
         self.table.setMinimumHeight(220)
-        empty_hint(self.table, lambda: "ไม่พบรายการที่ตรงกับการค้นหา" if self.find.text().strip() else "ไม่มีรายการในกลุ่มนี้")
+        empty_hint(self.table, lambda: "ไม่พบรายการที่ตรงกับการค้นหา" if self.find.text().strip() else NOTHING[self.kind.currentData()])
         self.table.itemSelectionChanged.connect(self._buttons)
         self.table.doubleClicked.connect(lambda _i: self.open_item())
         lay.addWidget(self.table, 1)
@@ -182,6 +192,8 @@ class BoardPage(QWidget):
         self.month_chart.set_rows([(m["month"], m["label"], m["title"], m["plus"], m["less"]) for m in self.data["months"]])
         self.month_chart.setVisible(self.data["moved"])
         self.no_moves.setVisible(not self.data["moved"])
+        if not self._asked:  # a store without a single issue yet starts with what it has, not with an empty list
+            self._set_kind("used" if self.data["used"] else "stock")
         self._fill()
 
     def open_tile(self, key: str) -> None:
@@ -197,11 +209,9 @@ class BoardPage(QWidget):
 
     # ---- the list ----------------------------------------------------------------------------------------------------
     def show_list(self, kind: str, which: str = "") -> None:
+        self._asked = True
         self.find.clear()
-        self.kind.blockSignals(True)
-        self.kind.setCurrentIndex(self.kind.findData(kind))
-        self.kind.blockSignals(False)
-        self._set_which(which)
+        self._set_kind(kind, which)
         self._fill()
         area = self.parent()
         while area is not None and not isinstance(area, QScrollArea):
@@ -209,7 +219,16 @@ class BoardPage(QWidget):
         if area is not None:  # a small screen: the list is below the edge
             QTimer.singleShot(60, lambda: area.ensureWidgetVisible(self.table, 0, 60))
 
+    def _set_kind(self, kind: str, which: str = "") -> None:
+        if not which and self.kind.currentData() == kind and not self._asked:
+            return
+        self.kind.blockSignals(True)
+        self.kind.setCurrentIndex(self.kind.findData(kind))
+        self.kind.blockSignals(False)
+        self._set_which(which)
+
     def _kind_chosen(self) -> None:
+        self._asked = True
         self._set_which()
         self._fill()
 
@@ -239,7 +258,8 @@ class BoardPage(QWidget):
         self.still_chart.set_chosen(which if kind == "still" else "")
         self.month_chart.set_chosen(which if kind == "month" else "")
         self.count.setText(f"{board_title(kind, which)} ({len(self.rows):,})")
-        self.hint.setText(NEVER if (kind, which) == ("minus", "never") else HINTS[kind])
+        self.hint.setText((NEVER if (kind, which) == ("minus", "never") else HINTS[kind])
+                          + (" · ดับเบิลคลิกแถวเพื่อเปิดเป็นการ์ดพร้อมรูป" if self.rows else ""))
         heads = BOARD_HEADERS[kind]
         if [self.table.horizontalHeaderItem(i).text() for i in range(self.table.columnCount())] != heads:
             self.table.setRowCount(0)
@@ -261,14 +281,22 @@ class BoardPage(QWidget):
 
     def _buttons(self) -> None:
         r = self.selected()
-        self.open_btn.setEnabled(r is not None and r["known"])
+        self.open_btn.setText("ดูในสต็อก ›" if r is not None else "ดูสต็อกทั้งหมด ›")
+        self.open_btn.setEnabled(r is None or r["known"])
         self.not_here.setVisible(r is not None and not r["known"])
 
     def open_item(self) -> None:
         r = self.selected()
-        if r is not None and r["known"]:
+        if r is None:
+            self.open_cards()
+        elif r["known"]:
             self.actions.go("stock")
             self.pages["stock"].show_item(r["code"] or r["name"])
+
+    def open_cards(self) -> None:
+        """The whole stock with its pictures, whatever is chosen here."""
+        self.actions.go("stock")
+        self.pages["stock"].show_cards()
 
     def export(self) -> None:
         kind, which = self.kind.currentData(), self.which.currentData() or ""

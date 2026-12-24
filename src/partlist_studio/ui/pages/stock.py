@@ -344,6 +344,13 @@ class StockPage(QWidget):
         if self.panel is not None and self.is_cards():
             self.panel.show_item(index.data(StockTableModel.ITEM) if index.isValid() else None)
 
+    def show_cards(self) -> None:
+        """Every item of the stock, as cards (the dashboard)."""
+        self.tabs.setCurrentIndex(0)
+        self.show_what.setCurrentIndex(0)
+        self.stock_search.clear()
+        self.show_as(CARDS, save=False)
+
     def show_item(self, code: str) -> None:
         """This item, as a card (the dashboard, the assistant)."""
         self.tabs.setCurrentIndex(0)

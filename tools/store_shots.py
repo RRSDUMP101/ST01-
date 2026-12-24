@@ -1,6 +1,6 @@
 """Pictures of the store pages for the docs, on the made-up store of tools/mobile_demo.py:
 
-    QT_QPA_PLATFORM=offscreen python tools/store_shots.py [folder]
+    QT_QPA_PLATFORM=offscreen python tools/store_shots.py [folder] [--new-store]
 """
 
 from __future__ import annotations
@@ -77,12 +77,16 @@ def main() -> int:
     stock.tabs.setCurrentIndex(0)
     stock.show_as("cards", save=False)
     stock.cards.setCurrentIndex(stock.stock_proxy.index(6, 0))
-    w.grab()  # asks for the pictures of what is on the screen; the simulated ones are drawn in the background
-    end, still_for = time.time() + 60, 0
-    while time.time() < end and still_for < 25:
-        app.processEvents()
-        time.sleep(0.02)
-        still_for = 0 if stock.pictures.busy else still_for + 1
+
+    def drawn() -> None:
+        w.grab()  # asks for the pictures of what is on the screen; the simulated ones are drawn in the background
+        end, still_for = time.time() + 60, 0
+        while time.time() < end and still_for < 25:
+            app.processEvents()
+            time.sleep(0.02)
+            still_for = 0 if stock.pictures.busy else still_for + 1
+
+    drawn()
     shot(w, "24_store_cards.png")
     dlg = stock.panel.enlarge()
     end = time.time() + 20
@@ -96,6 +100,14 @@ def main() -> int:
     dlg.close()
     w.go("board")
     shot(w, "23_store_board.png")
+    if "--new-store" in sys.argv:  # a PC without the folder of Express and without a single issue
+        state.move_data, state.ledger.docs, state.ledger.movements = None, [], []
+        w.mobile_hub.service.bump()
+        w.pages["board"].refresh()
+        shot(w, "23b_store_board_new.png")
+        w.pages["board"].cards_btn.click()
+        drawn()
+        shot(w, "23c_store_board_cards.png")
     state.dirty = False
     w.close()
     state.settings.q.clear()

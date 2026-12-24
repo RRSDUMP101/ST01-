@@ -212,6 +212,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{
     background: white; border: 1px solid {BORDER}; border-radius: 6px; padding: 5px 8px;
 }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox::down-arrow {{ image: url("{_RES}/spin_down.png"); width: 9px; height: 6px; }}
+QComboBox::down-arrow:disabled {{ image: url("{_RES}/spin_down_off.png"); }}
 QAbstractSpinBox {{ padding-right: 22px; }}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ subcontrol-origin: border; width: 20px;
     border: none; border-left: 1px solid {BORDER}; background: #F7F9FC; }}

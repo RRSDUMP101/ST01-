@@ -90,6 +90,38 @@ def test_every_number_opens_its_list(window, app):
     assert window.state.settings.get("stock/view", "table") == "table"  # opened once as a card: the choice of the person stays
 
 
+def test_a_store_without_movements_starts_with_its_stock_and_leads_to_the_cards(window, app):
+    """A PC without the folder of Express and without a single issue: the list was empty and nothing could be opened."""
+    state, page, stock = window.state, window.pages["board"], window.pages["stock"]
+    with_moves, state.move_data = state.move_data, None
+    docs, state.ledger.docs = state.ledger.docs, []
+    moves, state.ledger.movements = state.ledger.movements, []
+    state.orders_changed.emit()
+    window.mobile_hub.service.bump()
+    window.go("board")
+    page.refresh()
+    assert not page.data["used"] and page.kind.currentData() == "stock" and page.table.rowCount() > 0
+    assert page.selected() is not None and page.open_btn.isEnabled() and "ดับเบิลคลิก" in page.hint.text()
+    # chosen by hand it stays, says why it is empty, and still leads on
+    page.kind.setCurrentIndex(page.kind.findData("used"))
+    page.refresh()
+    assert page.kind.currentData() == "used" and page.table.rowCount() == 0 and "Express" in page.table._empty_hint.text()
+    assert page.open_btn.isEnabled() and page.open_btn.text() == "ดูสต็อกทั้งหมด ›"
+    stock.stock_search.setText("ปะกับ")
+    page.open_btn.click()
+    assert window.current_page() == "stock" and stock.is_cards() and not stock.stock_search.text()
+    assert stock.stock_proxy.rowCount() == len(state.stock.items) and stock.panel.item is not None
+    window.go("board")
+    page.cards_btn.click()
+    assert window.current_page() == "stock" and stock.is_cards() and state.settings.get("stock/view", "table") == "table"
+    # the first list of a store that has issues is what is used often
+    state.move_data, state.ledger.docs, state.ledger.movements = with_moves, docs, moves
+    page._asked = False
+    window.mobile_hub.service.bump()
+    page.refresh()
+    assert page.kind.currentData() == "used" and page.table.rowCount() > 0
+
+
 def test_the_other_tiles_lead_to_the_work(window):
     window.go("board")
     page = window.pages["board"]

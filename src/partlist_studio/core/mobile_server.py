@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from .. import __version__
 from . import certs
 from .digits import arabic, load_json
 from .mobile import MobileError, MobileService, lan_addresses
@@ -211,13 +212,17 @@ class MobileServer:
         """Changes when any file of the app changes: the phones' service worker then takes the new files."""
         now = time.monotonic()
         if now - getattr(self, "_build_at", -99) > 5:
-            parts = []
+            import hashlib
+
+            # what is in the files, not their times: the portable program unpacks them again at every start
+            parts, seen = [], self.__dict__.setdefault("_file_ids", {})
             for file in sorted(self.static_dir.rglob("*")):
                 if file.is_file():
                     st = file.stat()
-                    parts.append(f"{file.relative_to(self.static_dir).as_posix()}:{st.st_size}:{st.st_mtime_ns}")
-            import hashlib
-
+                    key = (str(file), st.st_size, st.st_mtime_ns)
+                    if key not in seen:
+                        seen[key] = hashlib.sha1(file.read_bytes()).hexdigest()
+                    parts.append(f"{file.relative_to(self.static_dir).as_posix()}:{seen[key]}")
             self._build = hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
             self._build_at = now
         return self._build
@@ -286,7 +291,11 @@ class _Base(BaseHTTPRequestHandler):
                         {"Cache-Control": "no-store", **(headers or {})}, zip_ok=True)
 
     def send_static(self, file: Path) -> None:
+        data = None
         etag = f'"{file.stat().st_mtime_ns:x}-{file.stat().st_size:x}"'
+        if file.name == "index.html":  # tells the app which build it is
+            build = self.hub.build_id()
+            data, etag = file.read_bytes().replace(b"__BUILD__", build.encode()), f'"{build}"'
         headers = {"ETag": etag, "Cache-Control": "no-cache"}
         if file.suffix == ".html":
             headers["Content-Security-Policy"] = CSP
@@ -299,9 +308,10 @@ class _Base(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        data = file.read_bytes()
+        whole = data is None
+        data = file.read_bytes() if whole else data
         ctype = TYPES.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
-        zipped = self.hub.zipped(file, data) if file.suffix.lower() in ZIP_TYPES else False
+        zipped = self.hub.zipped(file, data) if whole and file.suffix.lower() in ZIP_TYPES else False
         self.send_bytes(200, data, ctype, headers, zip_ok=zipped)
 
     def read_body(self) -> bytes:
@@ -402,7 +412,8 @@ class _Handler(_Base):
         s = self.hub.service
         call = self.hub.call
         if name == "ping":
-            self.send_json(200, {"ok": True, "app": "RRS Part List Studio"}, {"Access-Control-Allow-Origin": "*"})
+            self.send_json(200, {"ok": True, "app": "RRS Part List Studio", "version": __version__},
+                           {"Access-Control-Allow-Origin": "*"})
             return
         if name == "paircode" and method == "GET":  # the pairing screen: what this code gives (before pairing)
             if not self.hub.allow_pair_try(self.client_ip, self.remote):
@@ -426,7 +437,7 @@ class _Handler(_Base):
                 since = int(q.get("since") or 0)
             except ValueError:
                 since = 0
-            self.send_json(200, s.wait_version(since, timeout=20.0))
+            self.send_json(200, {**s.wait_version(since, timeout=20.0), "build": self.hub.build_id()})
             return
         if name == "image":
             # near=1: the real picture of the nearest other part (of a code that has none itself)

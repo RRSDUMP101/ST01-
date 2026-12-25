@@ -93,3 +93,25 @@ def test_auto_count_in_a_browser(tmp_path):
         assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-2000:]
     finally:
         server.stop()
+
+
+def test_an_open_app_takes_the_new_files_after_an_update(tmp_path):
+    node = _playwright()
+    if not node:
+        pytest.skip("Node.js + Playwright not installed")
+    from mobile_demo import build_demo
+
+    from partlist_studio.core.mobile_server import MobileServer
+
+    _state, service = build_demo(tmp_path / "mobile")
+    server = MobileServer(service, tmp_path / "mobile" / "certs", port=0, http_port=0, host="127.0.0.1")
+    server.start()
+    try:
+        _device, token = service.pair(service.new_pair_code(minutes=30), "ทดสอบ", "store", "")
+        info = tmp_path / "info.json"
+        info.write_text(json.dumps({"app": server.app_url("127.0.0.1"), "token": token}), encoding="utf-8")
+        run = subprocess.run([node, str(ROOT / "tools" / "app_reload_e2e.js"), str(info)],
+                             capture_output=True, text=True, timeout=120, cwd=ROOT, check=False)
+        assert run.returncode == 0 and "all passed" in run.stdout, run.stdout + run.stderr
+    finally:
+        server.stop()

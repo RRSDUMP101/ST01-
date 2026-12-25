@@ -428,7 +428,9 @@ def test_the_second_line_of_a_name_is_not_cut(app):
 def test_a_double_click_on_a_card_opens_its_picture(window, app):
     page, _small = _cards(window, app, "RRS-T-022-L-84")
     page.cards.doubleClicked.emit(page.cards.currentIndex())
-    assert window.findChild(PictureDialog).isVisible()
+    picture = window.findChild(PictureDialog)
+    assert picture.isVisible()
+    picture.close()
 
 
 def test_a_simulated_picture_fills_its_box_and_keeps_the_part_in_it():

@@ -1,5 +1,5 @@
 // App shell: start, pairing, routes, the tab bar (phone) / the side rail (tablet, iPad).
-import { api, auth, startEvents } from './api.js';
+import { api, auth, sayUpdated, startEvents } from './api.js';
 import { Coach } from './assistant.js';
 import { CameraHost } from './camera.js';
 import './digits.js';
@@ -100,6 +100,7 @@ async function boot() {
     }
   }
   startEvents();
+  sayUpdated();
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('sw.js').catch(() => { /* certificate not trusted yet: works without it */ });
   }

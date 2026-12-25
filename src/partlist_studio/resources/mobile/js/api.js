@@ -21,6 +21,7 @@ async function call(method, path, body, { timeout = 15000, rid = '' } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeout);
   let res;
+  if (method !== 'GET') sending += 1;
   try {
     res = await fetch(`api/${path}`, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctrl.signal, cache: 'no-store',
@@ -29,6 +30,8 @@ async function call(method, path, body, { timeout = 15000, rid = '' } = {}) {
     clearTimeout(timer);
     if (store.state.online) store.set({ online: false });
     throw new ApiError(0, 'เชื่อมต่อโปรแกรมบนคอมไม่ได้ – ตรวจ Wi-Fi และให้คอมเปิดโหมดมือถืออยู่');
+  } finally {
+    if (method !== 'GET') sending -= 1;
   }
   clearTimeout(timer);
   if (!store.state.online) store.set({ online: true });
@@ -111,6 +114,46 @@ export const api = {
   },
 };
 
+// ---- the program on the PC was updated: this app takes its new files -----------------------------------------
+// The PC says with every answer of the long poll which build of the app it holds. When that changes the page is opened
+// again by itself - but only when nobody is in the middle of something: nothing being typed or counted, no sheet or
+// camera open, nothing being sent or waiting for it, and the screen not touched for a while (or the phone put away).
+const build = (document.querySelector('meta[name="build"]') || {}).content || ''; // of the files that are running now
+let sending = 0;
+let waiting = false;
+let touchedAt = Date.now();
+window.addEventListener('pointerdown', () => { touchedAt = Date.now(); }, { passive: true, capture: true });
+window.addEventListener('input', () => { touchedAt = Date.now(); }, { passive: true, capture: true });
+
+function mayReload() {
+  const field = document.activeElement;
+  if (field && /^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName)) return false;
+  if (sending || !store.state.online || store.state.sheet || store.state.camera || store.state.voice) return false;
+  if (/^#\/(scan|pair|orders\/.|count|settings)/.test(location.hash)) return false; // what was entered there is only on the screen
+  if (document.querySelector('video, .zoom')) return false;
+  if (local.get('outbox', []).length) return false;
+  return document.hidden || Date.now() - touchedAt > 15000;
+}
+
+export function sawBuild(id) {
+  if (!id || !build || id === build || waiting) return;
+  try { if (sessionStorage.getItem('rrs-build') === id) return; } catch (e) { return; } // once for each version, never round and round
+  waiting = true;
+  const timer = setInterval(() => {
+    if (!mayReload()) return;
+    clearInterval(timer);
+    try { sessionStorage.setItem('rrs-updated', '1'); sessionStorage.setItem('rrs-build', id); } catch (e) { /* private window: only the message is missing */ }
+    location.reload();
+  }, 2000);
+}
+
+export function sayUpdated() {
+  try {
+    if (sessionStorage.getItem('rrs-updated')) toast('อัปเดตแอปเป็นรุ่นล่าสุดแล้ว', 'ok');
+    sessionStorage.removeItem('rrs-updated');
+  } catch (e) { /* private window */ }
+}
+
 // ---- live updates: long poll /api/events, then the screens fetch again --------------------------------------
 let polling = false;
 export function startEvents() {
@@ -122,6 +165,7 @@ export function startEvents() {
       if (!auth.token || store.state.paired === false) { await sleep(2000); continue; }
       try {
         const ans = await call('GET', `events?since=${since}`, undefined, { timeout: 30000 });
+        if (ans) sawBuild(ans.build);
         if (ans && ans.version !== since) {
           const first = since === 0;
           since = ans.version;

@@ -2,6 +2,7 @@
 # Produces dist/RRS Part List Studio/ (Windows, Linux) or dist/RRS Part List Studio.app (macOS).
 # With PARTLIST_ONEFILE=1: dist/RRS Part List Studio Portable(.exe) - a single file.
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PyInstaller.utils.hooks import collect_data_files
 
 ROOT = Path(SPECPATH).parent
 APP = "RRS Part List Studio"
+VERSION = re.search(r'__version__ = "([^"]+)"', (ROOT / "src/partlist_studio/__init__.py").read_text(encoding="utf-8")).group(1)
 # Optional: LibreDWG dwg2dxf (Windows build fetches it, see .github/workflows/build.yml) so that
 # .dwg files open without installing ODA File Converter.
 LIBREDWG = ROOT / "packaging" / "third_party" / "libredwg"
@@ -39,7 +41,9 @@ else:
 if sys.platform == "darwin" and os.environ.get("PARTLIST_ONEFILE") != "1":
     app = BUNDLE(coll, name=f"{APP}.app", icon=str(ROOT / "packaging" / "app.icns"),
                  bundle_identifier="com.rrs.partliststudio",
-                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": "0.1.0",
+                 info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": VERSION,
+                             "CFBundleVersion": VERSION,
+                             "NSLocalNetworkUsageDescription": "ใช้เชื่อมต่อมือถือในโรงงานกับโปรแกรมนี้ผ่าน Wi-Fi",
                              # the build uses wheels for macOS 11+ (scripts/macos_deps.sh, tools/macho_min_os.py)
                              "LSMinimumSystemVersion": os.environ.get("MACOSX_DEPLOYMENT_TARGET") or "11.0",
                              "CFBundleDocumentTypes": [{"CFBundleTypeName": "RRS Part List",

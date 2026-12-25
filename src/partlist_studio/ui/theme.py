@@ -190,6 +190,8 @@ QListView#Cards {{ background: {BG}; border: none; outline: 0; }}
 #Hint {{ color: {MUTED}; }}
 QFrame#AlertBar {{ background: #FFF4E8; border: none; border-bottom: 1px solid #F2D3AE; }}
 #AlertText {{ color: #8F4A08; font-weight: 600; }}
+QFrame#UpdateBar {{ background: #EAF3FF; border: none; border-bottom: 1px solid #BFD8F7; }}
+#UpdateText {{ color: #174A84; font-weight: 600; }}
 #StatusChip {{ border-radius: 9px; padding: 2px 10px; color: white; font-weight: 600; }}
 
 QPushButton {{

@@ -131,8 +131,13 @@ class SettingsPage(QWidget):
         dens.body.addLayout(row)
         lay.addWidget(dens, 1)
 
+        self._lay = lay
         self._load_densities(s.densities)
         self._update_status()
+
+    def add_first(self, card: Card) -> None:
+        """A card of the window above the others (อัปเดตโปรแกรม)."""
+        self._lay.insertWidget(1, card)
 
     # ---- converter --------------------------------------------------------
     def _save_conv(self) -> None:

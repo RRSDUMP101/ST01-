@@ -3,7 +3,6 @@ name: test-and-build
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -13,10 +12,11 @@ on:
         default: false
 
 permissions:
-  contents: write  # attach the installers to a GitHub Release when a v* tag is pushed
+  contents: read  # only the publish job may write
 
 env:
   LIBREDWG_VERSION: "0.13.3"
+  PARTLIST_NO_UPDATE: "1"  # the smoke tests start the program: it must not ask GitHub for updates
 
 jobs:
   test:
@@ -38,9 +38,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows (Setup, Portable .exe, folder) on every push. macOS only when asked for:
-        # Actions -> test-and-build -> Run workflow -> tick "Build the macOS apps too".
-        include: ${{ fromJSON(inputs.macos && '[{"os":"windows-latest","artifact":"RRS-PartListStudio-Windows-x64"},{"os":"macos-latest","artifact":"RRS-PartListStudio-macOS-arm64","macos_target":"11.0"},{"os":"macos-15-intel","artifact":"RRS-PartListStudio-macOS-x64","macos_target":"11.0"}]' || '[{"os":"windows-latest","artifact":"RRS-PartListStudio-Windows-x64"}]') }}
+        # The main branch: Windows and both Macs, and a release from them. Other branches: Windows only, unless asked for
+        # (Actions -> test-and-build -> Run workflow -> tick "Build the macOS apps too").
+        include: ${{ fromJSON((inputs.macos || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '[{"os":"windows-latest","artifact":"RRS-PartListStudio-Windows-x64","part":"windows"},{"os":"macos-latest","artifact":"RRS-PartListStudio-macOS-arm64","macos_target":"11.0","part":"macos-arm64"},{"os":"macos-15-intel","artifact":"RRS-PartListStudio-macOS-x64","macos_target":"11.0","part":"macos-x64"}]' || '[{"os":"windows-latest","artifact":"RRS-PartListStudio-Windows-x64","part":"windows"}]') }}
     runs-on: ${{ matrix.os }}
     env:
       # oldest macOS the app must open on (the runners are macOS 15; Intel Macs often run 11-14)
@@ -50,6 +50,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: The version of this build (0.1.<number of the run>)
+        run: python tools/stamp_version.py ${{ github.run_number }}
       - name: Install Python packages
         if: runner.os == 'Windows'
         run: pip install -r requirements-dev.txt
@@ -118,7 +120,8 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
-          & $iscc /DAppVersion=0.1.0 packaging/windows_installer.iss
+          & $iscc "/DAppVersion=$env:APP_VERSION" packaging/windows_installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
           Get-ChildItem dist/installer
       - name: Portable single .exe (Windows)
         if: runner.os == 'Windows'
@@ -130,14 +133,53 @@ jobs:
           $p = Start-Process -FilePath "dist/portable/RRS Part List Studio Portable.exe" -PassThru
           Start-Sleep -Seconds 25
           if ($p.HasExited) { throw "portable exe exited early with code $($p.ExitCode)" }
+          taskkill /F /T /PID $p.Id  # a one-file program is two processes
+          Copy-Item "dist/portable/RRS Part List Studio Portable.exe" "RRS-PartListStudio-Portable.exe"
+      - name: The portable program updates itself (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tools/update_e2e.py RRS-PartListStudio-Portable.exe $env:APP_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "update test failed" }
+      - name: The installed program is updated by its Setup (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\RRS-setup-test"
+          $setup = "dist\installer\RRS-PartListStudio-Setup.exe"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$dir" -Wait
+          $exe = "$dir\RRS Part List Studio.exe"
+          if (-not (Test-Path $exe)) { throw "not installed" }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 12
+          Set-Content "$dir\_internal\old-marker.txt" "old"; (Get-Item $exe).LastWriteTime = "2020-01-01"
+          $other = Start-Process $exe -PassThru  # a second window: Setup must wait for that one too
+          $s = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/NOCLOSEAPPLICATIONS","/WAITPID=$($p.Id)","`"/TARGET=$exe`"","/REOPEN=1","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru
+          Start-Sleep 8
+          if ($s.HasExited) { throw "Setup did not wait for the program" }
           Stop-Process -Id $p.Id
-          Copy-Item "dist/portable/RRS Part List Studio Portable.exe" "RRS-PartListStudio-Portable-0.1.0.exe"
+          Start-Sleep 5
+          if ($s.HasExited -or $other.HasExited) { throw "Setup did not wait for the second window" }
+          Stop-Process -Id $other.Id
+          $s.WaitForExit(240000) | Out-Null
+          Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 25
+          Start-Sleep 12
+          if ((Get-Item $exe).LastWriteTime.Year -eq 2020) { throw "the program was not replaced" }
+          $now = Get-Process "RRS Part List Studio" -ErrorAction SilentlyContinue
+          if (-not $now) { throw "the program was not opened again" }
+          $now | Stop-Process
+          $left = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -ErrorAction SilentlyContinue
+          if ($left."RRS Part List Studio Update") { throw "the repair entry was left behind" }
       - name: Portable in a zip with a password (Windows) - browsers that block an unsigned .exe cannot look inside
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           # ZipCrypto: Windows Explorer opens it with the password (AES zips need 7-Zip); password: rrs
-          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -prrs -mem=ZipCrypto "RRS-PartListStudio-Portable-password-rrs.zip" "RRS-PartListStudio-Portable-0.1.0.exe"
+          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -prrs -mem=ZipCrypto "RRS-PartListStudio-Portable-password-rrs.zip" "RRS-PartListStudio-Portable.exe"
           if ($LASTEXITCODE -ne 0) { throw "7z failed" }
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -161,6 +203,10 @@ jobs:
             echo "hdiutil busy - try $((try + 1)) of 5 in $((try * 10)) s"
             sleep $((try * 10))
           done
+      - name: The Mac program updates itself
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        run: python tools/update_e2e.py "${{ matrix.artifact }}.zip" "$APP_VERSION"
       # GitHub zips every artifact itself: upload the folder (Windows) so the download is one zip, not a zip in a zip
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -171,7 +217,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           name: RRS-PartListStudio-Windows-Portable
-          path: RRS-PartListStudio-Portable-0.1.0.exe
+          path: RRS-PartListStudio-Portable.exe
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
@@ -192,12 +238,92 @@ jobs:
         with:
           name: ${{ matrix.artifact }}-dmg
           path: ${{ matrix.artifact }}.dmg
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+      # last: only what passed every test above gets into a release
+      - name: Files for the release (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python tools/release_feed.py part --platform windows-portable --version $env:APP_VERSION RRS-PartListStudio-Portable.exe RRS-PartListStudio-Portable-password-rrs.zip
+          python tools/release_feed.py part --platform windows-setup --version $env:APP_VERSION dist/installer/RRS-PartListStudio-Setup.exe
+      - name: Files for the release (macOS)
+        if: runner.os == 'macOS'
+        run: python tools/release_feed.py part --platform "${{ matrix.part }}" --version "$APP_VERSION" "${{ matrix.artifact }}.zip" "${{ matrix.artifact }}.dmg"
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            ${{ matrix.artifact }}.zip
-            ${{ matrix.artifact }}.dmg
-            dist/installer/*.exe
-            RRS-PartListStudio-Portable-0.1.0.exe
+          name: release-part-${{ matrix.part }}
+          path: release-part/*.json
+
+  # A release with update.json, which the programs read (src/partlist_studio/core/updater.py). A Mac that GitHub had no free
+  # computer for does not hold it up: that platform keeps the files of the release before.
+  publish:
+    needs: [test, build]
+    if: >-
+      ${{ !cancelled() && needs.test.result == 'success' && needs.build.result != 'skipped'
+          && github.event_name != 'pull_request'
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: in
+      - name: The release before this one
+        id: before
+        run: |
+          VERSION=$(jq -r .version in/release-part-windows/part-windows-portable.json)  # no tested Windows build: stop here
+          TAG="v$VERSION"
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ] || TAG="$TAG-r$GITHUB_RUN_ATTEMPT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update.json" -o previous.json; then
+            echo "previous=previous.json" >> "$GITHUB_OUTPUT"
+          elif [ "$(gh api "repos/$GH_REPO/releases" --jq '[.[] | select((.draft or .prerelease) | not)] | length')" != 0 ]; then
+            echo "there are releases, but update.json of the latest one could not be read"; exit 1
+          fi
+      - name: update.json
+        id: feed
+        run: |
+          python3 tools/release_feed.py feed --inputs in --out out --repo "$GH_REPO" --tag "${{ steps.before.outputs.tag }}" \
+            --commit "$GITHUB_SHA" --date "$(date -u +%FT%TZ)" --notes docs/WHATS_NEW.md --previous "${{ steps.before.outputs.previous }}"
+      - name: The programs accept it
+        if: steps.feed.outputs.publish == 'true'
+        run: |
+          PYTHONPATH=src python3 -c "
+          import json
+          from partlist_studio.core import updater
+          data = json.load(open('out/update.json', encoding='utf-8'))
+          for key in data['platforms']:
+              print(key, updater.newer(data, key, '0.0.1'))"
+      - name: Upload everything as a draft, check it, then publish
+        if: steps.feed.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.before.outputs.tag }}
+        run: |
+          jq -r '"อัปเดตอัตโนมัติจากในโปรแกรม หรือดาวน์โหลดไฟล์ด้านล่าง\n", (.notes[] | "- " + .)' out/update.json > notes.md
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "RRS Part List Studio $TAG" --notes-file notes.md
+          trap 'gh release delete "$TAG" --yes' ERR
+          gh release upload "$TAG" out/*
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort > remote.txt
+          (cd out && sha256sum -- *) | sort > local.txt
+          diff local.txt remote.txt
+          gh release edit "$TAG" --draft=false --latest
+          trap - ERR
+      - name: The address the programs ask gives the new version
+        if: steps.feed.outputs.publish == 'true'
+        run: |
+          for _ in 1 2 3 4 5 6 7 8; do
+            curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update.json" -o live.json && cmp live.json out/update.json && exit 0
+            sleep 15
+          done
+          exit 1

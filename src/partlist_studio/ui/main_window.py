@@ -39,6 +39,7 @@ from .pages.stock import StockPage
 from .pages.today import TodayPage
 from .sidebar import SideMenu
 from .state import AppState
+from .updates import READY, RESUME_KEY, UpdateBar, UpdateCard, Updates
 from .widgets import StepBar, fit_to_screen
 from .work_dialogs import CompareDialog
 from .workflow import STEP_PAGES, next_action, workflow_steps
@@ -157,6 +158,10 @@ class MainWindow(QMainWindow):
         self.steps = StepBar(self.go, self.run_next)
         rl.addWidget(self.steps)
         self.mobile_hub = MobileHub(self.state)
+        self.updates = Updates(self)
+        self.update_bar = UpdateBar(self.updates)
+        self.updates.changed.connect(self._show_version)
+        rl.addWidget(self.update_bar)
         self.alert_bar = AlertBar(self.state, self.mobile_hub.service)
         self.alert_bar.open.connect(self._open_alert)
         rl.addWidget(self.alert_bar)
@@ -185,6 +190,7 @@ class MainWindow(QMainWindow):
         self.pages["today"] = TodayPage(self.state, self.actions, self.mobile_hub, self.pages)
         self.pages["board"] = BoardPage(self.state, self.actions, self.mobile_hub, self.orders_feed, self.pages)
         self.pages["settings"] = SettingsPage(self.state)
+        self.pages["settings"].add_first(UpdateCard(self.updates))
         # each page in a scroll area: a page taller or wider than the window (a laptop at 125-150 %) scrolls,
         # instead of making the window bigger than the screen and its bottom buttons unreachable
         self._frames: dict[str, QScrollArea] = {}
@@ -215,7 +221,11 @@ class MainWindow(QMainWindow):
         self.pages["today"].refresh()
         self.assistant = AssistantPanel(self)
         self._setup_users()
-        if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto"):
+        # opened again by an update: the phones that were connected find the program as it was
+        self._resume = self.state.settings.get(RESUME_KEY)
+        if self._resume:
+            self.state.settings.set(RESUME_KEY, "")
+        if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto") or self._resume:
             QTimer.singleShot(800, self._start_mobile)
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API
@@ -263,14 +273,34 @@ class MainWindow(QMainWindow):
         self.user_btn.setToolTip("กดเพื่อสลับผู้ใช้ / ล็อกหน้าจอ" if self.state.signin_on else
                                  "ผู้ใช้ › ผู้ใช้และสิทธิ์ เพื่อเปิดการเข้าสู่ระบบ")
 
+    @property
+    def keying(self) -> bool:
+        """Auto-key is typing into Express right now."""
+        bot = self.findChild(QWidget, "ExpressBotDialog")
+        return bot is not None and getattr(bot, "worker", None) is not None
+
+    def busy_with(self) -> str:
+        """What must be finished before the program is closed for an update ('' = nothing)."""
+        if self.keying:
+            return "กำลังคีย์เข้า Express อัตโนมัติ รอให้คีย์เสร็จก่อน"
+        if QApplication.activeModalWidget() is not None:
+            return "มีหน้าต่างเปิดค้างอยู่ ปิดหน้าต่างนั้นก่อน"
+        if QApplication.overrideCursor() is not None:
+            return "กำลังทำงานที่สั่งไว้ รอให้เสร็จก่อน"
+        return ""
+
+    @property
+    def phones_now(self) -> str:
+        """How phones reach this program now: "online" / "mobile" (the Wi-Fi) / ""."""
+        return "" if not self.mobile_hub.running else "online" if self.mobile_hub.online else "mobile"
+
     def lock(self) -> None:
         from .login_dialog import LoginDialog
 
         if not self.state.signin_on:
             self.open_users()
             return
-        bot = self.findChild(QWidget, "ExpressBotDialog")
-        if bot is not None and getattr(bot, "worker", None) is not None:
+        if self.keying:
             return  # the keying bot is running: lock when it is done
         self.state.set_actor(access.VIEWER)
         LoginDialog(self.state, self).exec()
@@ -306,7 +336,7 @@ class MainWindow(QMainWindow):
     def _start_mobile(self) -> None:
         if not self.mobile_hub.start():
             self.state.notify(f"เปิดการเชื่อมต่อมือถืออัตโนมัติไม่ได้: {self.mobile_hub.error}")
-        elif self.mobile_hub.option("online_auto"):
+        elif self.mobile_hub.option("online_auto") or self._resume == "online":
             self.mobile_hub.start_online()
 
     def set_nav_badge(self, key: str, count: int) -> None:
@@ -418,6 +448,7 @@ class MainWindow(QMainWindow):
         act.triggered.connect(self.open_palette)
         help_menu.addAction(act)
         help_menu.addSeparator()
+        help_menu.addAction("อัปเดตโปรแกรม…", self.show_updates)
         help_menu.addAction("เกี่ยวกับโปรแกรม", self._about)
 
     def _build_shortcuts(self) -> None:
@@ -599,7 +630,18 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{name}{' *' if self.state.dirty else ''} – {APP_NAME}")
         info = self.state.partlist.info
         job = " · ".join(x for x in (info.so_no, info.customer, info.vehicle_model) if x)
-        self.foot.setText(f"{job}\nv{__version__}" if job else f"v{__version__}")
+        self._job_line = job
+        self._show_version()
+
+    def _show_version(self) -> None:
+        new = self.updates.update if self.updates.stage == READY else None
+        version = f"v{__version__}" + (f"  ⬆ มีรุ่น {new.version}" if new else "")
+        self.foot.setText("\n".join(x for x in (getattr(self, "_job_line", ""), version) if x))
+
+    def show_updates(self) -> None:
+        self.go("settings")
+        self._frames["settings"].verticalScrollBar().setValue(0)
+        self.updates.check()
 
     def _about(self) -> None:
         QMessageBox.about(self, APP_NAME, f"<b>{APP_NAME}</b> v{__version__}<br>"
@@ -620,11 +662,16 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self.actions.import_drawings(drawings))
 
     def closeEvent(self, event):  # noqa: N802
-        if self.actions.confirm_discard():
+        if self.keying:  # closing now would leave a document half typed in Express
+            self.actions.error("ปิดโปรแกรม", f"ยังปิดไม่ได้ – {self.busy_with()}")
+            event.ignore()
+        elif self.actions.confirm_discard():
             self.save_session()
+            self.updates.phones_were = self.phones_now
             self.mobile_hub.stop()
             self.orders_feed.stop()
             self._idle_timer.stop()
+            self.updates.closing()
             event.accept()
         else:
             event.ignore()

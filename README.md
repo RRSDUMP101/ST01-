@@ -62,30 +62,36 @@
 
 ## ติดตั้ง / รัน
 
+### ดาวน์โหลดรุ่นล่าสุด (ลิงก์ถาวร ไม่ต้องล็อกอิน)
+| เครื่อง | ไฟล์ |
+|---|---|
+| Windows ไม่ต้องติดตั้ง | [RRS-PartListStudio-Portable.exe](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-Portable.exe) · [zip รหัส `rrs`](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-Portable-password-rrs.zip) |
+| Windows แบบติดตั้ง | [RRS-PartListStudio-Setup.exe](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-Setup.exe) |
+| Mac ชิป Intel | [.dmg](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-macOS-x64.dmg) · [.zip](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-macOS-x64.zip) |
+| Mac ชิป Apple (M1 ขึ้นไป) | [.dmg](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-macOS-arm64.dmg) · [.zip](https://github.com/rrsdump101/st01-/releases/latest/download/RRS-PartListStudio-macOS-arm64.zip) |
+
+**อัปเดตเองอัตโนมัติ:** ทุกครั้งที่ push เข้าสาขาหลักและผ่านการทดสอบทั้งหมด GitHub จะสร้างรุ่นใหม่ (`0.1.<เลขรอบ>`) ให้เอง
+โปรแกรมที่เปิดอยู่ตรวจทุก 3 ชั่วโมง ดาวน์โหลดเบื้องหลัง ลองเปิดรุ่นใหม่ก่อน แล้วติดตั้งตอนปิดโปรแกรม
+ถ้ารุ่นใหม่เปิดไม่ขึ้นจะกลับมารุ่นเดิมให้เอง ปิดหรือสั่งเองได้ที่ *ตั้งค่า › อัปเดตโปรแกรม*
+(repo ต้องเป็น public ถ้าเปลี่ยนเป็น private โปรแกรมจะดาวน์โหลดรุ่นใหม่ไม่ได้)
+
 ### ติดตั้งบน Windows (แนะนำ)
-1. เปิด GitHub → แท็บ **Actions** → รายการ **test-and-build** ล่าสุด (เครื่องหมาย ✓ สีเขียว)
-2. ส่วน **Artifacts** ด้านล่าง → ดาวน์โหลด **`RRS-PartListStudio-Windows-Setup`** แล้วแตกไฟล์ zip
-3. ดับเบิลคลิก **`RRS-PartListStudio-Setup-0.1.0.exe`** → Next → Install
+1. ดาวน์โหลด **`RRS-PartListStudio-Setup.exe`** จากตารางด้านบน
+2. ดับเบิลคลิก → Next → Install
    (ไม่ต้องใช้สิทธิ์ Administrator · ถ้า Windows SmartScreen เตือน ให้กด *More info → Run anyway* เพราะโปรแกรมยังไม่ได้ลงลายเซ็นดิจิทัล)
-4. เปิดโปรแกรมจากไอคอน **RRS Part List Studio** บนเดสก์ท็อปหรือเมนู Start
+3. เปิดโปรแกรมจากไอคอน **RRS Part List Studio** บนเดสก์ท็อปหรือเมนู Start
 
 ตัวติดตั้งมี **ตัวแปลง DWG (LibreDWG dwg2dxf)** ในตัว จึงเปิดไฟล์ `.dwg` ได้ทันที
 (ถ้าติดตั้ง ODA File Converter ไว้ด้วย โปรแกรมจะเลือกใช้ ODA ก่อน) · ดับเบิลคลิกไฟล์งาน `.rrspl` จะเปิดในโปรแกรมให้อัตโนมัติ
 
 แบบไม่ต้องติดตั้ง:
-* **`RRS-PartListStudio-Windows-Portable`** – ไฟล์ .exe ไฟล์เดียว ดับเบิลคลิกได้เลย (เปิดครั้งแรกช้ากว่าปกติเล็กน้อย)
-* `RRS-PartListStudio-Windows-x64` – โฟลเดอร์โปรแกรม: **คลิกขวาที่ zip → Extract All ก่อน** แล้วเปิด `RRS Part List Studio.exe`
+* **`RRS-PartListStudio-Portable.exe`** – ไฟล์ .exe ไฟล์เดียว ดับเบิลคลิกได้เลย (เปิดครั้งแรกช้ากว่าปกติเล็กน้อย)
+* `RRS-PartListStudio-Windows-x64` (ในหน้า Actions › Artifacts ไม่อัปเดตเอง) – โฟลเดอร์โปรแกรม: **คลิกขวาที่ zip → Extract All ก่อน** แล้วเปิด `RRS Part List Studio.exe`
   (ถ้าเปิดจากใน zip โดยตรงจะขึ้น *Failed to load Python DLL … python312.dll*)
 
 ### ติดตั้งบน macOS (macOS 11 Big Sur ขึ้นไป)
-ทุกครั้งที่ push จะสร้างเฉพาะตัว Windows – ตัว macOS สร้างเมื่อสั่งเอง:
-GitHub → **Actions** → **test-and-build** → **Run workflow** → ติ๊ก *Build the macOS apps too* → **Run workflow**
-
-1. GitHub → **Actions** → **test-and-build** ที่สั่งสร้าง macOS → **Artifacts** → ดาวน์โหลดให้ตรงกับเครื่อง
-   * **`RRS-PartListStudio-macOS-arm64-dmg`** – Mac ชิป Apple (M1/M2/M3/M4…)
-   * **`RRS-PartListStudio-macOS-x64-dmg`** – Mac ชิป Intel
-   (ดูชิปได้ที่เมนู  → About This Mac)
-2. แตก zip → ดับเบิลคลิกไฟล์ `.dmg` → **ลากไอคอน RRS Part List Studio ไปวางที่ Applications**
+1. ดาวน์โหลด `.dmg` จากตารางด้านบนให้ตรงกับเครื่อง (ดูชิปได้ที่เมนู  → About This Mac)
+2. ดับเบิลคลิกไฟล์ `.dmg` → **ลากไอคอน RRS Part List Studio ไปวางที่ Applications**
    (ใน `.dmg` มีไฟล์ *วิธีเปิดครั้งแรก (อ่านก่อน).txt* ภาษาไทย)
 3. เปิดครั้งแรก: แอปยังไม่ได้ลงทะเบียนนักพัฒนากับ Apple macOS จึงจะเตือน ให้ทำอย่างใดอย่างหนึ่ง
    * คลิกขวาที่แอปใน Applications → **Open** → **Open**
@@ -96,7 +102,7 @@ GitHub → **Actions** → **test-and-build** → **Run workflow** → ติ๊
 ตัว macOS มี **ตัวแปลง DWG (LibreDWG dwg2dxf)** ในตัวเหมือน Windows จึงเปิดไฟล์ `.dwg` ได้ทันที
 (แบบไม่ต้องติดตั้ง: ดาวน์โหลด `RRS-PartListStudio-macOS-arm64` / `-x64` เป็น zip ที่มี `.app` อยู่ข้างใน)
 
-push แท็ก `v*` (เช่น `v0.1.0`) เพื่อแนบไฟล์ติดตั้ง Windows เข้า GitHub Release (ตัว macOS ใช้ Run workflow ตามด้านบน)
+สาขาอื่นที่ไม่ใช่สาขาหลักสร้างเฉพาะ Windows และไม่ออกรุ่นใหม่ (ต้องการ macOS: **Actions → test-and-build → Run workflow**)
 
 ### รันจากซอร์สโค้ด (ต้องมี Python 3.10+)
 * Windows: ดับเบิลคลิก `scripts\run_windows.bat`

@@ -1,7 +1,8 @@
 """How the surface of a part looks: round where it is round, sharp where it is sharp, and made of its material.
 
 A mesh knows flat triangles only. `corner_normals` finds the real direction of the surface at every corner (a tube of
-18 flat strips then looks round) and `crease_edges` the edges a person would draw. numpy only.
+18 flat strips then looks round) and `crease_edges` the edges a person would draw. By the library of `native` where
+it is there, else by numpy.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ import math
 import re
 
 import numpy as np
+
+from .. import native
 
 ROUND = math.radians(42)  # triangles that meet flatter than this belong to one round surface
 SHARP = math.radians(28)  # … and an edge sharper than this is drawn as a line
@@ -29,6 +32,12 @@ def corner_normals(tri: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, np
     none = np.zeros(0, np.int64), np.zeros((0, 3, 3), np.float32)
     if len(tri) < 3:
         return none
+    if native.LIB:
+        tri, normals = np.ascontiguousarray(tri, dtype=np.float64), np.ascontiguousarray(normals, dtype=np.float64)
+        which, bent = np.empty(len(tri), np.int64), np.empty((len(tri), 3, 3), np.float32)
+        n = native.LIB.rrs_corner_normals(native.ptr(tri), native.ptr(normals), len(tri), math.cos(ROUND), native.ptr(which), native.ptr(bent))
+        if n >= 0:
+            return which[:n].copy(), bent[:n].copy()
     v = _vertices(tri).ravel()
     order = np.argsort(v, kind="stable")
     face = order // 3
@@ -77,6 +86,13 @@ def crease_edges(tri: np.ndarray, normals: np.ndarray) -> tuple[np.ndarray, np.n
     """(edges (E, 2, 3), the normals of the two faces that meet there (E, 2, 3)): bends sharper than SHARP and open ends."""
     if not len(tri):
         return np.zeros((0, 2, 3)), np.zeros((0, 2, 3))
+    if native.LIB:
+        tri, normals = np.ascontiguousarray(tri, dtype=np.float64), np.ascontiguousarray(normals, dtype=np.float64)
+        edges = np.empty((3 * len(tri), 3), np.int64)
+        n = native.LIB.rrs_crease_edges(native.ptr(tri), native.ptr(normals), len(tri), math.cos(SHARP), native.ptr(edges))
+        if n >= 0:
+            f1, s, f2 = edges[:n].T
+            return np.stack([tri[f1, s], tri[f1, (s + 1) % 3]], axis=1), np.stack([normals[f1], normals[f2]], axis=1)
     v = _vertices(tri)
     a, b = np.concatenate([v[:, 0], v[:, 1], v[:, 2]]), np.concatenate([v[:, 1], v[:, 2], v[:, 0]])
     face, side = np.tile(np.arange(len(tri)), 3), np.repeat(np.arange(3), len(tri))

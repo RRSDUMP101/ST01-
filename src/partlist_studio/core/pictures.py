@@ -69,6 +69,7 @@ class Scene:
     hidden: list = field(default_factory=list)  # names of what was taken away to see it
     map: Map | None = None
     through: list = field(default_factory=list)  # what cannot be seen from anywhere: drawn over the picture, see-through
+    ready: list = field(default_factory=list, repr=False)  # [studio.Shapes] once a picture was taken: the next one, from another side, is quicker
 
     @property
     def lines(self) -> list[tuple]:
@@ -78,8 +79,10 @@ class Scene:
 
 def take(scene: Scene, width: int, height: int, progress=None) -> studio.Shot:
     lamps = scene.lamps if width > SMALL[0] else min(scene.lamps, 48)
+    if not scene.ready:
+        scene.ready.append(studio.Shapes(scene.solids))
     return studio.shoot(scene.solids, scene.yaw, scene.pitch, width, height, lamps, margin=scene.fill, on_floor=scene.floor, progress=progress,
-                        frame=scene.frame, plain=width < SMALL[0])
+                        frame=scene.frame, plain=width < SMALL[0], shapes=scene.ready[0])
 
 
 def line_text(fix: dict, count: int = 1) -> str:

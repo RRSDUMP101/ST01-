@@ -10,6 +10,7 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 sh scripts/macos_deps.sh
 # Optional: bundle dwg2dxf so .dwg opens without ODA File Converter (takes a few minutes once)
 scripts/build_libredwg_unix.sh || echo "LibreDWG build skipped - .dwg will need ODA File Converter"
+python src/partlist_studio/native/build.py || true  # without it the program works, its pictures take longer
 pyinstaller --noconfirm packaging/partlist_studio.spec
 python tools/macho_min_os.py "dist/RRS Part List Studio.app" --max "$MACOSX_DEPLOYMENT_TARGET" --allow /OCP/=11.1 || \
     echo "WARNING: the app needs a newer macOS than $MACOSX_DEPLOYMENT_TARGET"

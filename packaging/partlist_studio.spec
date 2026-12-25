@@ -26,6 +26,13 @@ if _ocp is not None and _ocp.origin:
             CAD_BINARIES += [(str(f), libs.name) for f in libs.iterdir() if f.is_file()]
 print(f"OpenCascade (STEP / IGES): {'bundled' if CAD_HIDDEN else 'NOT installed - the build will not read STEP / IGES'}")
 
+# The C library that makes the pictures fast (python src/partlist_studio/native/build.py). Without it the program works, slower.
+sys.path.insert(0, str(ROOT / "src"))
+from partlist_studio import native  # noqa: E402
+
+FAST = [(str(native.file()), "partlist_studio/native")] if native.load() else []
+print(f"Fast pictures: {'bundled' if FAST else 'NOT built - pictures will take much longer'}")
+
 a = Analysis(
     [str(ROOT / "src" / "partlist_studio" / "__main__.py")],
     pathex=[str(ROOT / "src")],
@@ -33,7 +40,7 @@ a = Analysis(
         (str(ROOT / "src" / "partlist_studio" / "resources"), "partlist_studio/resources"),
         (str(ROOT / "samples"), "samples"),
     ] + ([(str(LIBREDWG), "libredwg")] if LIBREDWG.is_dir() else []),
-    binaries=CAD_BINARIES,
+    binaries=CAD_BINARIES + FAST,
     hiddenimports=["certifi", "ezdxf.addons.odafc", "openpyxl", "xlrd", "gspread", "google_auth_oauthlib.flow",
                    "segno", "zstandard", *CAD_HIDDEN],
     excludes=["tkinter", "matplotlib", "PySide6.QtWebEngineCore", "PySide6.Qt3DCore", "vtk", "vtkmodules"],

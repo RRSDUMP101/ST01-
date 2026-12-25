@@ -3,11 +3,14 @@
 Sorting whole parts from far to near cannot be right for parts whose boxes run through one another - a hoist inside
 its frame, a beam in the fold of the floor - and the one below then shows through the one above. Here every pixel is
 decided by itself. No OpenGL: it works the same on an office PC, in a remote desktop and in a test without a screen.
+Where the library of `native` is there, it does this work in a fraction of the time; the picture is the same.
 """
 
 from __future__ import annotations
 
 import numpy as np
+
+from .. import native
 
 INDEX_BITS = 24  # a key is the depth in the high bits and the number of the triangle in the low ones …
 INDEX_MASK = np.uint64((1 << INDEX_BITS) - 1)
@@ -42,6 +45,9 @@ def fill(buffer: np.ndarray, width: int, height: int, tri: np.ndarray, first: in
     is worked out the same way for both: no gap and no overlap between them. `bias`: mm added to the depth of each.
     `picked`: `with_pixels` was already done."""
     if not len(tri):
+        return
+    if native.LIB:
+        native.fill(buffer, width, height, tri, first, bias)
         return
     which = np.arange(len(tri)) if picked else with_pixels(tri, width, height)
     tri = tri[which].astype(np.float64)

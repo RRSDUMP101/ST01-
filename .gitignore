@@ -37,3 +37,6 @@ docs/owner_manual_flatbed/sheet*.png
 docs/owner_manual_flatbed/__pycache__/
 docs/owner_manual_trailer/booklet.html
 docs/owner_manual_trailer/__pycache__/
+
+# made from native/render.c on each computer (src/partlist_studio/native/build.py)
+src/partlist_studio/native/rrs_render_*

@@ -634,8 +634,9 @@ class AssemblyTab(QWidget):
         self._loading = False
 
     def _part_at(self, row: int) -> a3.Part3D | None:
-        item = self.parts.item(row, 0)
-        return self.model.part(item.data(Qt.UserRole)) if (item and self.model) else None
+        # by its index, not its item: Python may still hold an item of the table as it was before it was filled again
+        part_id = self.parts.model().index(row, 0).data(Qt.UserRole)
+        return self.model.part(part_id) if (part_id and self.model) else None
 
     def _part_edited(self, item: QTableWidgetItem) -> None:
         if self._loading or not self.model:

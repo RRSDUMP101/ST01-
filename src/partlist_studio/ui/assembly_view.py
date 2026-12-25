@@ -7,24 +7,29 @@ the screen with numpy and a depth buffer (zbuffer.py) keeps, at every pixel, the
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from .. import native
 from ..core import fixings, surface, zbuffer
 from ..core.assembly3d import BRING, AssemblyModel, Part3D, StepPlan, step_plan
-from . import step_callouts, theme
+from . import quick_layer, step_callouts, theme
 
 VIEWS = {"iso": (38.0, 26.0), "iso2": (142.0, 26.0), "top": (90.0, 89.9), "front": (180.0, 0.0), "rear": (0.0, 0.0),
          "side": (90.0, 0.0)}
 CURRENT, SELECTED, EDGE = QColor("#5DBB63"), QColor(theme.ACCENT), QColor("#2B3440")
+quick_layer.EDGE, quick_layer.CHOSEN = EDGE.rgba(), SELECTED.rgba()
 QUICK_FACES = 250000  # more than so many: the picture is drawn with fewer pixels while the mouse turns it
 FAST_FACES = 1200000  # more faces than this: while the mouse moves, big imported parts are drawn as boxes
 SMOOTH_FACES = 900000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
 SOLO_STEP = 0.02  # a part played by itself travels for 50 frames (1.5 s) …
 SOLO_HOLD = 45  # … and its place stays marked for so many frames after (1.3 s)
+FINE = 0.045  # s: a picture with everything in it that takes no longer is drawn while the model is turned too …
+FINE_FLYING = 0.028  # … and while the parts of a step fly in (a picture every 30 ms)
 DETAIL_PIXELS = 8.0  # a part drawn as a box shows its real shape once its longest side is this long on the screen:
 #                       smaller than that a bolt and its box look the same, bigger and the box is a strange cube
 
@@ -111,7 +116,7 @@ class _Item:
     def same(self, other: _Item) -> bool:
         return (self.piece is other.piece and self.rgb == other.rgb and self.chosen == other.chosen and self.lines == other.lines
                 and self.shine == other.shine and self.metal == other.metal
-                and self.part_id == other.part_id and np.array_equal(self.off, other.off))
+                and self.part_id == other.part_id and (self.off is other.off or bool((self.off == other.off).all())))
 
 
 class _Camera:
@@ -390,9 +395,11 @@ class Assembly3DView(QWidget):
         self._details: dict[str, _Mesh] = {}  # the real shape of a part drawn as a box, made when it is first shown
         self.detailed: set[str] = set()  # the parts the last picture drew with that shape
         self.way = None  # (part id, where it waits, its place, where it is) of the part played by itself, on the screen
-        self._drawn: list[tuple] = []  # what the last picture showed: (triangles on the screen, part id)
+        self._drawn: tuple = ([], 1.0)  # the layers of the last picture, the pixels of the picture for one of the widget
         self._layers: dict[str, _Layer] = {}  # the last picture: only what has changed since is drawn again
         self._picture_kept: tuple | None = None
+        self._desk = quick_layer.Desk()
+        self._fine: dict[bool, float] = {}  # how long the last pictures with everything in them took: (parts fly in?) → s
         self._picture: tuple | None = None  # … (the camera, the layers with their opacity, the images)
         self._turns_now: list[int] = []
         self._settling = QTimer(self)  # after a turn or a zoom: the quick picture first, the fine one once it is still
@@ -422,7 +429,7 @@ class Assembly3DView(QWidget):
         ready = ready or {}
         self._meshes = {p.id: ready[p.id] if p.id in ready and ready[p.id].source is p.mesh else _Mesh(p) for p in model.parts} if model else {}
         self._details = {}
-        self._layers, self._picture, self._picture_kept = {}, None, None
+        self._layers, self._picture, self._picture_kept, self._fine = {}, None, None, {}
         self.focus, self.picked_line, self._kept, self._sig, self._hidden = set(), 0, {}, None, {}
         self.stop_part()
         self.selected = ""
@@ -733,7 +740,7 @@ class Assembly3DView(QWidget):
         grad.setColorAt(0, QColor("#F6F8FB"))
         grad.setColorAt(1, QColor("#C9D1DB"))
         painter.fillRect(QRectF(0, 0, w, h), grad)
-        self._drawn = []
+        self._drawn = ([], 1.0)
         self._picture = None
         self._hits = []
         self.detailed = set()
@@ -746,7 +753,7 @@ class Assembly3DView(QWidget):
         light = d - 0.55 * u + 0.35 * r
         light = light / np.linalg.norm(light)
         cx, cy, zoom = w / 2, h / 2, self.zoom
-        fast = self._moving and self.face_total() > FAST_FACES
+        fast = self._moving and not native.LIB and self.face_total() > FAST_FACES
         still: list[_Item] = []  # in place …
         flying: list[_Item] = []  # … on their way to it (drawn over the others, which need not be done again)
         faint: dict[str, list[_Item]] = {"ref": [], "ghost": []}  # see-through
@@ -807,11 +814,19 @@ class Assembly3DView(QWidget):
             self._paint_labels(painter, labels, r, u, cx, cy, zoom)
         self._paint_triad(painter, r, u, h)
 
+    def _hurry(self, flying: bool = False) -> bool:
+        """The picture is wanted at once, and one with everything in it (smooth edges, dark corners, every line) would
+        take too long on this computer: a plain one first, the good one when all is still."""
+        if self._static or not (self._moving or flying or self._settling.isActive()):
+            return False
+        took = self._fine.get(flying, self._fine.get(False, 0.0))
+        return not native.LIB or took > (FINE_FLYING if flying else FINE)
+
     def _close_up(self, mesh: _Mesh, off, r, u, cx: float, cy: float, zoom: float, w: int, h: int) -> bool:
         """Is this part big enough in the picture, and in it, for its box to look wrong? The size on the screen
         depends on the zoom only, not on how the model is turned: a part does not flicker while it is rotated."""
         # while the model is being turned only what is big enough to be seen as a shape: the frame stays quick
-        if float((mesh.hi - mesh.lo).max()) * zoom < (DETAIL_PIXELS * 3 if self._moving else DETAIL_PIXELS):
+        if float((mesh.hi - mesh.lo).max()) * zoom < (DETAIL_PIXELS * 3 if self._moving and self._hurry() else DETAIL_PIXELS):
             return False
         c = mesh.centre - self.target + off
         x, y = float(c @ r) * zoom + cx, cy - float(c @ u) * zoom
@@ -820,39 +835,49 @@ class Assembly3DView(QWidget):
     def _paint_parts(self, painter, still, flying, faint, r, u, d, light, w: int, h: int) -> None:
         """All parts through the depth buffer, as one image (and one more for each kind of see-through part)."""
         dpr = painter.device().devicePixelRatioF() if painter.device() else 1.0  # a screen at 125 %: its real pixels
-        busy = self._moving or bool(flying) or (self._settling.isActive() and not self._static)
-        smooth = 2 if not busy and dpr < 2 and self.face_total() <= SMOOTH_FACES else 1
+        started = time.perf_counter()
+        busy = self._hurry(bool(flying))
+        smooth = 2 if not busy and dpr < 2 and (native.LIB or self.face_total() <= SMOOTH_FACES) else 1
         # … and a big one that is being turned a little coarser: the hand needs a quick picture, the eye a sharp one at rest
-        scale = dpr * (0.65 if busy and self._moving and self.face_total() > QUICK_FACES else smooth)
+        scale = dpr * (0.65 if busy and self._moving and not native.LIB and self.face_total() > QUICK_FACES else smooth)
         width, height = math.ceil(w * scale), math.ceil(h * scale)
         camera = _Camera(r, u, d, light, self.target.copy(), self.zoom, width, height, scale, busy)
-        camera.cx, camera.cy = w * scale / 2, h * scale / 2
+        camera.cx, camera.cy, camera.desk = w * scale / 2, h * scale / 2, self._desk
 
-        def layer(name: str, items: list[_Item]) -> _Layer:
+        def layer(name: str, items: list[_Item], under: _Layer | None = None) -> _Layer:
             old = self._layers.get(name)
-            if old is None or not old.fits(items, camera):
-                old = self._layers[name] = _Layer(items, camera)
+            if native.LIB:
+                if under is not None or old is None or not old.fits(items, camera):
+                    old = self._layers[name] = quick_layer.QuickLayer(items, camera, under, old)
+            elif under is not None or old is None or not old.fits(items, camera):
+                old = self._layers[name] = _Layer(items, camera, under)
             return old
 
         solid = layer("still", still)
         if flying:
-            solid = _Layer(flying, camera, solid)
-        shown = [(solid, 1.0)] + [(layer(name, items), alpha) for (name, items), alpha in zip(faint.items(), (0.47, 0.30)) if items]
-        old = self._picture_kept if not flying else None
-        if old and old[0] == camera.key and len(old[1]) == len(shown) and all(a[0] is b[0] for a, b in zip(old[1], shown)):
-            images = old[2]  # nothing but a label has changed
+            solid = layer("flying", flying, solid)
         else:
-            images = [one.picture(camera, scale, None if one is solid else solid, not busy) for one, _alpha in shown]
+            self._layers.pop("flying", None)
+        shown = [(solid, 1.0)] + [(layer(name, items), alpha) for (name, items), alpha in zip(faint.items(), (0.47, 0.30)) if items]
+        old, fresh = self._picture_kept if not flying else None, True
+        if old and old[0] == camera.key and len(old[1]) == len(shown) and all(a[0] is b[0] for a, b in zip(old[1], shown)):
+            images, fresh = old[2], False  # nothing but a label has changed
+        else:
+            half = {"half": True} if native.LIB and smooth == 2 else {}  # scaled down there: quicker than by the painter
+            images = [one.picture(camera, scale, None if one is solid else solid, not busy, **half) for one, _alpha in shown]
         self._picture_kept = (camera.key, shown, images)
         self._picture = (scale, width, height, shown)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        area = QRectF(0, 0, width / scale, height / scale)
+        area = QRectF(0, 0, images[0].width() * smooth / scale, images[0].height() * smooth / scale) if native.LIB and smooth == 2 else \
+            QRectF(0, 0, width / scale, height / scale)
         for image, (one, alpha) in zip(images, shown):
             painter.setOpacity(alpha)
             painter.drawImage(area, image)
         painter.setOpacity(1.0)
-        layers = [self._layers["still"], *([solid] if flying else []), *(one for one, _a in shown[1:])]
-        self._drawn = [(xyz, part_id, scale) for one in layers for xyz, part_id in one.faces]
+        if native.LIB and not busy and not self._static and fresh and (flying or solid.known):  # the first one takes longer
+            took = time.perf_counter() - started
+            self._fine[bool(flying)] = (took + self._fine.get(bool(flying), took)) / 2
+        self._drawn = ([self._layers["still"], *([solid] if flying else []), *(one for one, _a in shown[1:])], scale)
 
     def _paint_box(self, painter, lo, hi, r, u, cx, cy, zoom, base) -> None:
         """A part as its box, see-through: what a very big model shows while the mouse turns it."""
@@ -973,8 +998,8 @@ class Assembly3DView(QWidget):
     # ---- mouse ------------------------------------------------------------
     def drawn_faces(self) -> list[tuple[list, str]]:
         """Every triangle of the last picture that faces the camera as (corners on the screen, part id)."""
-        return [([(x / scale, y / scale) for x, y, _z in tri], part_id)
-                for xyz, part_id, scale in self._drawn for tri in xyz.tolist()]
+        layers, scale = self._drawn
+        return [([(x / scale, y / scale) for x, y, _z in tri], part_id) for one in layers for xyz, part_id in one.faces for tri in xyz.tolist()]
 
     def pick(self, x: float, y: float) -> str:
         """The part seen at a point of the last picture."""

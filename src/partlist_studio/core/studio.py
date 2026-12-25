@@ -2,11 +2,13 @@
 
 A camera with perspective, a studio with two soft boxes over a grey floor, paint, zinc and chrome that answer to that light.
 How much light each point gets is measured, not guessed: from many directions of the studio the depth buffer tells what is in
-the way, which gives the soft shadows and the dark gaps. numpy only, a few seconds; it belongs in a worker thread.
+the way, which gives the soft shadows and the dark gaps. It belongs in a worker thread: less than a second with the library of
+`native` (`_with_library`), some ten seconds with numpy alone - the same picture.
 """
 
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import native
 from . import surface, zbuffer
 
 F = np.float32
@@ -231,11 +234,39 @@ def _directions(n: int) -> np.ndarray:
 NOTHING = "ชิ้นนี้ไม่มีรูปทรงในแบบให้ถ่ายภาพ"
 
 
+class Shapes:
+    """The parts of a picture ready to be photographed: their triangles in one array, how each lies, which are round. The
+    work is the same from wherever they are looked at, so it is kept with the scene."""
+
+    def __init__(self, solids: list[Solid]):
+        tris, normals, whose, rows, corners = [], [], [], [], []
+        count = 0
+        for n, s in enumerate(solids):
+            t = np.asarray(s.tri, dtype=float).reshape(-1, 3, 3)
+            nn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+            nn = nn / np.maximum(np.linalg.norm(nn, axis=1), 1e-12)[:, None]
+            which, bent = surface.corner_normals(t, nn)
+            row = np.full(len(t), -1, np.int64)
+            row[which] = np.arange(count, count + len(which))
+            count += len(which)
+            tris.append(t), normals.append(nn), rows.append(row), corners.append(bent)
+            whose.append(np.full(len(t), n, np.int32))
+        if not sum(len(t) for t in tris):
+            raise ValueError(NOTHING)
+        self.tri, self.flat, self.row, self.bent, self.owner = (np.concatenate(x) for x in (tris, normals, rows, corners, whose))
+        self.points = self.tri.reshape(-1, 3)
+        self.lo, self.hi = self.points.min(axis=0), self.points.max(axis=0)
+        if not np.isfinite(self.hi - self.lo).all() or np.linalg.norm(self.hi - self.lo) < 1e-6:
+            raise ValueError(NOTHING)
+        self.whole, self.span = (self.lo + self.hi) / 2, float(np.linalg.norm(self.hi - self.lo))
+        self.around = (self.tri - self.whole).astype(F)
+
+
 def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, height: int = 640, lights: int = 56, margin: float = 0.80,
-          on_floor: bool = True, progress=None, frame: tuple | None = None, plain: bool = False) -> Shot:
+          on_floor: bool = True, progress=None, frame: tuple | None = None, plain: bool = False, shapes: Shapes | None = None) -> Shot:
     """Take the picture. `yaw`, `pitch`: where the camera stands, in degrees, as in the 3D view. `frame`: the box
     (lowest, highest corner) that fills the picture; without it all the parts do. `plain`: a small picture, without the
-    grain of paint and zinc that nobody can see in it: half the time."""
+    grain of paint and zinc that nobody can see in it: half the time. `shapes`: of the same solids, from another picture."""
     tell = progress or (lambda _done: None)
     ss = 2
     w, h = width * ss, height * ss
@@ -244,25 +275,9 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     right = _unit(np.cross(ahead, (0.0, 0.0, 1.0)))
     up = np.cross(right, ahead)
     # ---- the triangles: their normals, the round surfaces, the material of each
-    tris, normals, whose, rows, corners = [], [], [], [], []
-    count = 0
-    for n, s in enumerate(solids):
-        t = np.asarray(s.tri, dtype=float)
-        nn = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-        nn = nn / np.maximum(np.linalg.norm(nn, axis=1), 1e-12)[:, None]
-        which, bent = surface.corner_normals(t, nn)
-        row = np.full(len(t), -1, np.int64)
-        row[which] = np.arange(count, count + len(which))
-        count += len(which)
-        tris.append(t), normals.append(nn), rows.append(row), corners.append(bent)
-        whose.append(np.full(len(t), n, np.int32))
-    tri, flat, row, bent, owner = (np.concatenate(x) for x in (tris, normals, rows, corners, whose))
-    if not len(tri):
-        raise ValueError(NOTHING)
-    lo, hi = tri.reshape(-1, 3).min(axis=0), tri.reshape(-1, 3).max(axis=0)
-    if not np.isfinite(hi - lo).all() or np.linalg.norm(hi - lo) < 1e-6:
-        raise ValueError(NOTHING)
-    whole, span = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
+    shapes = shapes or Shapes(solids)
+    tri, flat, row, bent, owner, lo, hi, whole, span = (getattr(shapes, k) for k in ("tri", "flat", "row", "bent", "owner", "lo", "hi", "whole", "span"))
+    tell(0.05)
     if frame is not None:
         lo, hi = (np.asarray(c, dtype=float) for c in frame)
     mid, size = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
@@ -270,7 +285,7 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     # ---- the camera: far enough for a calm perspective, the parts filling the frame
     away = 3.4 * size
     eye = mid - ahead * away
-    box = np.array([[a, b, c] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])]) if frame is not None else tri.reshape(-1, 3)
+    box = np.array([[a, b, c] for a in (lo[0], hi[0]) for b in (lo[1], hi[1]) for c in (lo[2], hi[2])]) if frame is not None else shapes.points
     q = box - eye
     x, v, z = (q @ right) / (q @ ahead), (q @ up) / (q @ ahead), q @ ahead
     focal = margin * min(w / (x.max() - x.min()), h / (v.max() - v.min()))
@@ -283,6 +298,12 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
         # −1/z runs evenly over the picture as x and y do: that is what the depth buffer can interpolate
         return np.stack((w / 2 + focal * (q @ right) / z, h / 2 - focal * (q @ up) / z, -away * away / z), axis=-1)
 
+    turn = np.stack([_unit(np.array([-ahead[0], -ahead[1], 0.0])), _unit(np.array([right[0], right[1], 0.0])), np.array([0.0, 0.0, 1.0])]).astype(F)
+    side = 760 if plain else 900
+    g = side / (1.04 * span)
+    if native.LIB:
+        rgb = _with_library(solids, shapes, w, h, eye, right, up, ahead, mid, focal, away, size, floor, turn, lights, side, g, on_floor, plain, tell)
+        return Shot(rgb, eye, right, up, ahead, focal / ss)
     buffer = zbuffer.new_buffer(w, h)
     zbuffer.fill(buffer, w, h, screen(tri))
     hit = np.nonzero(buffer != zbuffer.EMPTY)[0]
@@ -320,7 +341,6 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     ground = eye + ray[below] * t[:, None]
     near = np.linalg.norm(ground - (mid[0], mid[1], floor), axis=1) < 1.6 * size
     # ---- the light at each point: from every direction, unless something stands in the way
-    turn = np.stack([_unit(np.array([-ahead[0], -ahead[1], 0.0])), _unit(np.array([right[0], right[1], 0.0])), np.array([0.0, 0.0, 1.0])]).astype(F)
     ways = _directions(lights) @ turn  # turned with the camera
     glow = _studio(ways, 0.05, turn)
     m = len(place)
@@ -329,10 +349,8 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     k = len(asked)
     points = np.concatenate([place[asked] + n0[asked] * (0.0012 * size + 0.15), ground[near] + (0, 0, 0.001 * size)]).astype(F)
     facing = np.concatenate([normal[asked], np.tile(np.array((0, 0, 1), F), (int(near.sum()), 1))])
-    around = (tri - whole).astype(F)
+    around = shapes.around
     points -= whole.astype(F)
-    side = 760 if plain else 900
-    g = side / (1.04 * span)
     ready = [0]
 
     def some_lights(which: range) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -429,6 +447,92 @@ def shoot(solids: list[Solid], yaw: float, pitch: float, width: int = 1000, heig
     rgb = _develop(picture.reshape(h, w, 3), ss)
     tell(1.0)
     return Shot(rgb, eye, right, up, ahead, focal / ss)
+
+
+def _with_library(solids, shapes, w, h, eye, right, up, ahead, mid, focal, away, size, floor, turn, lights, side, g, on_floor, plain, tell) -> np.ndarray:
+    """What `shoot` does once the camera stands, step by step the same, by native/render.c."""
+    lib, ptr = native.LIB, native.ptr
+    looks = np.array([(*lk[0], *lk[1:]) for lk in (_look(s.look) for s in solids)], F)
+    plates = np.array([s.look == "แผ่นตีนไก่" for s in solids], np.uint8)
+    n = w * h
+    buffer = zbuffer.new_buffer(w, h)
+    spot, normal, turned, depth, who = np.empty((n, 3), F), np.empty((n, 3), F), np.empty((n, 3), F), np.empty(n, F), np.empty(n, np.int32)
+    job = native.Shot(*(ptr(a) for a in (shapes.tri, shapes.flat, shapes.row, shapes.bent, shapes.owner, looks, plates, buffer, spot, normal, turned,
+                                             depth)), eye=tuple(eye), right=tuple(right),
+                      up=tuple(up), ahead=tuple(ahead), whole=tuple(shapes.whole), mid=tuple(mid), focal=focal, away=away, size=size, floor=floor,
+                      turn=tuple(turn.ravel().tolist()), w=w, h=h, plain=int(plain))
+    job.owner = ptr(who)
+    at = ctypes.byref(job)
+    screen = np.empty_like(shapes.tri)
+    cuts = [*range(0, len(screen), 20_000), len(screen)]
+    native.spread(lambda k: lib.rrs_shot_screen(at, ptr(screen), cuts[k], cuts[k + 1]), len(cuts) - 1)
+    zbuffer.fill(buffer, w, h, screen)
+    del screen
+    native.rows(h, lambda a, b: lib.rrs_shot_surface(at, a, b))
+    if not (who >= 0).any():
+        raise ValueError(NOTHING)
+    native.rows(h, lambda a, b: lib.rrs_shot_edges(at, int(np.clip(round(1.1 * focal / (3.4 * size)), 1, 3)), a, b))
+    job.normal, normal = job.turned, turned
+    # ---- the floor, and the light: a few lamps at a time, each with its shadows
+    half = (w // 2) * (h // 2)
+    ground, kind, near = np.zeros(half, F), np.zeros(half, np.uint8), [0]
+    job.ground, job.ground_kind = ptr(ground), ptr(kind)
+    if on_floor:
+        native.rows(h // 2, lambda a, b: near.append(lib.rrs_shot_floor(at, a, b)))
+    light, other = np.zeros((n, 2), F), np.zeros((n, 2), F)
+    job.light, job.other = ptr(light), ptr(other)
+    ways = _directions(lights) @ turn  # turned with the camera
+    glow = _studio(ways, 0.05, turn)
+    lamps = (native.Light * lights)()
+    for lamp, way, power in zip(lamps, ways, glow):
+        u = _unit(np.cross(way, np.array((0, 0, 1) if abs(way[2]) < 0.95 else (1, 0, 0), F))).astype(F)
+        lamp.way, lamp.u, lamp.v, lamp.glow = tuple(way.tolist()), tuple(u.tolist()), tuple(np.cross(u, way).tolist()), float(power)
+    around = shapes.around
+    few = min(max(native.HANDS, 4), lights)
+    maps = np.empty((few, side * side), F)
+    for first in range(0, lights, few):
+        some = min(few, lights - first)
+        these = ctypes.byref(lamps, first * ctypes.sizeof(native.Light))
+        native.spread(lambda k: lib.rrs_shadow(ptr(maps[k]), side, ptr(around), len(around),
+                                               ctypes.byref(lamps, (first + k) * ctypes.sizeof(native.Light)), g), some)  # noqa: B023
+        native.rows(h, lambda a, b: lib.rrs_shot_light(at, these, ptr(maps), some, side, g, a, b))  # noqa: B023
+        if sum(near):
+            native.rows(h // 2, lambda a, b: lib.rrs_shot_ground(at, these, ptr(maps), some, side, g, a, b))  # noqa: B023
+        tell(0.10 + 0.75 * (first + some) / lights)
+    del maps
+    known, known_too = (np.zeros(n, F), np.zeros(n, F)) if plain else (None, None)
+    job.known, job.known_too = ptr(known), ptr(known_too)
+    native.rows(h, lambda a, b: lib.rrs_shot_sum(at, lights, a, b))
+    for r in (1, 1, 3) if plain else (1, 2, 4, 8):
+        native.rows(h, lambda a, b: lib.rrs_shot_calm(at, r, 0.004 * size, a, b))  # noqa: B023
+        job.light, job.other, job.known, job.known_too = job.other, job.light, job.known_too, job.known
+    if plain:
+        lib.rrs_shot_slivers(at)
+    tell(0.90)
+    shade = None
+    if on_floor and kind.any():
+        close = kind == 2
+        ground *= 2.0 / lights
+        full = max(float(np.percentile(ground[close], 98)), 1e-6) if close.any() else 1.0
+        native.rows(h // 2, lambda a, b: lib.rrs_shot_shade(at, full, a, b))
+        shade = _floor(ground, (kind > 0).astype(F), w // 2, h // 2)
+    rgb = np.empty((h // 2, w // 2, 3), np.uint8)
+    native.rows(h // 2, lambda a, b: lib.rrs_shot_develop(at, ptr(shade), ptr(rgb), a, b))
+    tell(1.0)
+    return rgb
+
+
+def _floor(shade: np.ndarray, known: np.ndarray, w: int, h: int) -> np.ndarray:
+    """The shade on the floor without the grain of the few lamps, and under the edges of the parts like beside them."""
+    lib, ptr = native.LIB, native.ptr
+    other, known_too = np.empty_like(shade), np.empty_like(known)
+    for _ in range(9):
+        native.rows(h, lambda a, b: lib.rrs_floor_smooth(ptr(shade), ptr(known), ptr(other), w, h, a, b))  # noqa: B023
+        shade, other = other, shade
+    for _ in range(3):
+        native.rows(h, lambda a, b: lib.rrs_floor_grow(ptr(shade), ptr(known), ptr(other), ptr(known_too), w, h, a, b))  # noqa: B023
+        shade, other, known, known_too = other, shade, known_too, known
+    return np.where(known > 0, shade, 1).astype(F)
 
 
 def _calm(values: np.ndarray, known: np.ndarray, hit, owner, normal, depth, w: int, h: int, slack: float, steps: tuple = (1, 2, 4, 8)) -> np.ndarray:

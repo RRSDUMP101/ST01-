@@ -4,6 +4,7 @@ fastening point."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from .. import native
 from ..core import fixings, pictures, places, shop_names
 from ..core.assembly3d import AssemblyModel
 from . import theme
@@ -36,7 +38,8 @@ from .zooms import Zooms, signature
 
 FAMILY = "Tahoma"
 INK, BLUE, AMBER, HERE = QColor("#1E2A3A"), QColor("#1F5FA8"), QColor("#C46A00"), QColor(places.HERE)
-QUICK = (500, 314)  # pixels of the first, rough picture
+QUICK = (500, 314)  # pixels of the first, rough picture; up to twice as many both ways where that takes no longer than …
+SWIFT = 0.05  # … so many s: then the picture follows the mouse that turns it
 MOST_LINES = 24  # more than so many lines under a saved picture nobody reads
 
 
@@ -57,26 +60,32 @@ class Darkroom(QObject):
         super().__init__(parent)
         self._busy, self._quiet = False, quiet
         self._next: tuple | None = None
+        self._finish = False
+        self.took = 0.0  # s: the last picture, without its scene
 
     def busy(self) -> bool:
         return self._busy
 
-    def ask(self, key, make, width: int, height: int) -> None:
-        """`make()` gives the scene (it runs in the worker too)."""
+    def ask(self, key, make, width: int, height: int, finish: bool = False) -> None:
+        """`make()` gives the scene (it runs in the worker too). `finish`: made to its end even if another one is asked for
+        meanwhile; else it is given up then."""
         if self._busy:
-            self._next = (key, make, width, height)
+            self._next = (key, make, width, height, finish)
             return
-        self._busy = True
+        self._busy, self._finish = True, finish
 
         def tell(done: float) -> None:
-            if not isValid(self):
+            if not isValid(self) or (self._next is not None and not self._finish):
                 raise _Gone
             self.going.emit(done)
 
         def work():
             try:
                 scene = make()
-                return scene, pictures.take(scene, width, height, tell)
+                started = time.perf_counter()
+                shot = pictures.take(scene, width, height, tell)
+                self.took = time.perf_counter() - started
+                return scene, shot
             except _Gone:
                 return None
 
@@ -90,7 +99,7 @@ class Darkroom(QObject):
             return True
 
         def done(result) -> None:
-            if over():
+            if over() and result is not None:
                 self.ready.emit(key, *result)
 
         def failed(message: str) -> None:
@@ -328,8 +337,16 @@ def with_list(pixmap: QPixmap, scene: pictures.Scene, zooms: dict | None = None)
 
 
 # --------------------------------------------------------------------------- the big window
+def _tilted(pitch: float, more: float) -> float:
+    """Looked at from higher or lower, but never from straight above or below."""
+    return min(max(pitch + more, min(pitch, -70.0)), max(pitch, 85.0)) if more else pitch
+
+
 class _Frame(QLabel):
-    """Shows a picture as big as there is room for it."""
+    """Shows a picture as big as there is room for it. The mouse turns what is in it."""
+
+    dragged = Signal(float, float)  # so many pixels to the right, down
+    dropped = Signal()
 
     def __init__(self):
         super().__init__()
@@ -337,7 +354,34 @@ class _Frame(QLabel):
         self.setMinimumSize(420, 260)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.setStyleSheet("background: #D6D8DB; border-radius: 8px;")
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip("ลากเมาส์ = หมุนดูรอบ")
         self._full = QPixmap()
+        self._from: QPointF | None = None
+        self._moved = False
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._from, self._moved = event.position(), False
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._from is None:
+            return
+        way = event.position() - self._from
+        if not self._moved and way.manhattanLength() < 4:
+            return  # a click with a trembling hand
+        self._from, self._moved = event.position(), True
+        self.setCursor(Qt.ClosedHandCursor)
+        self.dragged.emit(way.x(), way.y())
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.LeftButton:
+            return
+        self._from = None
+        self.setCursor(Qt.OpenHandCursor)
+        if self._moved:
+            self._moved = False
+            self.dropped.emit()
 
     def put(self, pixmap: QPixmap) -> None:
         self._full = pixmap
@@ -467,16 +511,17 @@ class StudioDialog(QDialog):
         self.model = model
         self.scene: pictures.Scene | None = None
         self._make = None  # how the scene on show is made, for another side of it
-        self._turn = 0.0
+        self._turn = (0.0, 0.0)  # how far it was turned: round, and up or down
+        self._dragging = False
         self._back: list = []  # what was looked at before
         self._kept: dict = {}  # pictures that were taken already: the way back takes no time
         self._zooms, self._sign = zooms or Zooms(None), signature(model)  # … and the zoomed ones, by what they show
         self._point = self._point_shown = ""  # the fastening point that is seen from close by
-        self._scene: tuple = (None, None)  # the last scene that was built: the quick picture and the good one are of the same
+        self._scene: tuple = (None, None)  # (how, the scene that was built): every side of it is a picture of the same
         self._save_to = ""  # a picture that is saved as soon as its zoomed pictures are made
         self.cards: list[_CardView] = []
         self._scenery: places.Scenery | None = None
-        self.room = Darkroom(self)
+        self.room = Darkroom(self, quiet=native.LIB is not None)
         self.room.ready.connect(self._ready)
         self.room.going.connect(lambda done: self.bar.setValue(int(done * 100)))
         self.room.failed.connect(lambda _key, message: self._say(f"ทำภาพไม่สำเร็จ: {message}"))
@@ -490,8 +535,13 @@ class StudioDialog(QDialog):
         self.title.setWordWrap(True)
         left.addWidget(self.title)
         self.frame = _Frame()
+        self.frame.dragged.connect(self._dragged)
+        self.frame.dropped.connect(self._dropped)
         left.addWidget(self.frame, 1)
         self.bar = QProgressBar()
+        stays = self.bar.sizePolicy()
+        stays.setRetainSizeWhenHidden(True)  # or the picture would change its size every time
+        self.bar.setSizePolicy(stays)
         self.bar.setRange(0, 100)
         self.bar.setFormat("กำลังสร้างภาพ %p%")
         left.addWidget(self.bar)
@@ -567,7 +617,7 @@ class StudioDialog(QDialog):
             self._scenery = places.Scenery(self.model)
         return self._scenery
 
-    def _show(self, make, keep: bool, title: str, turn: float = 0.0, place: bool = False) -> None:
+    def _show(self, make, keep: bool, title: str, turn: tuple = (0.0, 0.0), place: bool = False) -> None:
         if keep and self._make is not None:
             self._back.append((self._make, self._point_shown, self._turn, self.title.text(), self._place_shown, [v.card for v in self.cards]))
         self._make, self._turn, self._point_shown, self._place_shown = make, turn, self._point, place
@@ -587,33 +637,43 @@ class StudioDialog(QDialog):
             self._ready((make, turn), *kept)
             return
 
-        def scene():
-            if self._scene[0] != (make, turn):
-                s = make()
-                s.yaw += turn
-                self._scene = (make, turn), s
-            return self._scene[1]
-
-        def quick():  # a small picture with few lamps: something to look at while the good one is made
-            return replace(scene(), lamps=12)
-
         self.bar.setValue(0)
         self.bar.show()
         self._ask_buttons()
-        self._good = scene
-        self.room.ask((make, turn, QUICK), quick, *QUICK)
+        self._rough(finish=False)
+
+    def _side(self, make, turn: tuple, lamps: int = 0) -> pictures.Scene:
+        """The scene from the side it is turned to; it is built once. Runs in the worker."""
+        how, base = self._scene
+        if how is not make:
+            base = make()
+            self._scene = make, base
+        return replace(base, yaw=base.yaw + turn[0], pitch=_tilted(base.pitch, turn[1]), lamps=lamps or base.lamps)
+
+    def _rough(self, finish: bool) -> None:
+        """A small picture with few lamps: something to look at while it is turned, and while the good one is made."""
+        make, turn = self._make, self._turn
+        width, height = (round(v * self._size) for v in QUICK)
+        self.room.ask((make, turn, QUICK), lambda: self._side(make, turn, 12), width, height, finish)
+
+    _size = 1.0  # the rough picture: so many times QUICK
 
     def _ready(self, key, scene, shot) -> None:
-        if key[:2] != (self._make, self._turn):
+        if key[0] is not self._make:
             return  # another one was asked for meanwhile
         if key[2:] == (QUICK,):
-            self.frame.put(picture(scene, shot, pictures.LARGE[0]))
-            if scene.cards is not None:
+            if not self._dragging and self.bar.isHidden():
+                return  # the good one is there already
+            self._size = min(max(round(4 * self._size * (SWIFT / max(self.room.took, 0.001)) ** 0.5) / 4, 1.0), 2.0)
+            self.frame.put(picture(scene, shot, min(round(self.frame.width() * self.frame.devicePixelRatioF()), pictures.LARGE[0])))
+            if scene.cards is not None and not self._dragging:
                 self._fill(scene.cards)
-            self.room.ask(key[:2], self._good, *pictures.LARGE)
+            if not self._dragging and not self.room.busy():  # busy: the good one, or another side, is on its way
+                self._good()
+            return
+        if key[1] != self._turn or self._dragging:
             return
         self._kept[key] = (scene, shot)
-        self._scene = (None, None)
         while len(self._kept) > 8:
             self._kept.pop(next(iter(self._kept)))
         self.scene = scene
@@ -622,6 +682,33 @@ class StudioDialog(QDialog):
         if scene.cards is not None:
             self._fill(scene.cards)
         self._ask_buttons()
+
+    def _good(self) -> None:
+        make, turn = self._make, self._turn
+        self.room.ask((make, turn), lambda: self._side(make, turn), *pictures.LARGE)
+
+    # ---- turned by the mouse
+    def _dragged(self, dx: float, dy: float) -> None:
+        if self._make is None:
+            return
+        self._dragging = True
+        base = self._scene[1].pitch if self._scene[0] is self._make else 0.0
+        tilt = _tilted(base, self._turn[1] + dy * 0.4) - base  # no farther than it goes, or the way back would be as long
+        self._turn = (self._turn[0] - dx * 0.4, tilt)
+        self._rough(finish=True)
+
+    def _dropped(self) -> None:
+        if not self._dragging:
+            return
+        self._dragging = False
+        kept = self._kept.get((self._make, self._turn))
+        if kept:
+            self._ready((self._make, self._turn), *kept)
+            return
+        self.bar.setValue(0)
+        self.bar.show()
+        self._ask_buttons()
+        self._good()
 
     def _say(self, text: str) -> None:
         self.bar.hide()
@@ -714,7 +801,7 @@ class StudioDialog(QDialog):
     # ---- what a person does
     def turn(self, degrees: float) -> None:
         if self._make is not None:
-            self._turn += degrees
+            self._turn = (self._turn[0] + degrees, self._turn[1])
             self._shoot()
 
     def go_back(self) -> None:
@@ -732,6 +819,7 @@ class StudioDialog(QDialog):
     def _decided(self, part_id: str, values: dict, all_same: bool) -> None:
         self.changed.emit(part_id, values, all_same)
         self._kept.clear()
+        self._scene = (None, None)
         self.cards = []  # their words have changed
         self._show(self._make, False, fixings.text_of(self.model.part(part_id).fix) if self.model.part(part_id) else "", self._turn)
 

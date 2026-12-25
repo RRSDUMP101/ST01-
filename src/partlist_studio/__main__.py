@@ -22,6 +22,11 @@ if len(sys.argv) > 1 and sys.argv[1] == "--cad-check":  # for the test of a buil
 
     sys.exit(0 if have_ocp() else 3)
 
+if len(sys.argv) > 1 and sys.argv[1] == "--fast-check":  # … and is the library for fast pictures?
+    from partlist_studio import native
+
+    sys.exit(0 if native.LIB else 3)
+
 from partlist_studio.app import main
 
 sys.exit(main())

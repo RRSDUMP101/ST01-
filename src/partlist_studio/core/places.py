@@ -12,6 +12,7 @@ import math
 
 import numpy as np
 
+from .. import native
 from . import fitting, fixings, studio, surface, zbuffer
 from .assembly3d import REF_GROUP, AssemblyModel, Part3D
 from .pictures import Card, Map, Mark, Scene
@@ -205,8 +206,13 @@ class Scenery:
             c = (_corners(*self.shapes.box(p)) - mid) @ axes.T
             if (c[:, :2].min(axis=0) > b[:2]).any() or (c[:, :2].max(axis=0) < a[:2]).any() or c[:, 2].min() > b[2] or c[:, 2].max() < -NEAR * half:
                 continue
-            t = screen((self.shapes.tri(p.detailed()) - mid) @ axes.T)
-            t = t[zbuffer.with_pixels(t, n, n)]
+            if native.LIB:
+                move = -(axes @ mid)
+                t = native.turn(self.shapes.tri(p.detailed()), axes * [[1 / grid], [1 / grid], [1]],
+                                ((move[0] - shift[0]) / grid + n / 2, (move[1] - shift[1]) / grid + n / 2, move[2]), n, n)[0]
+            else:
+                t = screen((self.shapes.tri(p.detailed()) - mid) @ axes.T)
+                t = t[zbuffer.with_pixels(t, n, n)]
             cut = t[:, :, 2].min(axis=1) < -NEAR * half  # a big sheet that reaches past the front of the picture
             if cut.any():
                 t = np.concatenate([t[~cut], studio.saw(t[cut], (-1e9, -1e9, -NEAR * half), (1e9, 1e9, 1e9), faces=False)[0]])

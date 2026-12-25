@@ -421,8 +421,8 @@ def test_the_second_line_of_a_name_is_not_cut(app):
     both = ink(f"{one} {two}", 110, 60)  # wraps between the words
     assert abs(both - alone) < .02 * alone
     assert ink("", 110, 60) == 0
-    much = ink("เสาหน้า " * 30, 110, 60)  # more than two lines: … at the end
-    assert 0 < much < 3 * ink("เสาหน้า " * 2, 250, 60)
+    much = ink("เสาหน้า " * 30, 110, 60)  # more than two lines: … at the end, however long it goes on (fonts differ in width)
+    assert much > ink("เสาหน้า", 250, 60) and much == ink("เสาหน้า " * 90, 110, 60)
 
 
 def test_a_double_click_on_a_card_opens_its_picture(window, app):

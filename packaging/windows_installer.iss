@@ -1,6 +1,6 @@
 ; Inno Setup script - Windows installer for RRS Part List Studio
 ; Build after PyInstaller:  iscc /DAppVersion=0.1.0 packaging\windows_installer.iss
-; Output: dist\installer\RRS-PartListStudio-Setup-<version>.exe
+; Output: dist\installer\RRS-Assembly-and-Installation-Manual-Setup-<version>.exe
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -17,7 +17,7 @@ DefaultDirName={autopf}\RRS Part List Studio
 DefaultGroupName=RRS Part List Studio
 DisableProgramGroupPage=yes
 OutputDir=..\dist\installer
-OutputBaseFilename=RRS-PartListStudio-Setup-{#AppVersion}
+OutputBaseFilename=RRS-Assembly-and-Installation-Manual-Setup-{#AppVersion}
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\{#AppExe}
 Compression=lzma2/max

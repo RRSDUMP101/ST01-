@@ -57,8 +57,8 @@
 
 ### ติดตั้งบน Windows (แนะนำ)
 1. เปิด GitHub → แท็บ **Actions** → รายการ **test-and-build** ล่าสุด (เครื่องหมาย ✓ สีเขียว)
-2. ส่วน **Artifacts** ด้านล่าง → ดาวน์โหลด **`RRS-PartListStudio-Windows-Setup`** แล้วแตกไฟล์ zip
-3. ดับเบิลคลิก **`RRS-PartListStudio-Setup-0.1.0.exe`** → Next → Install
+2. ส่วน **Artifacts** ด้านล่าง → ดาวน์โหลด **`RRS-Assembly-and-Installation-Manual-Windows-Setup`** แล้วแตกไฟล์ zip
+3. ดับเบิลคลิก **`RRS-Assembly-and-Installation-Manual-Setup-0.1.0.exe`** → Next → Install
    (ไม่ต้องใช้สิทธิ์ Administrator · ถ้า Windows SmartScreen เตือน ให้กด *More info → Run anyway* เพราะโปรแกรมยังไม่ได้ลงลายเซ็นดิจิทัล)
 4. เปิดโปรแกรมจากไอคอน **RRS Part List Studio** บนเดสก์ท็อปหรือเมนู Start
 

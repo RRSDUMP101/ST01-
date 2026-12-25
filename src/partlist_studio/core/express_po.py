@@ -85,6 +85,39 @@ class PoData:
         u = self.usual.get(vendor_code)
         return u if u is not None and u.n >= MIN_SAMPLES else self.usual_all
 
+    def to_dict(self) -> dict:
+        """For the other PCs (JSON): they do not read Express themselves. Without the folder - it is of this PC only."""
+        days = lambda u: [u.middle, u.most, u.n]  # noqa: E731
+        return {
+            "company": self.company, "read_at": self.read_at.isoformat(timespec="seconds"), "stamp": self.stamp,
+            "orders": [[o.no, _iso(o.date), o.vendor_code, o.vendor, o.ref, _iso(o.due), _iso(o.done), o.status,
+                        [[x.code, x.name, x.unit, x.ordered, x.left, x.price] for x in o.lines]] for o in self.orders],
+            "usual": {k: days(u) for k, u in self.usual.items()}, "usual_all": days(self.usual_all),
+            "last": {k: [_iso(b.when), b.vendor_code, b.vendor, b.price] for k, b in self.last.items()}, "bought": self.bought}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> PoData:
+        return cls(
+            company=str(d.get("company") or ""), read_at=datetime.fromisoformat(d["read_at"]), stamp=as_stamp(d.get("stamp")),
+            orders=[ExpressPO(o[0], _day(o[1]), o[2], o[3], o[4], _day(o[5]), _day(o[6]), o[7], [ExpressLine(*x) for x in o[8]])
+                    for o in d["orders"]],
+            usual={k: Usual(*u) for k, u in d["usual"].items()}, usual_all=Usual(*d["usual_all"]),
+            last={k: Bought(_day(b[0]), *b[1:]) for k, b in d["last"].items()},
+            bought={k: {str(day): float(n) for day, n in days.items()} for k, days in d["bought"].items()})
+
+
+def _iso(day: date | None) -> str | None:
+    return day.isoformat() if day is not None else None
+
+
+def _day(text: str | None) -> date | None:
+    return date.fromisoformat(text) if text else None
+
+
+def as_stamp(rows) -> tuple:
+    """The stamp of the files again as it was before it went through JSON."""
+    return tuple(tuple(r) if isinstance(r, list) else r for r in rows or ())
+
 
 def has_orders(folder: str | Path) -> bool:
     """The folder holds the PO tables of a company."""

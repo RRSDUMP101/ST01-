@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeade
                                QTableView, QVBoxLayout, QWidget)
 
 from ...core.models import COLUMN_KEYS, STATUSES, Part
+from ..saving import beside
 from ..state import AppState
 from ..table_models import ChoiceDelegate, PartFilterProxy, PartTableModel
 from ..widgets import PageHeader, button, empty_hint
@@ -130,7 +131,7 @@ class PartListPage(QWidget):
         flat = self.state.flats.get(part.part_no)
         if flat is not None and part.material and flat.material != part.material:
             flat.material = part.material
-            self.state.save_laser()
+            beside(self.state, self.state.save_laser)  # the Part List is a file of this PC: it is changed all the same
 
     def _external_change(self) -> None:
         if not self._editing:
@@ -206,11 +207,11 @@ class PartListPage(QWidget):
             if flat is not None and flat.material != part.material:
                 flat.material = part.material
                 flats += 1
-        if flats:
-            self.state.save_laser()
+        saved = not flats or beside(self.state, self.state.save_laser)
         self.model.refresh()
         self.state.mark_dirty()
-        self.state.notify(f"เปลี่ยนวัสดุ {len(changed)} รายการ" + (f" · อัปเดตคลังรูปคลี่ {flats} รหัส" if flats else ""))
+        self.state.notify(f"เปลี่ยนวัสดุ {len(changed)} รายการ" + (
+            "" if not flats else f" · อัปเดตคลังรูปคลี่ {flats} รหัส" if saved else " · ⚠ คลังรูปคลี่ยังไม่ได้อัปเดต (ติดต่อเครื่องหลักไม่ได้)"))
 
     def renumber(self) -> None:
         self.state.partlist.renumber()

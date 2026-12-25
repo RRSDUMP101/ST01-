@@ -80,6 +80,14 @@ jobs:
       - name: Build LibreDWG dwg2dxf (macOS) so .dwg opens without ODA File Converter
         if: runner.os == 'macOS'
         run: scripts/build_libredwg_unix.sh "$LIBREDWG_VERSION"
+      - name: Several PCs with the same data, as real programs on this system (Windows, macOS)
+        timeout-minutes: 25
+        run: >-
+          python -m pytest -q --durations=10 tests/test_multi_pc.py tests/test_pc_link.py tests/test_pc_api.py
+          tests/test_shelf.py tests/test_one_program.py tests/test_pages_shared.py tests/test_cancelled_docs.py
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm packaging/partlist_studio.spec
       - name: Check the app opens on older macOS and its signature is valid (macOS)

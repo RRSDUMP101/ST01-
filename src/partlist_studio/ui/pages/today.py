@@ -287,10 +287,11 @@ class TodayPage(QWidget):
             doc = next((d for d in job_documents(job, self.state.stock, self.state.ledger) if d.doc_type == "FR"), None)
             if doc is None:
                 return
-            doc.doc_no = self.state.ledger.next_no(doc.doc_type, doc.date)
-            self.state.ledger.docs.append(doc)
-            job.docs.append(doc.doc_no)
-            self.state.save_jobs()
+            with self.state.one_save():
+                doc.doc_no = self.state.ledger.next_no(doc.doc_type, doc.date)
+                self.state.ledger.docs.append(doc)
+                job.docs.append(doc.doc_no)
+                self.state.save_jobs()
             self.state.ledger_changed.emit()
         self.actions.go("movements")
         self.pages["movements"].open_doc(doc.doc_no)

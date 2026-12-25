@@ -112,6 +112,7 @@ class StockItem:
     remark: str = ""
     code_truncated: bool = False
     extra: dict = field(default_factory=dict)  # Express unit set (ใหญ่/ซื้อ/ขาย + ตัวคูณ), สินค้าทดแทน, ผู้จัดจำหน่าย  # Express text reports cut codes longer than 16 characters
+    uid: str = field(default="", compare=False)  # which one it is on every PC that shares the data (core/shelf.py)
 
     def get(self, key: str):
         return getattr(self, key)
@@ -176,6 +177,7 @@ class StockList:
                     item.set(key, raw[key])
             item.code_truncated = bool(raw.get("code_truncated", False))
             item.extra = dict(raw.get("extra") or {})
+            item.uid = str(raw.get("uid") or "")
             items.append(item)
         return cls(items=items, source=data.get("source", ""), has_quantities=data.get("has_quantities", True))
 

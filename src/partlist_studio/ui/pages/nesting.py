@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ...core import laser, nesting
 from ...core.nesting import Placement
+from ...core.shelf import NotSaved
 from ...core.smart_search import find as find_rows
 from ...core.stock import FOOT_MM, feet_size, feet_text, find_by_code, length_mm, material_family, sheet_size_mm
 from .. import theme
+from ..saving import SharedBoxes, beside
 from ..state import AppState
 from ..widgets import (Card, FlowLayout, PageHeader, button, empty_hint, fill, fit_to_screen, labeled, selected_rows,
                        table)
@@ -31,6 +33,10 @@ SRC_JOBS = "jobs"
 FLAT_HEADERS = ["รหัส", "ชิ้นส่วน", "วัสดุ", "หนา (มม.)", "ขนาด (มม.)", "รู", "ระยะตัด/ชิ้น (ม.)", "เวลา/ชิ้น (นาที)",
                 "เลขที่แบบ", "Rev.", "จากไฟล์", "บันทึกเมื่อ"]
 CHECK_HEADERS = ["ระดับ", "รหัส", "ชิ้นส่วน", "งาน / SO", "ปัญหา"]
+
+
+def _state_of(prog: laser.CutProgram) -> tuple:
+    return prog.status, prog.cut_sheets, prog.repeat, [dict(x) for x in prog.placements]
 
 
 class SheetView(QGraphicsView):
@@ -794,6 +800,7 @@ class NestingPage(QWidget):
         self.state, self.actions = state, actions
         self.groups: list[nesting.NestGroup] = []
         self.demand: laser.Demand | None = None
+        self._asked: tuple | None = None  # (thickness, jobs) the plan was asked with; None: from the Part List
         self.issues: list[laser.Issue] = []
         self._row_group: list[nesting.NestGroup] = []
         self.sheet_chosen: dict[tuple[str, float], tuple[float, float]] = {}  # (family, thk) -> (w, l) picked by hand
@@ -836,6 +843,9 @@ class NestingPage(QWidget):
         state.partlist_changed.connect(self._sync_sets)
         state.jobs_changed.connect(self._refresh_jobs)
         state.laser_changed.connect(self._refresh_laser)
+        self._shared = SharedBoxes(state, [(self.gap.value, self.gap.setValue), (self.margin.value, self.margin.setValue),
+                                           (self.rotate.isChecked, self.rotate.setChecked)])
+        state.settings_changed.connect(self._show_params)
         self._sync_sets()
         self._refresh_jobs()
         if not state.settings.get("laser/source"):  # first use: the jobs when some still have parts to cut
@@ -1064,9 +1074,13 @@ class NestingPage(QWidget):
     def laser_params(self) -> laser.LaserParams:
         p = self.state.settings.laser
         p.gap, p.margin, p.rotate = self.gap.value(), self.margin.value(), self.rotate.isChecked()
-        self.state.settings.laser = p
+        self._shared.save(lambda: setattr(self.state.settings, "laser", p))  # a plan may be tried without the main PC
         self.state.settings.set("nest/default_thk", self.default_thk.value())
         return p
+
+    def _show_params(self) -> None:
+        p = self.state.settings.laser
+        self._shared.load([p.gap, p.margin, p.rotate])
 
     def params(self) -> nesting.NestParams:
         return self.laser_params().nest_params()
@@ -1148,9 +1162,10 @@ class NestingPage(QWidget):
                 else:
                     self._clear_plan("ไม่มีงานที่ยังต้องตัด – ตัดครบ หรืออยู่ในคิวเลเซอร์แล้ว (เปิดงานผลิต หรือเลือก Part List)")
                 return
-            demand = laser.demand_from_jobs(self.state.jobs, self.state.flats, self.state.cut_queue.programs,
-                                            self.state.xref_lookup, self.default_thk.value(), job_nos)
+            self._asked = (self.default_thk.value(), job_nos)
+            demand = self._job_demand()
         else:
+            self._asked = None
             demand = laser.demand_from_partlist(self.state.partlist, self._sets(), self.default_thk.value())
         if not demand.parts:
             self._clear_plan("")
@@ -1170,6 +1185,12 @@ class NestingPage(QWidget):
         self.demand = demand
         self._lay_out(params)
         self.state.notify(f"แผนตัด {sum(len(g.sheets) for g in self.groups)} แผ่น")
+
+    def _job_demand(self) -> laser.Demand:
+        """What the chosen jobs still have to cut now (without what is in the queue)."""
+        thickness, job_nos = self._asked
+        return laser.demand_from_jobs(self.state.jobs, self.state.flats, self.state.cut_queue.programs, self.state.xref_lookup,
+                                      thickness, job_nos)
 
     def _lay_out(self, params: laser.LaserParams, select: tuple[str, float] | None = None) -> None:
         """Nest the parts of the demand on the sheets (the sizes chosen per material/thickness, or the ones with
@@ -1556,7 +1577,7 @@ class NestingPage(QWidget):
         if is_custom(prog.sheet_name):
             self.edit_program(prog)
             return
-        params = self.laser_params()
+        params, before = self.laser_params(), _state_of(prog)
         nest = replace(params.nest_params(), gap=params.nest_params().gap_for(prog.thickness))
         sheet, keys = laser.program_sheet(prog)
         parts = [prog.nest_part(k) for k in keys]
@@ -1564,7 +1585,7 @@ class NestingPage(QWidget):
         dialog = FillDialog(f"โปรแกรม {prog.no} (เพิ่มทุกแผ่น × {prog.repeat})",
                             laser.flats_for(self.state.flats, prog.family, prog.thickness), [(label, sheet, parts)],
                             nest, params.align_parts, self)
-        if dialog.exec() and dialog.part() is not None:
+        if dialog.exec() and dialog.part() is not None and not self._changed_meanwhile(prog, before):
             try:
                 n = laser.add_to_program(prog, dialog.part(), dialog.qty.value(), params)
             except ValueError as exc:
@@ -1578,7 +1599,7 @@ class NestingPage(QWidget):
 
     def edit_program(self, prog: laser.CutProgram) -> None:
         """จัดวางเอง: a program on a sheet of a size added by hand, not cut yet (every sheet of it the same)."""
-        params = self.laser_params()
+        params, before = self.laser_params(), _state_of(prog)
         nest = replace(params.nest_params(), gap=params.nest_params().gap_for(prog.thickness))
         sheet, keys = laser.program_sheet(prog)
         parts = [prog.nest_part(k) for k in keys]
@@ -1586,7 +1607,7 @@ class NestingPage(QWidget):
                              f"({feet_size(prog.sheet_w, prog.sheet_h)}) × {prog.repeat} แผ่น",
                              [(f"{prog.no} · {prog.sheet_size}", sheet)], parts,
                              laser.flats_for(self.state.flats, prog.family, prog.thickness), nest, params.align_parts, self)
-        if editor.exec():
+        if editor.exec() and not self._changed_meanwhile(prog, before):
             layouts, parts = editor.edited()
             if not layouts[0].placements:
                 self.actions.error("ไม่มีชิ้นงานบนแผ่น", "เอาชิ้นออกหมดแล้ว – ถ้าไม่ตัดแผ่นนี้ ใช้ปุ่ม ยกเลิกโปรแกรม แทน")
@@ -1597,14 +1618,40 @@ class NestingPage(QWidget):
                 self.state.notify(f"จัดวางเองโปรแกรม {prog.no}: {prog.pieces} ชิ้น/แผ่น · ใช้เนื้อเหล็ก {prog.utilization:.0%}")
         editor.deleteLater()
 
+    def _planned(self) -> dict[str, int]:
+        """Pieces on the sheets of the plan that the jobs asked for (without those filled in by hand from the library)."""
+        asked, out = {p.key: p.qty for p in self.demand.parts}, {}
+        for g in self.groups:
+            for sheet in g.sheets:
+                for pl in sheet.placements:
+                    key = g.parts[pl.part].key
+                    if key in asked:
+                        out[key] = min(asked[key], out.get(key, 0) + 1)
+        return out
+
+    def _changed_meanwhile(self, prog: laser.CutProgram, before: tuple) -> bool:
+        """The queue changed on another PC while the window was open here."""
+        if any(p is prog for p in self.state.cut_queue.programs) and _state_of(prog) == before:
+            return False
+        self._refresh_laser()
+        self.actions.error("โปรแกรมนี้เพิ่งเปลี่ยน", f"{prog.no} ถูกแก้ ตัด หรือลบจากเครื่องอื่นระหว่างที่เปิดหน้าต่างนี้ – ยังไม่ได้บันทึก "
+                           "ตรวจรายการล่าสุดแล้วทำอีกครั้ง")
+        return True
+
     def make_programs(self) -> None:
         if not self.groups or self.demand is None:
             return
-        progs = laser.make_programs(self.groups, self.state.cut_queue, self.laser_params(), self.demand.source)
+        if self.state.role != "alone" and self._asked is not None:  # planned on another PC meanwhile: not cut twice
+            now = {p.key: p.qty for p in self._job_demand().parts}
+            if any(now.get(key, 0) < n for key, n in self._planned().items()):
+                raise NotSaved("ชิ้นงานในแผนนี้เพิ่งถูกตัด หรือเข้าคิวเลเซอร์จากเครื่องอื่นแล้ว – กด คำนวณแผนตัด อีกครั้ง")
+        params = self.laser_params()
+        with self.state.one_save():
+            progs = laser.make_programs(self.groups, self.state.cut_queue, params, self.demand.source)
+            self.state.save_laser()
         self.groups = []
         self.make_btn.setEnabled(False)
         self.fill_plan_btn.setEnabled(False)
-        self.state.save_laser()
         self._refresh_jobs()
         self.tabs.setCurrentIndex(2)
         self.state.notify(f"สร้างโปรแกรมตัด {len(progs)} โปรแกรม ({sum(p.repeat for p in progs)} แผ่น) เข้าคิวเลเซอร์")
@@ -1701,7 +1748,7 @@ class NestingPage(QWidget):
         issues = laser.check_parts(parts, params)
         out = laser.export_package(progs, folder, params, parts, issues,
                                    f"ใบสั่งตัดเลเซอร์ {', '.join(sorted({j for p in progs for j in p.jobs})) or ''}")
-        self.state.save_laser()
+        beside(self.state, self.state.save_laser)  # the files are written: the note in the queue may wait
         self.state.notify(f"แพ็กเลเซอร์: {out['programs']} โปรแกรม · {out['parts']} ชิ้น → {folder}")
         if QMessageBox.question(self, "แพ็กเลเซอร์", f"บันทึกแล้วที่\n{folder}\n\nเปิดโฟลเดอร์?") == QMessageBox.Yes:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
@@ -1731,17 +1778,19 @@ class NestingPage(QWidget):
         if prog is None or prog.status not in laser.OPEN:
             self.actions.error("เลือกโปรแกรม", "เลือกโปรแกรมที่ยังไม่ตัดเสร็จในคิว")
             return
+        before = _state_of(prog)
         dialog = CutDialog(prog, self.state.settings.get("laser/operator"), self)
         ok = dialog.exec()
         sheets, operator, remnant = dialog.sheets.value(), dialog.operator.text().strip(), dialog.remnant.text().strip()
         dialog.deleteLater()
-        if not ok:
+        if not ok or self._changed_meanwhile(prog, before):
             return
         self.state.settings.set("laser/operator", operator)
-        n, doc = laser.apply_cut(prog, sheets, self.state.jobs, self.state.ledger, operator, remnant)
-        self.state.save_jobs()
+        with self.state.one_save():  # the program, the jobs and the draft of the sheets together
+            n, doc = laser.apply_cut(prog, sheets, self.state.jobs, self.state.ledger, operator, remnant)
+            self.state.save_jobs()
+            self.state.save_laser()
         self.state.ledger_changed.emit()
-        self.state.save_laser()
         self.state.notify(f"{prog.no} ตัดแล้ว {prog.cut_sheets}/{prog.repeat} แผ่น"
                           + (f" · ชิ้นงานผ่านขั้นตัด {n} ชิ้น" if n else "")
                           + (f" · ร่าง {doc.doc_no} จ่ายแผ่นเหล็ก (หน้า เบิก/รับ สต็อก)" if doc else ""))
@@ -1753,7 +1802,8 @@ class NestingPage(QWidget):
                 != QMessageBox.Yes:
             return
         for p in progs:
-            p.status = laser.ST_CANCELLED
+            if p.status in laser.OPEN:  # not cut on another PC while the question was open
+                p.status = laser.ST_CANCELLED
         self.state.save_laser()
         self._refresh_jobs()
 

@@ -192,6 +192,42 @@ def racks_from_locations(locations, racks: list[Rack] | None = None) -> list[Rac
     return sorted(racks, key=lambda r: (r.aisle, r.order, r.side, r.code))
 
 
+def merge_racks(seen: list[Rack], new: list[Rack], now: list[Rack]) -> tuple[list[Rack], list[tuple[str, str]]]:
+    """What somebody made of the map they saw (seen -> new), done to the map as it is now: racks others added or changed
+    meanwhile stay. Answers the map and the racks two people changed: [(code, 'moved' / 'gone' / 'exists')]."""
+    def by_code(racks):
+        out: dict[tuple[str, int], dict] = {}
+        for r in racks:
+            n = 0
+            while (r.code, n) in out:
+                n += 1
+            out[(r.code, n)] = r.to_dict()
+        return out
+
+    was, want, have = by_code(seen), by_code(new), by_code(now)
+    if was == have:
+        return list(new), []
+    clashes = []
+    for key, row in was.items():
+        if want.get(key) == row:
+            continue  # not touched
+        if key not in have:
+            if key in want:
+                clashes.append((key[0], "gone"))
+        elif have[key] not in (row, want.get(key)):
+            clashes.append((key[0], "moved"))
+        elif key in want:
+            have[key] = want[key]
+        else:
+            del have[key]
+    for key, row in want.items():
+        if key in was:
+            continue
+        if have.setdefault(key, row) != row:
+            clashes.append((key[0], "exists"))
+    return [Rack.from_dict(r) for r in have.values()], clashes
+
+
 @dataclass
 class StoreMap:
     racks: list[Rack] = field(default_factory=list)

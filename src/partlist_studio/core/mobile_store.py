@@ -65,11 +65,17 @@ class StoreWork:
 
     def set_location(self, device, location: str, codes: list, new_ok: bool = False) -> dict:
         """Put the items in a slot ("" = no location any more). Answers what each had before (to undo)."""
-        self._need(device)
         from .mobile import MobileError
 
+        self._need(device)
         if device.role not in PLACE_ROLES:
             raise MobileError("บทบาทของเครื่องนี้ตั้งตำแหน่งเก็บไม่ได้", 403)
+        return self.put_in_slot(location, codes, new_ok, lambda *line: self._audit(device, *line))
+
+    def put_in_slot(self, location: str, codes: list, new_ok: bool, audit) -> dict:
+        """The same for a phone and another PC; audit(action, type, id, before, after) writes the log."""
+        from .mobile import MobileError
+
         loc = norm(location)
         if loc:
             if len(loc) > MAX_LOCATION or not _LOCATION.fullmatch(loc):
@@ -95,7 +101,7 @@ class StoreWork:
             self.state.catalog.set_location(code, loc)
             after = self._location(code, item)
             out.append({"key": _key(code), "code": code, "name": name, "before": before, "location": after})
-            self._audit(device, "stock.location", "item", code, {"location": before}, {"location": after})
+            audit("stock.location", "item", code, {"location": before}, {"location": after})
         self.state.save_catalog()
         self._event("location", None)
         return {"location": loc, "slot": self._slot(loc) if loc else None, "items": out}

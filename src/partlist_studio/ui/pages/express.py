@@ -19,11 +19,13 @@ from ...core.access import AccessDenied, Perm
 from ...core.express_codes import ST_AUTO, ST_EXACT, resolve_models, resolved_to_model, summary
 from ...core.item_form import build_item_form
 from ...core.partlist_express import build_partlist_express
+from ...core.shelf import NotSaved
 from ...core.stock import StockList, export_requirements
 from ...core.tabular import read_table, write_table
 from ...core.xref import XREF_HEADERS, CodeXref, XrefEntry, suggest_links
 from .. import theme
 from ..printing import open_document
+from ..saving import denied, shown_again, without
 from ..state import AppState
 from ..widgets import Card, PageHeader, button, empty_hint, run_async
 from ..work_dialogs import NewCodeDialog
@@ -32,6 +34,9 @@ _COUNT_CODE = re.compile(r"^\d{2}-\d{4}-\d{4}$")
 
 EXPRESS_FILTER = ("ไฟล์จาก Express (*.xlsx *.xls *.csv *.txt *.prn);;Excel (*.xlsx *.xls);;CSV (*.csv);;"
                   "รายงานข้อความ (*.txt *.prn)")
+
+
+_DEFAULTS = {"express/warehouse": "01", "express/category": "21", "express/account_group": "ST01", "express/outbox_minmax": "1"}
 
 
 def _table(headers: list[str]) -> QTableWidget:
@@ -52,6 +57,8 @@ class ExpressPage(QWidget):
         self.actions = actions
         self.stock_page = stock_page
         self.sheets_page = sheets_page
+        self._xref_rows: list[XrefEntry] = []  # the pair of every row: edited by itself, never by its number
+        self._xref_shown: list[list] = []
         s = state.settings
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -101,7 +108,7 @@ class ExpressPage(QWidget):
                                                 ("กลุ่มบัญชี (สินค้าใหม่)", self.account_group, "account_group")]):
             form.addWidget(QLabel(label), i // 2, (i % 2) * 2)
             form.addWidget(edit, i // 2, (i % 2) * 2 + 1)
-            edit.editingFinished.connect(lambda e=edit, k=key: s.set(f"express/{k}", e.text().strip()))
+            edit.editingFinished.connect(lambda e=edit, k=key: self._set_shared(f"express/{k}", e.text().strip()))
         exp.body.addLayout(form)
         row = QHBoxLayout()
         for text, slot, tip in (
@@ -202,8 +209,28 @@ class ExpressPage(QWidget):
 
         state.stock_changed.connect(self._summary)
         state.xref_changed.connect(self._show_xref)
+        state.settings_changed.connect(self._show_settings)
         self._summary()
         self._show_xref()
+        self.refresh_outbox()
+
+    # ---- settings all PCs share ------------------------------------------------
+    def _set_shared(self, key: str, value: str) -> None:
+        if self.state.settings.get(key, _DEFAULTS.get(key, "")) != value:
+            with shown_again(self, self._show_settings):
+                self.state.settings.set(key, value)
+
+    def _show_settings(self) -> None:
+        """As they are now: also when another PC changed one. A box somebody types in stays."""
+        s = self.state.settings
+        for name in ("warehouse", "department", "category", "account_group"):
+            box, key = getattr(self, name), f"express/{name}"
+            text = s.get(key, _DEFAULTS.get(key, ""))
+            if box.text() != text and not (box.hasFocus() and box.isModified()):
+                box.setText(text)
+        self.outbox_minmax.blockSignals(True)
+        self.outbox_minmax.setChecked(s.get("express/outbox_minmax", "1") == "1")
+        self.outbox_minmax.blockSignals(False)
         self.refresh_outbox()
 
     # ---- ส่งเข้า Express ------------------------------------------------------
@@ -256,7 +283,7 @@ class ExpressPage(QWidget):
         row.addWidget(self.outbox_info, 1)
         self.outbox_minmax = QCheckBox("รวมจุดสั่งซื้อ Min/Max")
         self.outbox_minmax.setChecked(self.state.settings.get("express/outbox_minmax", "1") == "1")
-        self.outbox_minmax.toggled.connect(lambda on: (self.state.settings.set("express/outbox_minmax", "1" if on else "0"),
+        self.outbox_minmax.toggled.connect(lambda on: (self._set_shared("express/outbox_minmax", "1" if on else "0"),
                                                        self.refresh_outbox()))
         row.addWidget(self.outbox_minmax)
         for text, slot, kind, tip in (
@@ -309,6 +336,7 @@ class ExpressPage(QWidget):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if c == 0:
                     item.setData(Qt.UserRole, d.doc_no)
+                    item.setData(Qt.UserRole + 1, d.express_no)  # what the person sees when typing over it
                 t.setItem(r, c, item)
         t.blockSignals(False)
         counts = box.counts()
@@ -338,13 +366,17 @@ class ExpressPage(QWidget):
             QTimer.singleShot(0, self.refresh_outbox)
             return
         try:
-            changed = self.state.set_express_no(doc, number, source="outbox")
+            changed = self.state.set_express_no(doc, number, source="outbox", seen=key.data(Qt.UserRole + 1))
         except (AccessDenied, ValueError) as e:
             self.actions.error("ใส่เลขที่ Express ไม่ได้", str(e))
             QTimer.singleShot(0, self.refresh_outbox)
             return
+        except NotSaved:
+            QTimer.singleShot(0, self.refresh_outbox)
+            raise
         if changed:
-            self.state.save_library()
+            with shown_again(self, self.refresh_outbox):
+                self.state.save_library()
             self.state.notify(f"{doc.doc_no} → เลขที่ Express {doc.express_no}")
             QTimer.singleShot(0, self.state.ledger_changed.emit)
 
@@ -357,12 +389,9 @@ class ExpressPage(QWidget):
             self.state.notify("เลือกแถว ⚠ ยกเลิกใน Express ด้วย ก่อน")
             return
         if not self.state.can(Perm.DOC_CANCEL_KEYED):
-            self.actions.error("ทำไม่ได้", str(AccessDenied(Perm.DOC_CANCEL_KEYED, self.state.actor)))
+            self.actions.error("ทำไม่ได้", denied(self.state, Perm.DOC_CANCEL_KEYED))
             return
-        for d in docs:
-            d.void_in_express = False
-            self.state.log("doc.void_in_express_done", "doc", d.doc_no, after={"express_no": d.express_no})
-        self.state.save_library()
+        self.state.void_done(docs)
         self.state.ledger_changed.emit()
 
     def practice_bot(self) -> None:
@@ -384,7 +413,7 @@ class ExpressPage(QWidget):
         from ..express_bot_dialog import ExpressBotDialog
 
         if not self.state.can(Perm.EXPRESS_KEY):
-            self.actions.error("คีย์เข้า Express ไม่ได้", str(AccessDenied(Perm.EXPRESS_KEY, self.state.actor)))
+            self.actions.error("คีย์เข้า Express ไม่ได้", denied(self.state, Perm.EXPRESS_KEY))
             return
         docs = self.outbox().docs
         if not docs:
@@ -395,7 +424,7 @@ class ExpressPage(QWidget):
 
     def export_outbox(self) -> None:
         if not self.state.can(Perm.EXPORT_COST):
-            self.actions.error("ส่งออกไม่ได้", str(AccessDenied(Perm.EXPORT_COST, self.state.actor)))
+            self.actions.error("ส่งออกไม่ได้", denied(self.state, Perm.EXPORT_COST))
             return
         box = self.outbox()
         if box.empty:
@@ -423,24 +452,30 @@ class ExpressPage(QWidget):
             self.actions.error("อ่านไฟล์ไม่ได้", str(e))
             return
         if not self.state.can(Perm.EXPRESS_NUMBER):
-            self.actions.error("ใส่เลขที่ Express ไม่ได้", str(AccessDenied(Perm.EXPRESS_NUMBER, self.state.actor)))
+            self.actions.error("ใส่เลขที่ Express ไม่ได้", denied(self.state, Perm.EXPRESS_NUMBER))
             return
         preview = express_out.preview_express_numbers(self.state.ledger, numbers)
         todo = [r for r in preview if r[2].startswith("ใส่เลขที่")]
         if not todo:
             self.state.notify("ไม่พบเลขที่ Express ใหม่ในไฟล์ (คอลัมน์สุดท้ายของชีท รายการส่ง Express)")
             return
+        was = {no: self.state.ledger.find(no).express_no for no, _ex, _what in todo}  # the numbers that are asked about
         lines = [f"{no} → {ex}: {what}" for no, ex, what in preview][:25]
         if QMessageBox.question(self, "นำเข้าเลขที่ Express", f"จะใส่เลขที่ {len(todo)} ใบ:\n" + "\n".join(lines)
                                 + "\n\nใส่เลขที่ไหม?") != QMessageBox.Yes:
             return
-        n = 0
-        by_no = {d.doc_no: d for d in self.state.ledger.docs}
-        for no, ex, _what in todo:
-            if self.state.set_express_no(by_no[no], ex, source=f"import:{Path(path).name}"):
-                n += 1
+        source = f"import:{Path(path).name}"
+        if self.state.role == "joined":  # all of them in one go
+            with shown_again(self, self.refresh_outbox):
+                n = len(self.state._ask("doc.express_no", source=source, numbers={
+                    no: {"number": ex, "was": was[no]} for no, ex, _what in todo}).get("changed") or [])
+        else:
+            by_no = {d.doc_no: d for d in self.state.ledger.docs}
+            with self.state.one_save():
+                n = sum(self.state.set_express_no(by_no[no], ex, source=source, seen=was[no]) for no, ex, _what in todo)
+                if n:
+                    self.state.save_library()
         if n:
-            self.state.save_library()
             self.state.ledger_changed.emit()
         self.state.notify(f"ใส่เลขที่ Express แล้ว {n} ใบ")
 
@@ -460,10 +495,11 @@ class ExpressPage(QWidget):
             self.actions.error("ไม่พบรายการสินค้า", "ไม่พบหัวตาราง รหัสสินค้า / ชื่อสินค้า หรือบรรทัดรายการในรายงาน")
             return
         name = f"Express: {Path(path).name}"
-        self.state.add_stock_source(name, stock)
-        added = self.state.xref.merge(self._suggestions())
-        if added:
-            self.state.set_xref(self.state.xref)
+        with self.state.one_save():  # the balances and the codes found with them, or nothing
+            self.state.add_stock_source(name, stock)
+            added = self.state.xref.merge(self._suggestions())
+            if added:
+                self.state.set_xref(self.state.xref)
         title = f" ({report.title})" if report and report.title else ""
         self.state.notify(f"นำเข้า {len(stock.items)} รายการจาก Express{title}"
                           + (f" · จับคู่รหัสใหม่ {added} รายการ" if added else ""))
@@ -697,8 +733,12 @@ class ExpressPage(QWidget):
         self.state.notify(f"เพิ่มคู่รหัสจากชื่อสินค้า {added} รายการ (ตรวจแล้วติ๊ก ยืนยันแล้ว = Y)")
 
     def _show_xref(self) -> None:
-        self.xref_table.blockSignals(True)
         rows = self.state.xref.to_rows()[1:]
+        entries = self.state.xref.entries
+        if self._xref_rows and rows == self._xref_shown and [id(e) for e in entries] == [id(e) for e in self._xref_rows]:
+            return  # as it is shown (the change came from this table)
+        self._xref_rows, self._xref_shown = list(entries), rows
+        self.xref_table.blockSignals(True)
         self.xref_table.setRowCount(len(rows))
         for r, values in enumerate(rows):
             for c, text in enumerate(values):
@@ -706,11 +746,31 @@ class ExpressPage(QWidget):
         self.xref_table.blockSignals(False)
 
     def _xref_edited(self, *args) -> None:
-        rows = [[self.xref_table.item(r, c).text() if self.xref_table.item(r, c) else ""
-                 for c in range(self.xref_table.columnCount())] for r in range(self.xref_table.rowCount())]
-        self.state.xref = CodeXref.from_rows([XREF_HEADERS] + rows)
-        self.state.save_library()
+        if not args or args[0].row() >= len(self._xref_rows):
+            return
+        row = args[0].row()
+        entry = self._xref_rows[row]
+        entries = self.state.xref.entries
+        if not any(e is entry for e in entries):
+            if self.state.role != "alone":  # another PC took it out, or changed one of its codes, while the cell was open
+                QTimer.singleShot(0, self, self._xref_again)
+                raise NotSaved("แถวนี้เพิ่งถูกแก้จากเครื่องอื่น – ตอนนี้แสดงรายการล่าสุดแล้ว ตรวจแล้วพิมพ์อีกครั้ง")
+            entries.append(entry)  # a row that was empty until now
+        cells = [self.xref_table.item(row, c) for c in range(self.xref_table.columnCount())]
+        read = CodeXref.from_rows([XREF_HEADERS, [it.text() if it else "" for it in cells]]).entries
+        new = read[0] if read else XrefEntry("", "")
+        entry.code_a, entry.code_b, entry.name, entry.method, entry.confirmed = (
+            new.code_a, new.code_b, new.name, new.method, new.confirmed)
+        self._xref_shown[row] = [it.text() if it else "" for it in cells]
+        if self.state.role == "alone":  # rows without a code are not kept
+            self.state.xref.entries = [e for e in entries if e.code_a or e.code_b]
+        with shown_again(self, self._xref_again):
+            self.state.save_library()
         self.state.stock_changed.emit()
+
+    def _xref_again(self) -> None:
+        self._xref_rows = []
+        self._show_xref()
 
     def add_xref(self) -> None:
         self.state.xref.entries.append(XrefEntry("", ""))
@@ -718,9 +778,9 @@ class ExpressPage(QWidget):
         self.tabs.setCurrentIndex(1)
 
     def remove_xref(self) -> None:
-        rows = sorted({i.row() for i in self.xref_table.selectedIndexes()}, reverse=True)
-        for r in rows:
-            del self.state.xref.entries[r]
+        rows = {i.row() for i in self.xref_table.selectedIndexes()}
+        gone = [self._xref_rows[r] for r in rows if r < len(self._xref_rows)]
+        self.state.xref.entries = without(self.state.xref.entries, *gone)
         self.state.set_xref(self.state.xref)
 
     def import_xref(self) -> None:

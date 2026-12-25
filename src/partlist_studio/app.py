@@ -68,6 +68,31 @@ def main(argv: list[str] | None = None) -> int:
     if going_back:
         return 0  # this version did not come up twice: the one before it is being put back
 
+    from .ui import one_program
+
+    data = Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))  # as AppState.base_dir
+
+    def ask(who, folder) -> bool:
+        if install is not None:
+            try:
+                updater.up(update_folder())  # this version works, it only may not open: it must not be taken out again
+            except OSError:
+                pass
+        return one_program.ask_person(who, folder)
+
+    lock = one_program.begin(data, argv[1:], ask=ask)
+    if lock is None:
+        return 0  # the program is open already
+    first = one_program.FirstProgram(data)
+    try:
+        return run(app, argv, install, first)
+    finally:
+        first.close()
+        lock.unlock()
+
+
+def run(app: QApplication, argv: list[str], install: updater.Install | None, first) -> int:
+    """The program itself; `first` (ui/one_program.py) is told when the window is there."""
     from .ui import theme
     from .ui.main_window import MainWindow
 
@@ -81,6 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     window.updates.use(update_folder(), install)
     window.restore_session()  # the size, place and page it was left with (maximized on a laptop screen)
     window.show()
+    app.aboutToQuit.connect(first.close)
+    first.use(window)
     QTimer.singleShot(600, window.welcome)  # a person who has never used it is greeted by the assistant
     for arg in argv[1:]:
         if arg.endswith(".rrspl"):

@@ -627,9 +627,12 @@ class CutProgram:
 class CutQueue:
     programs: list[CutProgram] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    numbers = None  # callable(date) on a PC that shares the data of another one: that one gives the numbers
 
     def next_no(self, when: str | None = None) -> str:
         """LC6910-0001: LC + Buddhist year (2 digits) + month + running number."""
+        if self.numbers is not None:
+            return self.numbers(when)
         d = date.fromisoformat((when or date.today().isoformat())[:10])
         prefix = f"LC{(d.year + 543) % 100:02d}{d.month:02d}"
         n = self.counters.get(prefix, 0) + 1

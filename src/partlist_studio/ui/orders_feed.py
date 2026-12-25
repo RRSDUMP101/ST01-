@@ -1,6 +1,8 @@
 """The POs and the stock movements of Express for the whole program (core/express_po.py, core/express_moves.py), read in the
 background: when the program opens, every few minutes when Express saved something, and when somebody asks. Read only -
-nothing is ever written to Express."""
+nothing is ever written to Express.
+
+With several PCs only the main one reads Express: a joined PC gets what it read through the link (ui/pc_link.py)."""
 
 from __future__ import annotations
 
@@ -43,10 +45,29 @@ class OrdersFeed(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(EVERY_MINUTES * 60_000)
         self._timer.timeout.connect(self.refresh)
+        self._role = state.role
+        state.link_changed.connect(self._link_changed)
 
     @property
     def folder(self) -> str:
         return self.state.settings.get(DATA_FOLDER_KEY).strip()
+
+    @property
+    def ready(self) -> bool:
+        """Where the POs come from is known: there is nothing to choose on this PC."""
+        return self.state.role == "joined" or bool(self.folder)
+
+    @property
+    def can_read(self) -> bool:
+        return self.state.role != "joined" and bool(self.folder) and not self.busy
+
+    def _link_changed(self) -> None:
+        if self.state.role != self._role:  # joined now, or no longer: what it had was from somewhere else
+            self._role = self.state.role
+            if self._role != "joined" and self._timer.isActive():
+                self.state.po_data = self.state.move_data = None
+                self.refresh(True)
+        self.changed.emit()
 
     def set_folder(self, folder: str) -> None:
         self.state.settings.set(DATA_FOLDER_KEY, folder.strip())
@@ -62,6 +83,10 @@ class OrdersFeed(QObject):
         self._timer.stop()
 
     def refresh(self, force: bool = False) -> None:
+        if self.state.role == "joined":  # it comes by itself when the main PC read Express again
+            self.busy, self.error = False, ""
+            self.changed.emit()
+            return
         folder = self.folder
         if not folder:
             self.error = ""
@@ -83,6 +108,8 @@ class OrdersFeed(QObject):
 
     def _done(self, folder: str, data, moves=None) -> None:
         self.busy, self.error = False, ""
+        if self.state.role == "joined":
+            return  # it joined while this was read: the one of the main PC counts
         if folder != self.folder:
             self.refresh(True)
             return
@@ -115,6 +142,10 @@ class OrdersFeed(QObject):
     def status(self) -> str:
         """One line about where the POs come from."""
         data = self.state.po_data
+        if self.state.role == "joined":
+            if data is None:
+                return "ใบสั่งซื้อจาก Express มาจากเครื่องหลัก – เครื่องหลักยังไม่ได้ตั้งโฟลเดอร์ หรือยังอ่านไม่เสร็จ"
+            return f"✓ {data.company} · เครื่องหลักอ่านจาก Express · ข้อมูลเปลี่ยนล่าสุด {data.read_at:%d/%m %H:%M} น."
         if self.busy and data is None:
             return "กำลังอ่านใบสั่งซื้อจาก Express…"
         if not self.folder:

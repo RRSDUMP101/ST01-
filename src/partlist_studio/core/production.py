@@ -17,7 +17,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from .models import Part
-from .movements import DocLine, Ledger, StockDoc, lines_from_parts
+from .movements import ST_CANCELLED, ST_POSTED, DocLine, Ledger, StockDoc, lines_from_parts
 from .stock import StockList, _key, find_by_code
 
 STEPS = ["ตัด", "พับ", "เหยียบปิด", "เชื่อม", "กลึง", "ทำสี"]
@@ -76,6 +76,7 @@ class JobPart:
     material: str = ""
     thickness: float = 0
     scrapped: dict[str, float] = field(default_factory=dict)  # step -> pieces spoiled there (เสีย)
+    uid: str = field(default="", compare=False)  # which one it is on every PC that shares the data (core/shelf.py)
 
     @property
     def to_make(self) -> float:
@@ -179,6 +180,7 @@ class LogEntry:
     qty: float
     note: str = ""
     by: str = ""  # who recorded it (the name of the phone, '' = on the PC)
+    uid: str = field(default="", compare=False)  # which one it is on every PC that shares the data (core/shelf.py)
 
 
 @dataclass
@@ -326,6 +328,7 @@ class RawUse:
     qty: float = 0  # per piece, in the raw material's unit (แผ่น, เส้น, กก.)
     unit: str = ""
     source: str = ""  # how it was found
+    uid: str = field(default="", compare=False)  # which one it is on every PC that shares the data (core/shelf.py)
 
 
 RAW_HEADERS = ["รหัสชิ้นส่วน", "ชื่อชิ้นส่วน", "รหัสวัตถุดิบ", "วัตถุดิบ", "ใช้ต่อชิ้น", "หน่วย", "ที่มา"]
@@ -387,25 +390,219 @@ def job_documents(job: Job, stock: StockList, ledger: Ledger, raw_uses: list[Raw
     return docs
 
 
-def mark_document(job: Job, doc: StockDoc) -> None:
-    """After a job document is saved: remember what was issued / received."""
-    qty = {}
+def _part_key(code: str, name: str) -> str:
+    return _key(code) or "#" + name
+
+
+def _doc_quantities(doc: StockDoc) -> dict[str, float]:
+    qty: dict[str, float] = {}
     for line in doc.lines:
-        qty[_key(line.code) or "#" + line.name] = qty.get(_key(line.code) or "#" + line.name, 0) + line.qty
-    for p in job.parts:
-        k = _key(p.code) or "#" + p.name
-        if k not in qty:
-            continue
-        if doc.doc_type == "FR":
-            take = min(qty[k], p.finished - p.received)
-            p.received += take
+        k = _part_key(line.code, line.name)
+        qty[k] = qty.get(k, 0) + line.qty
+    return qty
+
+
+def counts_on_job(doc: StockDoc) -> str:
+    """The number of the job parts a document adds to when it is saved: 'received', 'issued' or '' (none)."""
+    if doc.doc_type == "FR":
+        return "received"
+    return "issued" if doc.doc_type in ("PD", "OU") and "ชิ้นส่วน" in doc.remark else ""
+
+
+def mark_document(job: Job, doc: StockDoc) -> None:
+    """After a job document is saved: remember what was issued / received. The document keeps what it added
+    (StockDoc.marked), so the same document never adds twice and cancelling it takes back exactly that."""
+    if doc.marked is None:
+        doc.marked = []
+        qty, field_ = _doc_quantities(doc), counts_on_job(doc)
+        for i, p in enumerate(job.parts if field_ else []):
+            k = _part_key(p.code, p.name)
+            if k not in qty:
+                continue
+            open_ = (p.finished - p.received) if field_ == "received" else (p.required - p.issued)
+            take = max(0, min(qty[k], open_))  # fewer beds than before: more may be issued than is needed now
+            setattr(p, field_, getattr(p, field_) + take)
             qty[k] -= take
-        elif doc.doc_type in ("PD", "OU") and "ชิ้นส่วน" in doc.remark:
-            take = min(qty[k], p.required - p.issued)
-            p.issued += take
-            qty[k] -= take
+            if take:
+                doc.marked.append({"job": job.job_no, "at": i, "uid": p.uid, "key": k, "field": field_, "qty": take})
     if doc.doc_no not in job.docs:
         job.docs.append(doc.doc_no)
+
+
+@dataclass
+class Uncount:
+    """One number of a job part that still counts a cancelled document: what it is now and what it will be."""
+
+    job_no: str
+    at: int  # which part of the job
+    code: str
+    name: str
+    field: str  # issued / received
+    doc_no: str
+    now: float
+    after: float
+    unit: str = ""
+
+    @property
+    def qty(self) -> float:
+        return round(self.now - self.after, 6)
+
+    @property
+    def field_name(self) -> str:
+        return "เบิกแล้ว" if self.field == "issued" else "รับเข้าแล้ว"
+
+
+def _marked_part(job: Job, mark: dict) -> int | None:
+    """Where the part of a mark is now (parts may have been put in or taken out since)."""
+    if mark.get("uid"):
+        at = next((i for i, p in enumerate(job.parts) if p.uid == mark["uid"]), None)
+        if at is not None:
+            return at
+    fits = [i for i, p in enumerate(job.parts) if _part_key(p.code, p.name) == mark.get("key")]
+    return mark["at"] if mark.get("at") in fits else fits[0] if fits else None
+
+
+def _marked(doc: StockDoc, job_no: str, key: str, field_: str) -> float:
+    """What a document noted that it added to a number of the job."""
+    return sum(float(m["qty"]) for m in doc.marked or () if (m.get("job"), m.get("key"), m.get("field")) == (job_no, key, field_))
+
+
+def _alive(job: Job, docs: list[StockDoc], field_: str, but: StockDoc | None = None) -> list[StockDoc]:
+    """The saved documents of the job that count in this number, in the order they were saved."""
+    out = [d for d in docs if d is not but and d.job == job.job_no and d.status == ST_POSTED and counts_on_job(d) == field_]
+    return sorted(out, key=lambda d: d.posted_at)
+
+
+def _unnoted(job: Job, alive: list[StockDoc], field_: str, numbers: dict[int, float]) -> dict[int, float]:
+    """{part: number} without what the saved documents noted as their own in that very part."""
+    free = dict(numbers)
+    for d in alive:
+        for m in d.marked or ():
+            if (m.get("job"), m.get("field")) == (job.job_no, field_) and (at := _marked_part(job, m)) in free:
+                free[at] -= float(m["qty"])
+    return free
+
+
+def uncount(job: Job, doc: StockDoc, docs: list[StockDoc], values: dict | None = None) -> list[Uncount]:
+    """What a document that is (being) cancelled still adds to issued / received of its job; changes nothing.
+
+    A document that knows what it added (marked) gives exactly that back. One saved by an older version: a part keeps what
+    the other saved documents of the job account for, and what is above that is taken off - never more than the document
+    had. Then the room is filled again with what the other saved documents have and could not add when they were saved,
+    because the number was full already (the same draft made twice, a replacement): their pieces have left the stock too.
+    `values`: {(at, field): number} already worked out for other documents (cancelled_counts)."""
+    values = {} if values is None else values
+    before: dict[tuple[int, str], float] = {}  # what the numbers were, in the order they are touched
+    freed: dict[tuple[str, str], dict[int, float]] = {}  # (key, field) -> {part: taken off}
+    quantities: dict[int, dict[str, float]] = {}  # of each other document, worked out once
+
+    def had(d: StockDoc, key: str) -> float:
+        if id(d) not in quantities:
+            quantities[id(d)] = _doc_quantities(d)
+        return quantities[id(d)].get(key, 0)
+
+    def number(at: int, field_: str) -> float:
+        return values.get((at, field_), getattr(job.parts[at], field_))
+
+    def take(at: int, field_: str, qty: float, key: str) -> float:
+        now = number(at, field_)
+        after = round(max(0.0, now - qty), 6)
+        if now - after <= 1e-9:
+            return 0.0
+        before.setdefault((at, field_), now)
+        values[(at, field_)] = after
+        room = freed.setdefault((key, field_), {})
+        room[at] = room.get(at, 0) + now - after
+        return now - after
+
+    if doc.marked is not None:
+        for mark in doc.marked:
+            at = _marked_part(job, mark) if mark.get("job") == job.job_no else None
+            if at is not None:
+                take(at, mark["field"], float(mark["qty"]), mark.get("key") or "")
+    elif (field_ := counts_on_job(doc)) and doc.posted_at:
+        alive = _alive(job, docs, field_, doc)
+        for k, qty in _doc_quantities(doc).items():
+            places = [i for i, p in enumerate(job.parts) if _part_key(p.code, p.name) == k]
+            kept = sum(_marked(d, job.job_no, k, field_) if d.marked is not None else had(d, k) for d in alive)
+            left = min(qty, sum(number(i, field_) for i in places) - kept)
+            free = _unnoted(job, alive, field_, {i: number(i, field_) for i in places})
+            # it was filled from the first part on; the rest from any part, only when the free pieces do not reach
+            for i, most in [(i, free[i]) for i in reversed(places)] + [(i, left) for i in reversed(places)]:
+                if (qty_ := min(left, most)) > 1e-9:
+                    left -= take(i, field_, qty_, k)
+    for (k, field_), room in freed.items():
+        have = sum(had(d, k) for d in _alive(job, docs, field_, doc))
+        places = set(room) | {i for i, p in enumerate(job.parts) if _part_key(p.code, p.name) == k}
+        left = have - sum(number(i, field_) for i in places)
+        for at in sorted(room):
+            p = job.parts[at]
+            open_ = (p.finished if field_ == "received" else p.required) - number(at, field_)
+            add = min(left, room[at], open_)
+            if add > 1e-9:
+                values[(at, field_)] = round(number(at, field_) + add, 6)
+                left -= add
+    return [Uncount(job.job_no, at, job.parts[at].code, job.parts[at].name, field_, doc.doc_no, now, values[(at, field_)],
+                    job.parts[at].unit)
+            for (at, field_), now in before.items() if now - values[(at, field_)] > 1e-9]
+
+
+def hand_over(job: Job, docs: list[StockDoc]) -> None:
+    """Saved documents that could not add all they have (the number was full) note it as soon as it is theirs: what the
+    job counts and no other saved document explains. Cancelling one of them then takes the right amount back. The numbers
+    of the job do not change."""
+    for field_ in ("issued", "received"):
+        alive = _alive(job, docs, field_)
+        keys = dict.fromkeys(k for d in alive if d.marked is not None for k in _doc_quantities(d))
+        for k in keys:
+            places = [i for i, p in enumerate(job.parts) if _part_key(p.code, p.name) == k]
+            free = _unnoted(job, alive, field_, {i: getattr(job.parts[i], field_) for i in places})
+            spare = sum(free.values()) - sum(_doc_quantities(d).get(k, 0) for d in alive if d.marked is None)
+            for d in alive:
+                if d.marked is None:
+                    continue
+                for at in places:
+                    missing = _doc_quantities(d).get(k, 0) - _marked(d, job.job_no, k, field_)
+                    qty = round(min(missing, spare, free[at]), 6)
+                    if qty > 1e-9:
+                        d.marked = [*d.marked, {"job": job.job_no, "at": at, "uid": job.parts[at].uid, "key": k,
+                                                "field": field_, "qty": qty}]
+                        free[at] -= qty
+                        spare -= qty
+
+
+def take_off(job: Job, rows: list[Uncount]) -> None:
+    """Take the quantities of these rows off the job (all of them, or those a person chose)."""
+    for r in rows:
+        part = job.parts[r.at]
+        setattr(part, r.field, round(max(0.0, getattr(part, r.field) - r.qty), 6))
+
+
+def unmark_document(job: Job, doc: StockDoc, docs: list[StockDoc]) -> list[Uncount]:
+    """A saved document of the job is cancelled: what it added to issued / received is taken back, as far as no other saved
+    document of the job accounts for it. Returns what really changed."""
+    rows = uncount(job, doc, docs)
+    take_off(job, rows)
+    doc.marked = []
+    hand_over(job, docs)
+    return rows
+
+
+def cancelled_counts(jobs: list[Job], docs: list[StockDoc]) -> list[Uncount]:
+    """Jobs whose issued / received still count a document that was cancelled earlier (before cancelling took it back):
+    one row per part and document, nothing is changed."""
+    by_no = {}
+    for j in jobs:
+        by_no.setdefault(j.job_no, j)
+    of_job: dict[str, list[StockDoc]] = {}  # each document is only compared with those of its own job
+    for d in docs:
+        of_job.setdefault(d.job, []).append(d)
+    values: dict[str, dict] = {}
+    out = []
+    for d in docs:
+        if d.status == ST_CANCELLED and d.posted_at and d.job in by_no:
+            out += uncount(by_no[d.job], d, of_job[d.job], values.setdefault(d.job, {}))
+    return out
 
 
 def _ceil(x: float) -> float:

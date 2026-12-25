@@ -33,7 +33,7 @@ function RecordSheet({ part, close, onDone }) {
   const save = async () => {
     setBusy(true);
     try {
-      const ans = await api.change('record', { job_no: part.job_no, index: part.index, step, qty, note }, `บันทึก${step} ${part.code}`);
+      const ans = await api.change('record', { job_no: part.job_no, index: part.index, code: part.code, step, qty, note }, `บันทึก${step} ${part.code}`);
       feedback.ok();
       if (!ans.queued) toast(`บันทึก${step} ${num(ans.taken)} ชิ้นแล้ว · ${ans.part.status_text}`, 'ok');
       close();
@@ -87,7 +87,7 @@ function ScrapSheet({ part, step: first, close, onDone }) {
   const save = async () => {
     setBusy(true);
     try {
-      const ans = await api.change('scrap', { job_no: part.job_no, index: part.index, step, qty, reason }, `เสีย ${part.code}`);
+      const ans = await api.change('scrap', { job_no: part.job_no, index: part.index, code: part.code, step, qty, reason }, `เสีย ${part.code}`);
       feedback.warn();
       if (!ans.queued) toast(`บันทึกเสีย ${num(ans.taken)} ชิ้น – ระบบให้ทำใหม่จากขั้นแรกแล้ว`, 'warn', 3600);
       close();

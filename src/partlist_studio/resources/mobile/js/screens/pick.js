@@ -35,7 +35,8 @@ export function PickJobScreen({ route }) {
   };
   const send = async () => {
     const s = pickSession.get();
-    const lines = Object.entries(s.picked).map(([index, v]) => ({ index: Number(index), qty: v.qty, verified: v.verified }));
+    const codeOf = new Map((s.lines || []).map((l) => [l.index, l.code]));
+    const lines = Object.entries(s.picked).map(([index, v]) => ({ index: Number(index), code: codeOf.get(Number(index)) || '', qty: v.qty, verified: v.verified }));
     setBusy(true);
     try {
       const ans = await api.change('pick', { job_no: s.job_no, lines }, `หยิบของ ${s.job_no}`);

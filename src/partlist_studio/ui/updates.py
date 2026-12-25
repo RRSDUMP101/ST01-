@@ -14,7 +14,8 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QCheckBox, QFrame, QHBoxLayout, QLabel, QMessageBox
 
 from ..core import updater
-from ..core.access import AccessDenied, Perm
+from ..core.access import Perm
+from .saving import denied
 from .widgets import Card, button
 
 AUTO_KEY, RESUME_KEY, NOTES_KEY = "updates/auto", "updates/resume", "updates/notes"
@@ -238,7 +239,7 @@ class Updates(QObject):
             if self._reopen:
                 self.state.settings.set(RESUME_KEY, self.phones_were)
             self.state.settings.q.sync()
-            updater.backup_data(self.state.data_dir(), self.update.version)
+            updater.backup_data(self.state.base_dir(), self.update.version)
             updater.launch(self.folder, self.install, self.staged, self.update.version, self._reopen, args,
                            self.update.sha256 if self.install.kind == updater.PORTABLE else "")
             if self._leaving:
@@ -406,7 +407,7 @@ class UpdateCard(Card):
         state = self.updates.state
         if state.can(Perm.SETTINGS_ADMIN):
             return True
-        self.updates.window.actions.error("ไม่มีสิทธิ์", str(AccessDenied(Perm.SETTINGS_ADMIN, state.actor)))
+        self.updates.window.actions.error("ไม่มีสิทธิ์", denied(state, Perm.SETTINGS_ADMIN))
         return False
 
     def _auto(self, on: bool) -> None:

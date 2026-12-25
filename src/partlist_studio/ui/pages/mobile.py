@@ -8,7 +8,7 @@ import html
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,15 +33,17 @@ from PySide6.QtWidgets import (
 
 from ...core import certs
 from ...core import tunnel as tunnels
-from ...core.access import AccessDenied, Perm
+from ...core.access import Perm
 from ...core.mobile import KIND_NAMES, ROLES
 from ...core.mobile_store import CONFIRM_ROLES
+from ...core.pc_devices import PC_ROLE
 from ...core.production import STEPS
 from ...core.qr import location_payload
 from ...core.store_map import Rack, parse_location, racks_from_locations
 from .. import theme
 from ..mobile_hub import MobileHub
 from ..printing import open_document, qr_image, write_location_labels_pdf
+from ..saving import denied, shown_again
 from ..state import AppState
 from ..widgets import Card, PageHeader, button, empty_hint, fill, selected_rows, table
 
@@ -114,6 +116,8 @@ class StoreMapView(QWidget):
 
 
 class MobilePage(QWidget):
+    join_wanted = Signal(str)  # use the data of the program at this address (the settings page has the way to do it)
+
     def __init__(self, state: AppState, actions, hub: MobileHub | None = None, parent=None):
         super().__init__(parent)
         self.state, self.actions = state, actions
@@ -180,7 +184,7 @@ class MobilePage(QWidget):
 
         right = QVBoxLayout()
         steps = Card("ขั้นตอน (ครั้งแรกของแต่ละเครื่อง)")
-        text = QLabel(
+        text = self.steps = QLabel(
             "<ol style='margin-left:-20px'>"
             "<li>ต่อมือถือ/แท็บเล็ตเข้า <b>Wi-Fi เดียวกับคอมเครื่องนี้</b></li>"
             "<li>เปิดกล้องมือถือ <b>สแกน QR</b> ทางซ้าย → หน้าติดตั้งจะเปิดขึ้น</li>"
@@ -191,6 +195,7 @@ class MobilePage(QWidget):
             "ถ้า Windows ถามเรื่องไฟร์วอลล์ ให้กด <b>อนุญาต</b> (เครือข่ายส่วนตัว)</p>")
         text.setWordWrap(True)
         text.setTextFormat(Qt.RichText)
+        self._steps_here = text.text()
         steps.body.addWidget(text)
         right.addWidget(steps)
         right.addWidget(self._online_card())
@@ -204,6 +209,11 @@ class MobilePage(QWidget):
         self.http_port.setRange(1024, 65535)
         self.http_port.setValue(int(self.hub.option("http_port")))
         form.addRow("พอร์ตหน้าติดตั้ง (http)", self.http_port)
+        self._ports_shown = (self.port.value(), self.http_port.value())
+        self.port_note = QLabel()
+        self.port_note.setWordWrap(True)
+        self.port_note.setObjectName("Hint")
+        form.addRow("", self.port_note)
         self.autostart = QCheckBox("เปิดใช้งานมือถือทุกครั้งที่เปิดโปรแกรม")
         self.autostart.setChecked(bool(self.hub.option("autostart")))
         self.autostart.toggled.connect(self._autostart_toggled)
@@ -215,18 +225,18 @@ class MobilePage(QWidget):
         self.count_direct.clicked.connect(self._count_direct_clicked)
         form.addRow("", self.count_direct)
         opts.body.addLayout(form)
-        apply_btn = button("ใช้พอร์ตใหม่", tooltip="บันทึกพอร์ต แล้วเปิดการเชื่อมต่อใหม่")
-        apply_btn.clicked.connect(self.apply_ports)
-        opts.body.addWidget(apply_btn, 0, Qt.AlignLeft)
+        self.apply_btn = button("ใช้พอร์ตใหม่", tooltip="บันทึกพอร์ต แล้วเปิดการเชื่อมต่อใหม่")
+        self.apply_btn.clicked.connect(self.apply_ports)
+        opts.body.addWidget(self.apply_btn, 0, Qt.AlignLeft)
         right.addWidget(opts)
         cert = Card("ใบรับรองของเครื่องนี้")
         self.cert_info = QLabel()
         self.cert_info.setWordWrap(True)
         self.cert_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         cert.body.addWidget(self.cert_info)
-        renew = button("สร้างใบรับรองใหม่…", tooltip="ใช้เมื่อคอมเปลี่ยนเครื่อง/ใบรับรองรั่วไหล – มือถือทุกเครื่องต้องติดตั้งใหม่")
-        renew.clicked.connect(self.renew_cert)
-        cert.body.addWidget(renew, 0, Qt.AlignLeft)
+        self.renew_btn = button("สร้างใบรับรองใหม่…", tooltip="ใช้เมื่อคอมเปลี่ยนเครื่อง/ใบรับรองรั่วไหล – มือถือทุกเครื่องต้องติดตั้งใหม่")
+        self.renew_btn.clicked.connect(self.renew_cert)
+        cert.body.addWidget(self.renew_btn, 0, Qt.AlignLeft)
         right.addWidget(cert)
         right.addStretch(1)
         side = QWidget()
@@ -390,6 +400,8 @@ class MobilePage(QWidget):
     def _show_online(self) -> None:
         state = self.hub.online_state
         on = state in (tunnels.ON, tunnels.STARTING)
+        self.online_btn.setEnabled(not self.hub.joined)
+        self.online_pick.setEnabled(not self.hub.joined)
         self.online_btn.setText("ปิดออนไลน์" if on else "เปิดออนไลน์")
         self.online_btn.setProperty("kind", "" if on else "primary")
         self.online_btn.style().unpolish(self.online_btn)
@@ -397,7 +409,7 @@ class MobilePage(QWidget):
         self.online_copy.setEnabled(self.hub.online)
         self.invite_btn.setEnabled(self.hub.online)
         for w in (self.online_mode, self.online_token, self.online_url):
-            w.setEnabled(not on)
+            w.setEnabled(not on and not self.hub.joined)
         if self.hub.online:
             pair = ("เครื่องใหม่นอกโรงงาน: กด <b>เชิญเครื่องใหม่</b> แล้วส่งข้อความทาง LINE (ลิงก์ละ 1 เครื่อง) · "
                     "เครื่องที่จับคู่ในโรงงานแล้ว กด <b>ใช้นอกโรงงาน</b> ในหน้าตั้งค่าของแอป")
@@ -412,6 +424,8 @@ class MobilePage(QWidget):
             text = "กำลังเปิด…" if not self.hub.downloading else self.online_status.text() or "กำลังดาวน์โหลด cloudflared …"
         elif self.hub.online_error:
             text = f"<b style='color:{theme.STATUS_COLORS['ขาด']}'>เปิดไม่ได้</b> – {html.escape(self.hub.online_error)}"
+        elif self.hub.joined:
+            text = "เปิด / ปิดลิงก์ออนไลน์ที่เครื่องหลัก"
         else:
             text = "ปิดอยู่ – มือถือใช้ได้เฉพาะใน Wi-Fi โรงงาน"
         self.online_status.setText(text)
@@ -445,6 +459,10 @@ class MobilePage(QWidget):
         empty_hint(self.devices, "ยังไม่มีมือถือที่จับคู่ – สแกน QR ในแท็บ เชื่อมต่อมือถือ")
         self.devices.itemSelectionChanged.connect(self._device_buttons)
         lay.addWidget(self.devices, 1)
+        self.devices_note = QLabel("มือถือจับคู่กับเครื่องหลัก – เปลี่ยนบทบาท สิทธิ์ และลบเครื่องได้ที่เครื่องหลักเท่านั้น")
+        self.devices_note.setObjectName("Hint")
+        self.devices_note.setWordWrap(True)
+        lay.addWidget(self.devices_note)
         return w
 
     # ---- งานจากมือถือ ---------------------------------------------------------------------------------------
@@ -533,13 +551,17 @@ class MobilePage(QWidget):
         self.toggle_btn.style().unpolish(self.toggle_btn)
         self.toggle_btn.style().polish(self.toggle_btn)
         if running:
-            n = len(self.hub.service.data.devices)
+            n = len(self._phones())
             self.status.setText(f"● เปิดอยู่ · {self.hub.app_url(self._ip())} · {n} เครื่อง")
+            color = theme.STATUS_COLORS["พร้อม"]
+        elif self.hub.joined:
+            self.status.setText(f"ใช้ร่วมกับเครื่องหลัก {self.hub.main_pc()[0]}".strip())
             color = theme.STATUS_COLORS["พร้อม"]
         else:
             self.status.setText("ปิดอยู่" + (f" – {self.hub.error}" if self.hub.error else ""))
             color = theme.STATUS_COLORS["ขาด"] if self.hub.error else theme.MUTED
         self.status.setStyleSheet(f"QLabel#StatusChip {{ background: {color}; }}")
+        self._show_ports()
         current = self._ip()
         self.address.blockSignals(True)
         self.address.clear()
@@ -552,8 +574,9 @@ class MobilePage(QWidget):
         self.address.setVisible(self.address.count() > 1)
         self.address.blockSignals(False)
         self.new_code_btn.setEnabled(running)
-        self.copy_btn.setEnabled(running)
+        self.copy_btn.setEnabled(running or bool(self.hub.main_pc()[1]))
         self._show_online()
+        self._show_steps()
         self._show_qr()
         self._fill_devices()
         self._fill_inbox()
@@ -571,6 +594,32 @@ class MobilePage(QWidget):
         if hasattr(window, "set_nav_badge"):
             window.set_nav_badge("mobile", pending)
 
+    def _show_ports(self) -> None:
+        """The ports as they are set now, and whose they are: on a joined PC everything here belongs to the main one."""
+        joined, main = self.hub.joined, self.state.role == "main"
+        ports = (int(self.hub.option("port")), int(self.hub.option("http_port")))
+        if ports != self._ports_shown:  # not what somebody is typing just now
+            self._ports_shown = ports
+            self.port.setValue(ports[0])
+            self.http_port.setValue(ports[1])
+        for w in (self.toggle_btn, self.port, self.http_port, self.apply_btn, self.renew_btn, self.count_direct,
+                  self.remote_pair, self.online_short, self.online_auto):
+            w.setEnabled(not joined)
+        self.autostart.blockSignals(True)
+        self.autostart.setChecked(bool(self.hub.option("autostart")))
+        self.autostart.blockSignals(False)
+        self.autostart.setEnabled(not joined and not main)
+        self.autostart.setToolTip("เครื่องหลักเปิดการเชื่อมต่อทุกครั้ง เพราะคอมเครื่องอื่นและมือถือใช้ข้อมูลจากเครื่องนี้" if main else "")
+        if joined:
+            name, url = self.hub.main_pc()
+            text = (f"มือถือและพอร์ตตั้งที่เครื่องหลัก <b>{html.escape(name)}</b> · ที่อยู่แอปมือถือ {html.escape(url)}"
+                    f" · หน้าติดตั้ง {html.escape(self.hub.main_setup_url())}" if url
+                    else "มือถือและพอร์ตตั้งที่เครื่องหลัก")
+        else:
+            text = html.escape(self.hub.notice)
+        self.port_note.setText(text)
+        self.port_note.setVisible(bool(text))
+
     def _ip(self) -> str:
         data = self.address.currentData() if self.address.count() else None
         if data == ONLINE and not self.hub.online:
@@ -579,7 +628,9 @@ class MobilePage(QWidget):
 
     def _link(self) -> str:
         """The link of the QR: the setup page on the Wi-Fi, or the app itself online (with the pairing code only when
-        pairing from outside is allowed - else the phones pair on the Wi-Fi first)."""
+        pairing from outside is allowed - else the phones pair on the Wi-Fi first). On a joined PC: the main PC."""
+        if self.hub.joined:
+            return self.hub.main_pc()[1]
         if self._ip() == ONLINE:
             s = self.hub.service
             code = s.pair_code if s.pairing_open and self.hub.option("remote_pair") else ""
@@ -588,7 +639,29 @@ class MobilePage(QWidget):
             return self.hub.online_url() + "/" + f"#pair={code}"
         return self.hub.setup_url(self._ip())
 
+    def _show_steps(self) -> None:
+        """On a joined PC the data, the ports and new phones are at the main PC."""
+        text = self._steps_here
+        if self.hub.joined:
+            name = html.escape(self.hub.main_pc()[0])
+            text = (f"<p>ข้อมูลอยู่ที่เครื่องหลัก <b>{name}</b> มือถือต่อกับเครื่องนั้น ไม่ได้ต่อกับคอมเครื่องนี้</p>"
+                    "<p><b>มือถือเครื่องใหม่:</b> จับคู่ที่หน้านี้ของเครื่องหลัก</p>"
+                    "<p>QR ทางซ้ายใช้เปิดแอปบนมือถือที่ติดตั้งแล้วเท่านั้น</p>")
+        if self.steps.text() != text:
+            self.steps.setText(text)
+
     def _show_qr(self, *_args) -> None:
+        if self.hub.joined:
+            name, url = self.hub.main_pc()
+            self.code.setText("")
+            self.qr.setToolTip(url)
+            if url:
+                self.qr.setPixmap(QPixmap.fromImage(qr_image(url, 300)))
+            else:
+                self.qr.setPixmap(QPixmap())
+                self.qr.setText("ยังไม่รู้ที่อยู่ของเครื่องหลัก")
+            self.code_left.setText(f"แอปมือถือของเครื่องหลัก {name}\nจับคู่เครื่องใหม่: ใช้ QR ที่หน้านี้ของเครื่องหลัก")
+            return
         if not self.hub.running:
             self.qr.setPixmap(QPixmap())
             self.qr.setText("กด เปิดใช้งานมือถือ ก่อน")
@@ -615,8 +688,12 @@ class MobilePage(QWidget):
                 self.qr.setPixmap(QPixmap.fromImage(qr_image(self._link(), 300)))
             self.code_left.setText("รหัสหมดเวลา – กด สร้างรหัสจับคู่ใหม่ (เครื่องที่จับคู่แล้วใช้ต่อได้)")
 
+    def _phones(self) -> list:
+        """The rows of the table. The other PCs are in the same list of the data, and on the page ตั้งค่า."""
+        return [d for d in self.hub.service.data.devices if d.role != PC_ROLE]
+
     def _fill_devices(self) -> None:
-        devices = self.hub.service.data.devices
+        devices = self._phones()
         rows = [[d.name, ROLES.get(d.role, d.role), d.station or "-", _when(d.last_seen), d.last_ip, _when(d.created), "ได้" if d.may_confirm else "-",
                  "ยกเลิกสิทธิ์" if d.revoked else "ใช้งาน"] for d in devices]
         selected = {devices[r].id for r in selected_rows(self.devices) if r < len(devices)} if self.devices.rowCount() else set()
@@ -627,11 +704,13 @@ class MobilePage(QWidget):
         self._device_buttons()
 
     def _device_buttons(self) -> None:
-        on = bool(selected_rows(self.devices))
+        joined = self.hub.joined  # the phones are looked after at the main PC
+        self.devices_note.setVisible(joined)
+        on = bool(selected_rows(self.devices)) and not joined
         for b in (self.role_btn, self.station_btn, self.revoke_btn, self.remove_btn):
             b.setEnabled(on)
         d = self._device()
-        self.right_btn.setEnabled(d is not None and d.role in CONFIRM_ROLES and not d.revoked)
+        self.right_btn.setEnabled(on and d is not None and d.role in CONFIRM_ROLES and not d.revoked)
 
     def _subs(self) -> list:
         subs = list(reversed(self.hub.service.data.inbox))
@@ -687,6 +766,7 @@ class MobilePage(QWidget):
     def _fill_racks(self) -> None:
         self._filling = True
         racks = self.hub.service.data.store_map.racks
+        self._racks_seen = [Rack.from_dict(r.to_dict()) for r in racks]  # as they are shown, whatever comes in meanwhile
         self.racks.setRowCount(len(racks))
         for r, rack in enumerate(racks):
             values = [rack.code, rack.name, rack.aisle, SIDE_TEXT.get(rack.side, "ซ้าย"), rack.order, rack.levels, rack.slots]
@@ -704,6 +784,10 @@ class MobilePage(QWidget):
     # ---- actions -----------------------------------------------------------------------------------------------
     def toggle(self) -> None:
         if self.hub.running:
+            if self.state.role == "main" and QMessageBox.question(
+                    self, "ปิดการเชื่อมต่อ", "เครื่องนี้เป็นเครื่องหลัก – ถ้าปิด คอมเครื่องอื่นและมือถือจะบันทึกข้อมูลไม่ได้\nปิดหรือไม่?") \
+                    != QMessageBox.Yes:
+                return
             self.hub.stop()
             self.state.notify("ปิดการเชื่อมต่อมือถือแล้ว")
             return
@@ -713,10 +797,21 @@ class MobilePage(QWidget):
         finally:
             QGuiApplication.restoreOverrideCursor()
         if not ok:
-            self.actions.error("เปิดการเชื่อมต่อมือถือไม่ได้", self.hub.error)
+            self._not_started()
             return
         self.tabs.setCurrentIndex(0)
         self.state.notify(f"เปิดใช้งานมือถือแล้ว – สแกน QR บนจอด้วยมือถือ ({self.hub.app_url(self._ip())})")
+
+    def _not_started(self) -> None:
+        """Why the connection does not open; when this program already runs here for somebody else: offer its data."""
+        if not self.hub.other_program or self.state.role != "alone":
+            self.actions.error("เปิดการเชื่อมต่อมือถือไม่ได้", self.hub.error)
+            return
+        if QMessageBox.question(self, "โปรแกรมนี้เปิดอยู่แล้วบนเครื่องนี้", f"{self.hub.error}\n\n"
+                                "ไปที่หน้า ตั้งค่า เพื่อใช้ข้อมูลร่วมกับโปรแกรมที่เปิดอยู่แล้วหรือไม่?") == QMessageBox.Yes:
+            if hasattr(self.window(), "go"):
+                self.window().go("settings")
+            self.join_wanted.emit(self.hub.other_program)
 
     def _autostart_toggled(self, on: bool) -> None:
         self.hub.set_options(autostart=bool(on))
@@ -733,7 +828,7 @@ class MobilePage(QWidget):
     def _allowed(self, perm) -> bool:
         if self.state.can(perm):
             return True
-        self.actions.error("ไม่มีสิทธิ์", str(AccessDenied(perm, self.state.actor)))
+        self.actions.error("ไม่มีสิทธิ์", denied(self.state, perm))
         return False
 
     def new_code(self) -> None:
@@ -755,16 +850,32 @@ class MobilePage(QWidget):
     def apply_ports(self) -> None:
         if not self._allowed(Perm.DEVICE_ADMIN):
             return
-        self.hub.set_options(port=self.port.value(), http_port=self.http_port.value())
+        port, http_port = self.port.value(), self.http_port.value()
+        if port == http_port:
+            self.actions.error("ใช้พอร์ตนี้ไม่ได้", "พอร์ตแอป กับ พอร์ตหน้าติดตั้ง ต้องเป็นคนละเลข")
+            return
+        paired = any(not d.revoked for d in self.hub.service.data.devices)
+        if port != int(self.hub.option("port")) and paired and QMessageBox.question(
+                self, "เปลี่ยนพอร์ต", f"เปลี่ยนพอร์ตแอปเป็น {port}?\n\nมือถือที่จับคู่แล้วต้องเปิดที่อยู่ใหม่" + self._pcs_after(
+                    f"จะติดต่อเครื่องนี้ไม่ได้ จนกว่าจะกด ตั้งค่า › คอมหลายเครื่อง › เปลี่ยนที่อยู่ ที่คอมเครื่องนั้น แล้วใส่ :{port} ต่อท้ายที่อยู่ "
+                    "(ไม่ต้องใช้รหัสใหม่)")) != QMessageBox.Yes:
+            return
+        self.hub.set_options(port=port, http_port=http_port)
         if self.hub.running and not self.hub.restart():
-            self.actions.error("เปิดการเชื่อมต่อมือถือไม่ได้", self.hub.error)
+            self._not_started()
         self.refresh()
+
+    def _pcs_after(self, what: str) -> str:
+        """The joined PCs a change here cuts off, by name, and what a person has to do there."""
+        names = [d.name for d in self.hub.service.pcs() if not d.revoked] if self.state.role == "main" else []
+        return f"\n\nคอมที่เชื่อมอยู่ {len(names)} เครื่อง ({', '.join(names[:8])}) {what}" if names else ""
 
     def renew_cert(self) -> None:
         if not self._allowed(Perm.DEVICE_ADMIN):
             return
-        if QMessageBox.question(self, "สร้างใบรับรองใหม่", "มือถือทุกเครื่องจะต้องติดตั้งใบรับรองใหม่ก่อนใช้แอปต่อ\nสร้างใหม่หรือไม่?") \
-                != QMessageBox.Yes:
+        if QMessageBox.question(self, "สร้างใบรับรองใหม่", "มือถือทุกเครื่องจะต้องติดตั้งใบรับรองใหม่ก่อนใช้แอปต่อ" + self._pcs_after(
+                "จะดูได้อย่างเดียว จนกว่าจะเชื่อมใหม่ด้วยรหัสใหม่ (ที่เครื่องนี้: ตั้งค่า › คอมหลายเครื่อง › + เพิ่มคอม แล้วที่คอมเครื่องนั้นกด เชื่อมใหม่)")
+                + "\n\nสร้างใหม่หรือไม่?") != QMessageBox.Yes:
             return
         folder = self.hub.folder / "certs"
         for name in ("ca.pem", "ca.key", "server.pem", "server.key"):
@@ -774,8 +885,7 @@ class MobilePage(QWidget):
         self.refresh()
 
     def _device(self):
-        rows = selected_rows(self.devices)
-        devices = self.hub.service.data.devices
+        rows, devices = selected_rows(self.devices), self._phones()
         return devices[rows[0]] if rows and rows[0] < len(devices) else None
 
     def change_role(self) -> None:
@@ -870,7 +980,8 @@ class MobilePage(QWidget):
         sub = self._selected_sub()
         if sub is not None:
             self.hub.service.reject(sub.id, self.state.who() or "คอม")
-            self.state.log("phone.reject", "submission", sub.id)
+            if self.state.role != "joined":  # the main PC writes it down itself
+                self.state.log("phone.reject", "submission", sub.id)
 
     def solve(self) -> None:
         sub = self._selected_sub()
@@ -902,34 +1013,35 @@ class MobilePage(QWidget):
         item = self.racks.item(r, c)
         return item is not None and item.checkState() == Qt.Checked
 
-    def _racks_from_table(self) -> list[Rack]:
-        out = []
-        for r in range(self.racks.rowCount()):
-            def text(c, r=r):
-                return self._cell(r, c)
+    def _rack_in_table(self, r: int) -> Rack:
+        side = self._cell(r, 3)
+        return Rack.from_dict({"code": self._cell(r, 0), "name": self._cell(r, 1), "aisle": self._cell(r, 2) or 1,
+                               "side": "R" if side.startswith(("ข", "R", "r")) else "L", "order": self._cell(r, 4) or 1,
+                               "levels": self._cell(r, 5) or 1, "slots": self._cell(r, 6) or 0, "bottom_first": self._ticked(r, 7),
+                               "left_to_right": self._ticked(r, 8)})
 
-            def checked(c, r=r):
-                return self._ticked(r, c)
+    def _change_racks(self, racks: list[Rack]) -> None:
+        """What was done to the racks of the table, and nothing else: another PC may have changed others meanwhile."""
+        with shown_again(self, self._fill_racks):
+            self.hub.service.set_racks([r for r in racks if r.code], self._racks_seen)
 
-            code = text(0)
-            if not code:
-                continue
-            out.append(Rack.from_dict({"code": code, "name": text(1), "aisle": text(2) or 1,
-                                       "side": "R" if text(3).startswith(("ข", "R", "r")) else "L", "order": text(4) or 1,
-                                       "levels": text(5) or 1, "slots": text(6) or 0, "bottom_first": checked(7),
-                                       "left_to_right": checked(8)}))
-        return out
-
-    def _rack_edited(self, _item) -> None:
-        if self._filling:
+    def _rack_edited(self, item) -> None:
+        if self._filling or item.row() >= len(self._racks_seen):
             return
-        self.hub.service.set_racks(self._racks_from_table())
-        self.map_view.set_racks(self.hub.service.data.store_map.racks)
+        racks = list(self._racks_seen)
+        racks[item.row()] = self._rack_in_table(item.row())
+        self._change_racks(racks)
+        now = self.hub.service.data.store_map.racks
+        if len(now) == self.racks.rowCount():
+            self._racks_seen = [Rack.from_dict(r.to_dict()) for r in now]
+            self.map_view.set_racks(now)
+        else:  # a rack less, or others came meanwhile
+            QTimer.singleShot(0, self, self._fill_racks)
 
     def auto_racks(self) -> None:
-        before = len(self.hub.service.data.store_map.racks)
-        racks = racks_from_locations(self.hub.service.all_locations(), self.hub.service.data.store_map.racks)
-        self.hub.service.set_racks(racks)
+        before = len(self._racks_seen)
+        racks = racks_from_locations(self.hub.service.all_locations(), self._racks_seen)
+        self._change_racks(racks)
         self.refresh()
         added = len(racks) - before
         self.state.notify(f"เพิ่ม {added} ชั้นวางจากตำแหน่งเก็บ" if added else "ไม่มีชั้นวางใหม่จากตำแหน่งเก็บ (ตั้งตำแหน่งที่หน้า สโตร์ → ชิ้นส่วนพร้อมประกอบ)")
@@ -937,17 +1049,16 @@ class MobilePage(QWidget):
     def add_rack(self) -> None:
         code, ok = QInputDialog.getText(self, "เพิ่มชั้นวาง", "รหัสชั้นวาง (ตำแหน่งเก็บส่วนหน้า เช่น P-POST):")
         if ok and code.strip():
-            racks = list(self.hub.service.data.store_map.racks)
+            racks = list(self._racks_seen)
             aisle = max((r.aisle for r in racks), default=1)
             racks.append(Rack.from_dict({"code": code, "aisle": aisle, "order": len([r for r in racks if r.aisle == aisle]) + 1}))
-            self.hub.service.set_racks(racks)
+            self._change_racks(racks)
             self.refresh()
 
     def remove_racks(self) -> None:
         rows = set(selected_rows(self.racks))
         if rows:
-            racks = [r for i, r in enumerate(self.hub.service.data.store_map.racks) if i not in rows]
-            self.hub.service.set_racks(racks)
+            self._change_racks([r for i, r in enumerate(self._racks_seen) if i not in rows])
             self.refresh()
 
     def location_labels(self) -> list[tuple[str, str, str]]:

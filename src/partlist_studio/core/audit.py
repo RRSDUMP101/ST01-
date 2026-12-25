@@ -48,11 +48,12 @@ class AuditLog:
         return self._last
 
     def append(self, actor, action: str, obj_type: str = "", obj_id: str = "", before=None, after=None,
-               reason: str = "", source: str = "pc", now: datetime | None = None) -> dict:
+               reason: str = "", source: str = "pc", now: datetime | None = None, host: str = "") -> dict:
+        """host: the PC the person works at, when it is another one than this (only this one writes the log)."""
         seq, prev = self._tail()
         who = actor.to_json() if hasattr(actor, "to_json") else dict(actor or {})
         rec = {"seq": seq + 1, "ts": (now or datetime.now()).isoformat(timespec="seconds"), "actor": who,
-               "host": socket.gethostname(), "action": action, "obj": {"type": obj_type, "id": obj_id},
+               "host": host or socket.gethostname(), "action": action, "obj": {"type": obj_type, "id": obj_id},
                "source": source, "prev": prev}
         if before is not None:
             rec["before"] = before

@@ -36,6 +36,8 @@ KEEP = 2000  # copies made here
 ALIKE = .38  # two pictures of the same photo (_apart)
 TILE, EDGE = 384, 24  # the network looks at a piece at a time, and a little beyond its sides
 PICTURES = (".jpg", ".jpeg", ".png")
+MAGIC = {".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".png": (b"\x89PNG\r\n\x1a\n",), ".gif": (b"GIF8",),
+         ".bmp": (b"BM",), ".webp": (b"RIFF",), ".tif": (b"II*\0", b"MM\0*"), ".tiff": (b"II*\0", b"MM\0*")}
 FULL, MADE, FINE, WAIT = "full", "made", "fine", "wait"  # what best() has found
 
 
@@ -224,6 +226,18 @@ def view(path: str | Path, fit: Callable[[int, int], tuple[int, int]]):
     k = w / im.width
     im = im.resize((w, h), Image.LANCZOS, reducing_gap=3)
     return im.filter(ImageFilter.UnsharpMask(.6, 60, 2)) if k < .8 else im
+
+
+def is_picture(path: str | Path) -> bool:
+    """A picture by its name and by what is in it: nothing else of this PC is ever sent as one."""
+    if Path(path).suffix.lower() not in MAGIC:
+        return False
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(16)
+    except OSError:
+        return False
+    return any(head.startswith(m) for kind in MAGIC.values() for m in kind)  # a .jpg that is a PNG inside is a picture too
 
 
 def smaller(path: str | Path, side: int) -> bytes | None:

@@ -232,15 +232,30 @@ def _rels(z: zipfile.ZipFile, part: str) -> dict[str, str]:
     return out
 
 
+PICTURES = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff")  # what the pages and the phones can show
+
+
+def folder_name(name: str) -> str:
+    """The name of a file or a sheet as the name of a folder that every system can make and another PC accepts
+    (shelf.picture_name): "T4H " and "No." are easily typed in Excel."""
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]|[. ](?=[. ]*$)', "_", name)
+    return "_" + name if not name or re.match(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)", name, re.IGNORECASE) else name
+
+
 def extract_images(path: str | Path, out_dir: str | Path, max_px: int = MAX_PICTURE) -> dict[str, dict[int, str]]:
     """{sheet name: {row index (0-based): saved picture}} for pictures anchored in cells."""
     path, out_dir = Path(path), Path(out_dir)
     result: dict[str, dict[int, str]] = {}
+    folders: dict[str, str] = {}  # of every sheet its own, also when two names differ only in what a folder cannot have
     with zipfile.ZipFile(path) as z:
         wb = ET.fromstring(z.read("xl/workbook.xml"))
         wb_rels = _rels(z, "xl/workbook.xml")
         for sheet in wb.findall("main:sheets/main:sheet", _NS):
             name = sheet.get("name")
+            folder = folder_name(name)
+            while folder.casefold() in folders.values():
+                folder += "_"
+            folders[name] = folder.casefold()
             sheet_part = wb_rels.get(sheet.get(f"{{{_NS['r']}}}id"), "")
             for drawing_part in [t for t in _rels(z, sheet_part).values() if "/drawings/" in t]:
                 media = _rels(z, drawing_part)
@@ -254,10 +269,13 @@ def extract_images(path: str | Path, out_dir: str | Path, max_px: int = MAX_PICT
                     target = media.get(blip.get(f"{{{_NS['r']}}}embed"))
                     if not target or target not in z.namelist():
                         continue
-                    sheet_dir = out_dir / re.sub(r'[\\/:*?"<>|]', "_", name)
+                    sheet_dir = out_dir / folder
                     sheet_dir.mkdir(parents=True, exist_ok=True)
                     dest = sheet_dir / f"row{row + 1:03d}{Path(target).suffix.lower()}"
                     saved = _save_picture(z.read(target), dest, max_px)
+                    if saved.suffix.lower() not in PICTURES:  # a drawing (.emf) nothing here can show: the row has no picture
+                        saved.unlink(missing_ok=True)
+                        continue
                     result.setdefault(name, {}).setdefault(row, str(saved))
     return result
 

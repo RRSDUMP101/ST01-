@@ -45,20 +45,42 @@ async function call(method, path, body, { timeout = 15000, rid = '' } = {}) {
   return data;
 }
 
+// A change, sent until the PC has said what became of it. 503 = the program on the PC was busy (a long job, a window being
+// opened): the same request id again, so that it is done once. The PC says "busy" after 15 s: this waits longer than that.
+const AGAIN = [1000, 2000, 4000];
+async function send(path, body, { timeout = 20000, rid }) {
+  sending += 1; // the page must not be opened again (sawBuild) between two tries
+  try {
+    for (let n = 0; ; n += 1) {
+      try {
+        return await call('POST', path, body, { timeout, rid });
+      } catch (e) {
+        if (e.status !== 503 || n >= AGAIN.length) throw e;
+        if (n === 0) toast('โปรแกรมบนคอมกำลังทำงานอื่น – กำลังลองส่งอีกครั้ง', 'warn', 3000);
+        await sleep(AGAIN[n]);
+      }
+    }
+  } finally {
+    sending -= 1;
+  }
+}
+
 export const api = {
   get(path, params) {
     const qs = params ? `?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''))}` : '';
     return call('GET', path + (qs === '?' ? '' : qs));
   },
-  post(path, body, opts) { return call('POST', path, body || {}, opts); },
+  post(path, body, opts) { // with a request id it may be sent again
+    return opts && opts.rid ? send(path, body || {}, opts) : call('POST', path, body || {}, opts);
+  },
 
   // changes the phone keeps and sends again when the PC answers (same request id = done once)
   async change(path, body, label) {
     const rid = uid();
     try {
-      return await call('POST', path, body, { rid });
+      return await send(path, body, { rid });
     } catch (e) {
-      if (e.status !== 0) throw e;
+      if (e.status !== 0 && e.status !== 503) throw e; // still busy: kept too, never entered a second time by hand
       const queue = local.get('outbox', []);
       queue.push({ rid, path, body, label, at: new Date().toISOString() });
       local.set('outbox', queue);
@@ -78,10 +100,10 @@ export const api = {
         if (!queue.length) break;
         const item = queue[0];
         try {
-          await call('POST', item.path, item.body, { rid: item.rid });
+          await call('POST', item.path, item.body, { rid: item.rid, timeout: 20000 });
           sent += 1;
         } catch (e) {
-          if (e.status === 0) break; // still no connection: keep them all
+          if (e.status === 0 || e.status === 503) break; // no connection, or the PC is busy: keep them all
           // refused by the PC (job closed, wrong quantity …): drop it and say so
           toast(`ส่งไม่สำเร็จ: ${item.label || item.path} – ${e.message}`, 'bad', 5000);
         }

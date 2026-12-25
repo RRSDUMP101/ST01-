@@ -177,7 +177,7 @@ class BoardPage(QWidget):
         self._stale = False
         self.data = self.hub.service.board()
         self.source.setText(self.data["source"])
-        self.folder_btn.setVisible(not self.feed.folder)
+        self.folder_btn.setVisible(not self.feed.ready)
         for t in self.data["tiles"]:
             b, value = self.tiles[t["key"]], t["value"]
             b.setText(f"{value:,}\n{t['title']}\n{t['sub']}" if isinstance(value, int) else f"{value}\n{t['title']}\n{t['sub']}")

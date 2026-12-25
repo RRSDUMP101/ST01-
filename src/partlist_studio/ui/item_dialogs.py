@@ -8,10 +8,13 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFormLayout, 
 from ..core.access import AccessDenied, Perm
 from ..core.catalog import MADE_TYPES, code_finder, item_type
 from ..core.movements import DocLine
-from ..core.production import CLOSED, mark_document
+from ..core.production import CLOSED
+from ..core.shelf import Clash, NotSaved, key_of
 from ..core.stock import _key
 from ..core.store_map import norm
+from . import theme
 from .count_dialog import save_counts
+from .saving import without
 from .widgets import button
 
 OUT, IN = "out", "in"
@@ -22,11 +25,16 @@ def ask_location(state, service, codes: list[str], parent) -> str:
     known = [x["location"] for x in service.locations("", 300)]
     now = state.catalog.location_of(codes[0]) if len(codes) == 1 else ""
     what = f"{codes[0]}" if len(codes) == 1 else f"{len(codes)} รหัสที่เลือก"
+    seen = {code: state.catalog.location_of(code) for code in codes}
     text, ok = QInputDialog.getItem(parent, "ตั้งตำแหน่งเก็บ", f"{what} → ช่อง (เลือก หรือพิมพ์ เช่น P-POST-04):",
                                     [now, *(k for k in known if k != now)], 0, True)
     text = norm(text)
     if not ok or not text or text == now:
         return ""
+    clashes = [Clash(key_of("slot", code), "v", text, at, what=f"ตำแหน่งเก็บ {code}") for code in codes
+               if (at := state.catalog.location_of(code)) not in (seen[code], text)]
+    if clashes and state.role != "alone":  # another PC gave it a place while the window was open
+        raise NotSaved(clashes=clashes)
     for code in codes:
         before = state.catalog.location_of(code)
         state.catalog.set_location(code, text)
@@ -34,6 +42,15 @@ def ask_location(state, service, codes: list[str], parent) -> str:
     state.save_catalog()
     state.notify(f"ตั้งตำแหน่ง {len(codes)} รหัส → {text}")
     return text
+
+
+def _problem(lay) -> QLabel:
+    """Why it was not saved, inside the window: what was typed stays, to try again."""
+    label = QLabel()
+    label.setWordWrap(True)
+    label.setStyleSheet(f"color:{theme.STATUS_COLORS['ขาด']};")
+    lay.addWidget(label)
+    return label
 
 
 def _amount(value: float, most: float = 1e6) -> QDoubleSpinBox:
@@ -101,6 +118,7 @@ class MoveDialog(QDialog):
         self.after = QLabel()
         self.after.setWordWrap(True)
         lay.addWidget(self.after)
+        self.problem = _problem(lay)
         row = QHBoxLayout()
         self.draft_btn = button("เก็บเป็นใบร่าง", tooltip="ยอดยังไม่เปลี่ยน – ตรวจและบันทึกได้ที่หน้า เบิก / รับ สต็อก")
         self.draft_btn.clicked.connect(lambda: self.save(False))
@@ -143,28 +161,35 @@ class MoveDialog(QDialog):
         note = self.note.text().strip()
         kind = ("PD" if job else "OU") if self.way == OUT else ("FR" if job else "RR")
         remark = ("จ่ายชิ้นส่วนประกอบกระบะ" if part else "จ่ายวัตถุดิบ") if kind == "PD" else ""  # as the documents of a job
-        doc = state.ledger.new_doc(
-            kind, [DocLine(item.code, item.name, self.qty.value(), item.unit_name, self.service._warehouse(), item.unit_cost)],
-            job=job.job_no if job else "", ref=self.ref.text().strip() if kind == "RR" else "",
-            remark=" – ".join(x for x in (remark, note) if x), created_by=state.who())
         words = f"{'เบิก' if self.way == OUT else 'รับ'} {item.code} {self.qty.value():g} {item.unit_name}"
-        if not post:
-            state.save_library()
-            state.ledger_changed.emit()
-            self.message = f"{words} – เก็บเป็นใบร่าง {doc.doc_no}"
-        else:
-            try:
-                state.post_doc(doc)
-            except AccessDenied as e:
-                self.message = f"{e} – เก็บเป็นใบร่าง {doc.doc_no}"
+        doc = None
+        try:
+            doc = state.ledger.new_doc(
+                kind, [DocLine(item.code, item.name, self.qty.value(), item.unit_name, self.service._warehouse(), item.unit_cost)],
+                job=job.job_no if job else "", ref=self.ref.text().strip() if kind == "RR" else "",
+                remark=" – ".join(x for x in (remark, note) if x), created_by=state.who())
+            if not post:
                 state.save_library()
+                state.ledger_changed.emit()
+                self.message = f"{words} – เก็บเป็นใบร่าง {doc.doc_no}"
             else:
-                if job is not None:
-                    mark_document(job, doc)
-                    state.save_jobs()
-                else:
+                now = code_finder(state.stock)(self.item.code)
+                if self.way == OUT and now is not None and now.on_hand < self.qty.value():  # the news came with the number
+                    raise NotSaved(f"ยอด {now.code} เพิ่งเปลี่ยนเป็น {now.on_hand:g} – ตรวจแล้วบันทึกอีกครั้ง")
+                try:
+                    state.post_job_doc(doc)
+                except AccessDenied as e:
+                    self.message = f"{e} – เก็บเป็นใบร่าง {doc.doc_no}"
                     state.save_library()
-                self.message = f"{words} แล้ว ({doc.doc_no}) – รอคีย์เข้า Express"
+                else:
+                    self.message = f"{words} แล้ว ({doc.doc_no}) – รอคีย์เข้า Express"
+        except NotSaved as e:  # the main PC is away, or somebody took from the same shelf a moment ago
+            if doc is not None:
+                state.ledger.docs = without(state.ledger.docs, doc)
+            self.item = code_finder(state.stock)(self.item.code) or self.item
+            self._check()
+            self.problem.setText(e.text)
+            return
         state.notify(self.message)
         self.accept()
 
@@ -193,6 +218,7 @@ class CountOne(QDialog):
         self.diff = QLabel()
         self.diff.setWordWrap(True)
         lay.addWidget(self.diff)
+        self.problem = _problem(lay)
         row = QHBoxLayout()
         row.addStretch(1)
         no = button("ยกเลิก")
@@ -223,5 +249,12 @@ class CountOne(QDialog):
             self.item, self.item_before = item, item.on_hand
             self.diff.setText(f"ยอดในระบบเพิ่งเปลี่ยนเป็น {item.on_hand:g} – ตรวจอีกครั้งแล้วกดบันทึก")
             return
-        self.message = save_counts(self.state, self.service, [(item, self.qty.value(), item.on_hand)])
+        try:
+            self.message = save_counts(self.state, self.service, [(item, self.qty.value(), item.on_hand)])
+        except NotSaved as e:
+            self.item = code_finder(self.state.stock)(self.item.code) or self.item
+            self.item_before = self.item.on_hand
+            self._check()
+            self.problem.setText(e.text)
+            return
         self.accept()

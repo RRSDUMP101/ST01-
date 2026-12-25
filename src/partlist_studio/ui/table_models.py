@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections import Counter
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import QComboBox, QStyledItemDelegate
 
 from ..core.dwg_io import MATERIAL_CHOICES, set_part_material, set_part_thickness
 from ..core.models import (COLUMN_KEYS, COLUMN_LABELS, COMMON_THICKNESS, NUMERIC_COLUMNS, PROCESSES, STATUSES, UNITS,
                            Part, PartList, to_number)
+from ..core.shelf import Clash, key_of
 from ..core.smart_search import Matcher, matcher_for
 from ..core.stock import STOCK_KEYS, STOCK_LABELS, STOCK_NUMERIC, REQUIREMENT_HEADERS, RequirementLine, StockItem, \
     StockList, requirement_row
@@ -298,15 +299,31 @@ class ComboDelegate(QStyledItemDelegate):
         model.setData(index, editor.currentText(), Qt.EditRole)
 
 
+class StockCellDelegate(QStyledItemDelegate):
+    """Tells the stock table what a cell showed when typing in it began."""
+
+    def setEditorData(self, editor, index):  # noqa: N802 - Qt API
+        super().setEditorData(editor, index)
+        model = index.model()
+        while hasattr(model, "mapToSource"):
+            index = model.mapToSource(index)
+            model = index.model()
+        model.opened(index)
+
+
 class StockTableModel(QAbstractTableModel):
     """The stock list, and after its own columns three that are worked out (EXTRA): they cannot be edited."""
 
     ITEM = Qt.UserRole + 11  # the StockItem of a row
     EXTRA = (("free", "ใช้ได้"), ("short", "ขาด"), ("status", "สถานะ"))
 
+    stale = Signal(object)  # a Clash: the value of the cell moved while it was open, nothing was put in
+
     def __init__(self, stock: StockList, parent=None):
         super().__init__(parent)
         self.stock = stock
+        self.shared = lambda: False  # do other PCs work on the same data?
+        self._opened: tuple = ()  # (item, field, value) of the cell that is being typed in
         self.numbers = None  # item → {free, short, status} (MobileService.stock_numbers + what is ordered)
 
     def extra(self, item: StockItem) -> dict:
@@ -382,9 +399,24 @@ class StockTableModel(QAbstractTableModel):
     def setData(self, index, value, role=Qt.EditRole):  # noqa: N802
         if role != Qt.EditRole or index.column() >= len(STOCK_KEYS):
             return False
-        self.stock.items[index.row()].set(STOCK_KEYS[index.column()], value)
+        item, key, opened = self.stock.items[index.row()], STOCK_KEYS[index.column()], self._opened
+        self._opened = ()
+        if self.shared() and opened and opened[0] is item and opened[1] == key:
+            before, now = opened[2], item.get(key)
+            item.set(key, value)
+            typed = item.get(key)
+            if before != now != typed:
+                item.set(key, now)
+                self.stale.emit(Clash(key_of("item", item.code), key, typed, now, what=f"{item.code} · {STOCK_LABELS[key]}"))
+                return False
+        else:
+            item.set(key, value)
         self.dataChanged.emit(index, index)
         return True
+
+    def opened(self, index) -> None:
+        """An editor shows this cell: a balance typed over it is meant for the number that is in it now."""
+        self._opened = (self.stock.items[index.row()], STOCK_KEYS[index.column()], self.data(index, Qt.EditRole))
 
     def add_item(self) -> None:
         row = len(self.stock.items)

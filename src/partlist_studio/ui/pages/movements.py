@@ -4,22 +4,28 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QTimer
 from PySide6.QtWidgets import (QComboBox, QInputDialog, QDateEdit, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
                                QMessageBox, QSplitter, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from ...core.movements import (DOC_TYPES, HISTORY_HEADERS, ST_CANCELLED, ST_DRAFT, ST_POSTED, DocLine,
                                StockDoc, export_doc, export_history, history_rows, lines_from_parts,
                                lines_from_requirements)
-from ...core import express_out
+from ...core import cancelled_docs, express_out
 from ...core.access import AccessDenied, Perm
-from ...core.production import RAW_HEADERS, RawUse, mark_document, suggest_raw_uses
+from ...core.production import RAW_HEADERS, RawUse, suggest_raw_uses
+from ...core.shelf import Clash, NotSaved, key_of
 from ...core.smart_search import find as find_rows
 from ...core.stock import find_by_code
+from ..cancelled_dialog import CancelledDialog
+from ..saving import denied, shown_again, without
 from ..state import AppState
 from ..widgets import PageHeader, button, empty_hint, fill, selected_rows, table
 
 LINE_COLS = ["รหัส", "รายละเอียด", "คลัง", "จำนวน", "หน่วย", "ราคาต่อหน่วย", "จำนวนเงิน", "หมายเหตุ"]
+HINT_KEY = "cancelled/hint_seen"  # the hint about documents cancelled earlier is shown once on this PC
+BOX_NAMES = {"date": "วันที่", "job": "งาน / SO", "department": "สำหรับแผนก", "remark": "หมายเหตุ", "vendor": "ผู้จำหน่าย",
+             "ref": "อ้างอิง PO"}
 
 
 class MovementsPage(QWidget):
@@ -28,6 +34,13 @@ class MovementsPage(QWidget):
         self.state, self.actions, self.stock_page = state, actions, stock_page
         self.doc: StockDoc | None = None
         self._shown: StockDoc | None = None  # whose lines are in the table
+        self._rows: list[DocLine] = []  # the line of every row: edited by itself, never by its number
+        self._open = False  # the lines can be edited
+        self._express_seen = ""  # the Express number the box was filled with
+        self._lines_seen: list[dict] = []  # the lines as the table shows them
+        self._loaded: dict[str, tuple[str, str]] = {}  # field -> what the box showed first, what the document had then
+        self._raw_rows: list[RawUse] = []
+        self._raw_shown: list[list] = []
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(12)
@@ -54,7 +67,29 @@ class MovementsPage(QWidget):
         menu.addAction("เอกสารที่เลือก (ร่างสำหรับคีย์ Express)…", self.export_doc)
         menu.addAction("ประวัติการเคลื่อนไหว (บัตรสินค้า)…", self.export_history)
         exp.setMenu(menu)
+        # documents cancelled before the program gave their quantities back to the job: looked for when the page is seen
+        self.found_btn = header.add_action(button("", tooltip="ใบที่ยกเลิกแล้วแต่ยอด เบิกแล้ว / รับเข้าแล้ว ในใบงานยังนับอยู่ – "
+                                                              "ดูรายการก่อน แล้วเลือกแก้ได้"))
+        self.found_btn.clicked.connect(self.show_cancelled)
+        self.found_btn.hide()
         lay.addWidget(header)
+        self.found_hint = QWidget()
+        row = QHBoxLayout(self.found_hint)
+        row.setContentsMargins(12, 6, 8, 6)
+        self.found_hint.setObjectName("Hint")
+        self.found_hint.setStyleSheet("QWidget#Hint { background:#FFF8E1; border-radius:8px; }")
+        self.found_text = QLabel()
+        self.found_text.setWordWrap(True)
+        row.addWidget(self.found_text, 1)
+        look = button("ดูรายการ", "primary")
+        look.clicked.connect(self.show_cancelled)
+        row.addWidget(look)
+        later = button("ไว้ทีหลัง", tooltip="ปุ่ม ⚠ ด้านบนยังอยู่จนกว่าจะแก้ครบ")
+        later.clicked.connect(self._hint_seen)
+        row.addWidget(later)
+        self.found_hint.hide()
+        lay.addWidget(self.found_hint)
+        self._look_again = True
 
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
@@ -100,6 +135,12 @@ class MovementsPage(QWidget):
             grid.addWidget(QLabel(label), i // 3, (i % 3) * 2)
             grid.addWidget(w, i // 3, (i % 3) * 2 + 1)
         rl.addLayout(grid)
+        self._boxes = {"date": self.date, "job": self.job, "department": self.department, "remark": self.remark,
+                       "vendor": self.vendor, "ref": self.ref}
+        for w in self._boxes.values():
+            w.editingFinished.connect(self._save_header)
+        # it may ask something: only when the click that left the box is through
+        self.express_no.editingFinished.connect(lambda: QTimer.singleShot(0, self, self._save_header))
         self.lines = table(LINE_COLS, [160, 300, 50, 70, 60, 90, 90], editable=True)
         self.lines.itemChanged.connect(self._line_edited)
         rl.addWidget(self.lines, 1)
@@ -173,9 +214,47 @@ class MovementsPage(QWidget):
 
         state.ledger_changed.connect(self.refresh)
         state.ledger_changed.connect(self.show_history)
+        state.raw_changed.connect(self.show_raw)
+        self._look = QTimer(self)  # one piece of work says that several things changed: looked at once, when it is done
+        self._look.setSingleShot(True)
+        self._look.setInterval(100)
+        self._look.timeout.connect(self._look_for_cancelled)
+        for signal in (state.ledger_changed, state.jobs_changed):
+            signal.connect(self._look.start)
         self.refresh()
         self.show_history()
         self.show_raw()
+
+    # ---- cancelled documents a job still counts ----------------------------------------------
+    def showEvent(self, event):  # noqa: N802 - Qt API
+        super().showEvent(event)
+        if self._look_again:
+            self._look_for_cancelled()
+
+    def _look_for_cancelled(self) -> None:
+        if not self.isVisible():
+            self._look_again = True
+            return
+        self._look_again = False
+        found = cancelled_docs.find(self.state.jobs, self.state.ledger.docs)
+        self.found_btn.setVisible(bool(found))
+        self.found_btn.setText(f"⚠ ใบที่ยกเลิกแต่ใบงานยังนับ ({len(found)})")
+        self.found_hint.setVisible(bool(found) and self.state.settings.get(HINT_KEY) != "1")
+        if found:
+            self.found_text.setText(f"เอกสารที่ยกเลิกไปแล้วยังถูกนับในใบงาน – {cancelled_docs.summary(found)} "
+                                    "(ยังไม่มีอะไรเปลี่ยน ดูรายการก่อนแล้วเลือกแก้)")
+
+    def _hint_seen(self) -> None:
+        self.state.settings.set(HINT_KEY, "1")
+        self.found_hint.hide()
+
+    def show_cancelled(self) -> CancelledDialog:
+        self._hint_seen()
+        dialog = CancelledDialog(self.state, self)
+        dialog.finished.connect(lambda _r: self._look_for_cancelled())
+        dialog.finished.connect(dialog.deleteLater)
+        dialog.open()
+        return dialog
 
     # ---- documents -------------------------------------------------------------------------
     def refresh(self) -> None:
@@ -191,8 +270,9 @@ class MovementsPage(QWidget):
         self.docs.selectRow(max(row, 0)) if docs else self.docs.clearSelection()
         self.docs.blockSignals(False)
         if row >= 0:
-            self._load_header(current)  # a number set elsewhere (Express page, bot) shows here at once
-            if self._shown is not current:
+            self._load_header(current, keep=True)  # a number set elsewhere (Express page, bot) shows here at once
+            if self._shown is not current or self._open != (current.status == ST_DRAFT) \
+                    or [id(x) for x in self._rows] != [id(x) for x in current.lines]:  # also changed on another PC
                 self._fill_lines()
         else:
             self._show_doc(docs[0] if docs else None)
@@ -214,10 +294,15 @@ class MovementsPage(QWidget):
             self._show_doc(self.docs.item(rows[0], 0).data(Qt.UserRole))
 
     def _show_doc(self, doc: StockDoc | None) -> None:
-        self._save_header()
+        try:
+            self._save_header()
+        finally:  # what was typed in the one before may not be saved: the one chosen is shown all the same
+            self._show_now(doc)
+
+    def _show_now(self, doc: StockDoc | None) -> None:
         self.doc = doc
         if doc is None:
-            self._shown = None
+            self._shown, self._rows = None, []
             self.caption.setText("เลือกเอกสาร หรือสร้างใบใหม่")
             self.lines.setRowCount(0)
             self.total.setText("")
@@ -225,24 +310,43 @@ class MovementsPage(QWidget):
         self._load_header(doc)
         self._fill_lines()
 
-    def _load_header(self, doc: StockDoc) -> None:
+    def _load_header(self, doc: StockDoc, keep: bool = False) -> None:
+        """keep: the same document is shown again - what is being typed in a box stays."""
         who = " · ".join(x for x in (f"บันทึกโดย {doc.posted_by}" if doc.posted_by else "",
                                      f"ยกเลิกโดย {doc.cancelled_by}" if doc.cancelled_by else "",
                                      f"เหตุผล: {doc.cancel_reason}" if doc.cancel_reason else "",
                                      "⚠ ต้องยกเลิกใน Express ด้วย" if doc.void_in_express else "") if x)
         self.caption.setText(f"{doc.doc_no} · {doc.doc_type} {doc.type_name} · {doc.status}" + (f" · {who}" if who else ""))
-        self.date.setDate(QDate.fromString(doc.date, "yyyy-MM-dd"))
-        for w, v in ((self.job, doc.job), (self.department, doc.department), (self.remark, doc.remark),
-                     (self.express_no, doc.express_no), (self.vendor, doc.vendor), (self.ref, doc.ref)):
-            w.setText(v)
-            w.setModified(False)
         draft = doc.status == ST_DRAFT
-        for w in (self.date, self.job, self.department, self.remark, self.vendor, self.ref):
+        typed = self._typed() if keep and draft else []
+        for name, w in self._boxes.items():
             w.setEnabled(draft)
+            if name in typed:
+                continue
+            value = getattr(doc, name)
+            if name == "date":
+                w.setDate(QDate.fromString(value, "yyyy-MM-dd"))
+            elif w.text() != value:
+                w.setText(value)
+            self._loaded[name] = (self._box(name), value)
+        if not (keep and self.express_no.isModified() and doc.status == ST_POSTED):
+            self.express_no.setText(doc.express_no)
+            self.express_no.setModified(False)
+            self._express_seen = doc.express_no
         self.express_no.setEnabled(doc.status == ST_POSTED and self.state.can(Perm.EXPRESS_NUMBER))
+
+    def _box(self, name: str) -> str:
+        w = self._boxes[name]
+        return w.date().toString("yyyy-MM-dd") if name == "date" else w.text().strip()
+
+    def _typed(self) -> list[str]:
+        """The boxes that show something else than what they were filled with."""
+        return [name for name in self._boxes if name in self._loaded and self._box(name) != self._loaded[name][0].strip()]
 
     def _fill_lines(self) -> None:
         doc = self._shown = self.doc
+        self._lines_seen = [dict(ln.__dict__) for ln in doc.lines]
+        self._rows, self._open = list(doc.lines), doc.status == ST_DRAFT
         fill(self.lines, [[ln.code, ln.name, ln.warehouse, ln.qty, ln.unit, ln.unit_cost, ln.amount, ln.remark]
                           for ln in doc.lines])
         if doc.status != ST_DRAFT:
@@ -269,21 +373,43 @@ class MovementsPage(QWidget):
                 self.express_no.setText(doc.express_no)
             else:
                 try:
-                    if self.state.set_express_no(doc, number, source="movements"):
+                    if self.state.set_express_no(doc, number, source="movements", seen=self._express_seen):
                         self.state.save_library()
+                    self._express_seen = doc.express_no
                 except (AccessDenied, ValueError) as e:
                     self.actions.error("ใส่เลขที่ Express ไม่ได้", str(e))
                     self.express_no.setText(doc.express_no)
-        if doc.status == ST_DRAFT:
-            doc.date = self.date.date().toString("yyyy-MM-dd")
-            doc.job, doc.department, doc.remark, doc.vendor, doc.ref = (
-                w.text().strip() for w in (self.job, self.department, self.remark, self.vendor, self.ref))
+                except NotSaved:
+                    self.express_no.setText(doc.express_no)
+                    self._express_seen = doc.express_no
+                    raise
+        typed = self._typed()
+        if doc.status != ST_DRAFT or not typed:
+            return
+        clashes = []
+        for name in typed:  # only what was typed: another PC may have changed the other boxes of the same document
+            mine, now = self._box(name), getattr(doc, name)
+            if now != self._loaded[name][1] and now != mine:
+                clashes.append(Clash(key_of("doc", doc.doc_no), name, mine, now, what=f"{doc.doc_no} · {BOX_NAMES[name]}"))
+            else:
+                setattr(doc, name, mine)
+            self._loaded[name] = (self._box(name), mine)
+        with shown_again(self, self.refresh):
+            try:
+                self.state.save_library()
+            finally:
+                self._load_header(doc)  # as it is saved now, also when it was refused
+            if clashes:
+                raise NotSaved(clashes=clashes)
 
     def _line_edited(self, item: QTableWidgetItem) -> None:
         doc = self.doc
-        if doc is None or doc.status != ST_DRAFT or item.row() >= len(doc.lines):
+        if doc is None or doc.status != ST_DRAFT or item.row() >= len(self._rows):
             return
-        line = doc.lines[item.row()]
+        line = self._rows[item.row()]
+        if not any(x is line for x in doc.lines):  # another PC changed the lines while the cell was open
+            QTimer.singleShot(0, self, self._fill_lines)
+            raise NotSaved(f"รายการใน {doc.doc_no} เพิ่งถูกแก้จากเครื่องอื่น – ตอนนี้แสดงค่าล่าสุดแล้ว ตรวจแล้วพิมพ์อีกครั้ง")
         text = item.text().strip()
         key = ["code", "name", "warehouse", "qty", "unit", "unit_cost", None, "remark"][item.column()]
         if key is None:
@@ -301,7 +427,11 @@ class MovementsPage(QWidget):
                 line.code, line.name, line.unit = found.code, found.name, found.unit_name
                 line.unit_cost = line.unit_cost or found.unit_cost
         self._fill_lines()
-        self.state.save_library()
+        self._save_lines()
+
+    def _save_lines(self) -> None:
+        with shown_again(self, self.refresh):
+            self.state.save_library()
 
     def new_doc(self, doc_type: str, lines: list[DocLine] | None = None, **kw) -> StockDoc:
         self._save_header()
@@ -317,25 +447,31 @@ class MovementsPage(QWidget):
         if self.doc and self.doc.status == ST_DRAFT:
             self.doc.lines.append(DocLine("", "", 1, "", self.state.settings.get("express/warehouse", "01") or "01"))
             self._fill_lines()
+            self._save_lines()
 
     def remove_lines(self) -> None:
         if self.doc and self.doc.status == ST_DRAFT:
-            for r in reversed(selected_rows(self.lines)):
-                del self.doc.lines[r]
+            self.doc.lines = without(self.doc.lines, *(self._rows[r] for r in selected_rows(self.lines) if r < len(self._rows)))
             self._fill_lines()
-            self.state.save_library()
+            self._save_lines()
 
     def delete_draft(self) -> None:
         doc = self.doc
         if doc and doc.status == ST_DRAFT and not self.state.can(Perm.DOC_DELETE_DRAFT):
-            self.actions.error("ลบไม่ได้", str(AccessDenied(Perm.DOC_DELETE_DRAFT, self.state.actor)))
+            self.actions.error("ลบไม่ได้", denied(self.state, Perm.DOC_DELETE_DRAFT))
             return
         if doc and doc.status == ST_DRAFT and QMessageBox.question(self, "ลบร่าง", f"ลบ {doc.doc_no}?") == QMessageBox.Yes:
             self.state.log("doc.delete_draft", "doc", doc.doc_no, before={"type": doc.doc_type, "lines": len(doc.lines)})
-            self.state.ledger.docs.remove(doc)
+            self.state.ledger.docs = without(self.state.ledger.docs, doc)
             self.doc = None
-            self.state.save_library()
+            with shown_again(self, self.refresh):
+                self.state.save_library()
             self.refresh()
+
+    def _changed_elsewhere(self, doc: StockDoc) -> None:
+        """Only what the person looked at is saved as a document: the lines moved since they were shown."""
+        with shown_again(self, self.refresh):
+            raise NotSaved(clashes=[Clash(key_of("doc", doc.doc_no), what=f"ร่าง {doc.doc_no}")])
 
     def post_doc(self) -> None:
         self._save_header()
@@ -345,22 +481,22 @@ class MovementsPage(QWidget):
         if not doc.lines:
             self.actions.error("ไม่มีรายการ", "เพิ่มบรรทัดก่อนบันทึก")
             return
+        content = doc.to_dict()
+        if self.state.role != "alone" and [dict(ln.__dict__) for ln in doc.lines] != self._lines_seen:
+            self._changed_elsewhere(doc)
         if QMessageBox.question(self, "บันทึกเอกสาร",
                                 f"บันทึก {doc.doc_no} {doc.type_name} {len(doc.lines)} บรรทัด?\n"
                                 "ยอดคงเหลือในโปรแกรมจะเปลี่ยนทันที") != QMessageBox.Yes:
             return
+        if self.state.role != "alone" and doc.status == ST_DRAFT and doc.to_dict() != content:
+            self._changed_elsewhere(doc)
         try:
-            warnings = self.state.post_doc(doc)
+            with shown_again(self, self.refresh):
+                warnings = self.state.post_job_doc(doc)
         except AccessDenied as e:
             self.actions.error("บันทึกไม่ได้", str(e) + ("\nใบปรับยอดให้ บัญชี / ผู้ดูแล บันทึก – เก็บเป็นร่างไว้"
                                                        if doc.doc_type == "AJ" else ""))
             return
-        job = next((j for j in self.state.jobs if j.job_no == doc.job), None)
-        if job is not None:
-            mark_document(job, doc)
-            self.state.save_jobs()
-        else:
-            self.state.save_library()
         self.refresh()
         if warnings:
             QMessageBox.information(self, "บันทึกแล้ว", "\n".join(warnings[:30]))
@@ -372,7 +508,8 @@ class MovementsPage(QWidget):
         if doc is None or doc.status == ST_CANCELLED:
             return
         in_express = doc.express_no or doc.keyed_at
-        text = f"ยกเลิก {doc.doc_no}?" + ("\nยอดที่ตัด/รับไปแล้วจะถูกคืน" if doc.status == ST_POSTED else "")
+        text = f"ยกเลิก {doc.doc_no}?" + ("\nยอดที่ตัด/รับไปแล้วจะถูกคืน และยอดเบิก/รับในใบงานจะถูกคืนด้วย"
+                                               if doc.status == ST_POSTED else "")
         if in_express:
             text += (f"\n\n⚠ ใบนี้คีย์เข้า Express แล้ว ({doc.express_no or 'รอเลขที่'}) – ต้องยกเลิกใน Express ด้วย "
                      "(โปรแกรมไม่ยกเลิกใน Express ให้)")
@@ -383,12 +520,13 @@ class MovementsPage(QWidget):
             self.actions.error("ยกเลิกไม่ได้", "ใส่เหตุผลการยกเลิก")
             return
         try:
-            self.state.cancel_doc(doc, reason.strip())
+            with shown_again(self, self.refresh):
+                rows = self.state.cancel_doc(doc, reason.strip())
         except AccessDenied as e:
             self.actions.error("ยกเลิกไม่ได้", str(e))
             return
-        self.state.save_library()
         self.refresh()
+        self.state.notify(f"ยกเลิก {doc.doc_no} แล้ว" + (f" · คืนยอดในใบงาน {rows[0].job_no} {len(rows)} รายการ" if rows else ""))
 
     # ---- from the Part List ---------------------------------------------------------------------
     def _info_kw(self) -> dict:
@@ -459,8 +597,12 @@ class MovementsPage(QWidget):
         for j in self.state.jobs:
             for p in j.parts:
                 names.setdefault(p.code, p.name)
-        fill(self.raw, [[u.part_code, names.get(u.part_code, ""), u.raw_code, u.raw_name, u.qty, u.unit, u.source]
-                        for u in self.state.raw_uses])
+        uses = self.state.raw_uses
+        rows = [[u.part_code, names.get(u.part_code, ""), u.raw_code, u.raw_name, u.qty, u.unit, u.source] for u in uses]
+        if rows == self._raw_shown and [id(u) for u in uses] == [id(u) for u in self._raw_rows]:
+            return  # as it is shown (the change came from this table): the cell that is open stays
+        self._raw_rows, self._raw_shown = list(uses), rows
+        fill(self.raw, rows)
 
     def suggest_raw(self) -> None:
         express = self.state.express_stock() or self.state.stock
@@ -472,25 +614,34 @@ class MovementsPage(QWidget):
             if (u.part_code, u.raw_code) not in seen:
                 seen.add((u.part_code, u.raw_code))
                 self.state.raw_uses.append(u)
-        self.state.save_library()
-        self.show_raw()
+        self._save_raw()
         self.state.notify(f"แนะนำวัตถุดิบ {len(seen)} รายการ – กรอกช่อง ใช้ต่อชิ้น")
+
+    def _save_raw(self) -> None:
+        with shown_again(self, self._raw_again):
+            self.state.save_library()
+        self.show_raw()
+
+    def _raw_again(self) -> None:
+        self._raw_shown = []
+        self.show_raw()
 
     def add_raw(self) -> None:
         self.state.raw_uses.append(RawUse("", ""))
-        self.show_raw()
+        self._save_raw()
 
     def remove_raw(self) -> None:
-        for r in reversed(selected_rows(self.raw)):
-            del self.state.raw_uses[r]
-        self.state.save_library()
-        self.show_raw()
+        gone = [self._raw_rows[r] for r in selected_rows(self.raw) if r < len(self._raw_rows)]
+        self.state.raw_uses = without(self.state.raw_uses, *gone)
+        self._save_raw()
 
     def _raw_edited(self, item: QTableWidgetItem) -> None:
-        r = item.row()
-        if r >= len(self.state.raw_uses):
+        if item.row() >= len(self._raw_rows):
             return
-        u = self.state.raw_uses[r]
+        u = self._raw_rows[item.row()]
+        if not any(x is u for x in self.state.raw_uses):  # taken out on another PC while the cell was open
+            QTimer.singleShot(0, self, self._raw_again)
+            raise NotSaved("แถวนี้ถูกลบจากเครื่องอื่นแล้ว – ตอนนี้แสดงรายการล่าสุดแล้ว")
         key = ["part_code", None, "raw_code", "raw_name", "qty", "unit", "source"][item.column()]
         if key is None:
             return
@@ -506,7 +657,5 @@ class MovementsPage(QWidget):
             found = find_by_code(text, self.state.stock)
             if found:
                 u.raw_code, u.raw_name, u.unit = found.code, found.name, found.unit_name
-                self.show_raw()
         u.source = u.source or "กรอกเอง"
-        self.state.save_library()
-
+        self._save_raw()

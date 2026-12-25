@@ -58,6 +58,7 @@
 ระบบสต็อกชิ้นส่วนรอประกอบ + การผลิตถึงประกอบ (กลุ่มประกอบ, ใบงาน QR, ความพร้อมประกอบ – ระยะ 1 ทำแล้ว): [docs/STOCK_PRODUCTION_DESIGN.md](docs/STOCK_PRODUCTION_DESIGN.md)
 จากแบบ DWG สู่เครื่องตัดเลเซอร์: [docs/LASER_CUTTING.md](docs/LASER_CUTTING.md)
 แอปมือถือ (ติดตามการผลิต · AR นับสต็อก · หยิบของนำทางด้วย AR): [docs/MOBILE_APP.md](docs/MOBILE_APP.md)
+คอมหลายเครื่องใช้ข้อมูลชุดเดียวกัน (เครื่องหลัก + คอมเครื่องอื่น): [docs/MULTI_PC.md](docs/MULTI_PC.md)
 ตรวจและแก้แบบก่อนส่งตัด · Mark · Nest · Gap: [docs/PRE_CUT_CHECK.md](docs/PRE_CUT_CHECK.md)
 
 ## ติดตั้ง / รัน
@@ -172,6 +173,10 @@ src/partlist_studio/
     mobile_store.py  งานสโตร์บนมือถือ: ตำแหน่งเก็บ ยืนยัน · store_today.py งานวันนี้ของสโตร์
     assistant.py     ผู้ช่วย: หัวข้อ ขั้นตอน ตอบคำถามภาษาไทย · smart_search.py ค้นหาสลับคำ/ไม่สนขีด
     mobile_server.py เซิร์ฟเวอร์ HTTPS ของแอปมือถือ + หน้าติดตั้งใบรับรอง
+    shelf.py         ข้อมูลทั้งหมดเป็นระเบียน: เทียบ รับการเปลี่ยนจากคอมเครื่องอื่น เขียนไฟล์
+    pc_api.py        เครื่องหลัก: คำขอจากคอมเครื่องอื่น · pc_devices.py เครื่องที่เชื่อมและเซสชัน
+    pc_client.py     คอมเครื่องอื่น: เชื่อมและส่งซ้ำอย่างปลอดภัย · joining.py เก็บข้อมูลเดิมก่อนเชื่อม
+    cancelled_docs.py ใบที่ยกเลิกแล้วแต่ใบงานยังนับ · ports.py พอร์ต · awake.py กันเครื่องหลักหลับ
     tunnel.py        ลิงก์ออนไลน์ของแอปมือถือ (cloudflared: ลิงก์ชั่วคราว / โทเคน · หรือลิงก์ของเอง)
     certs.py         ใบรับรองของเครื่องนี้ (HTTPS ในโรงงาน) · store_map.py ผังสโตร์ + ทิศไปยังช่อง (AR)
     replenish.py     Min / Max จากยอดใช้จริง, เตือนสั่งซื้อ

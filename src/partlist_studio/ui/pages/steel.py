@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from ...core import steel
 from ...core.digits import arabic
 from ...core.movements import DocLine
+from ...core.shelf import Clash, NotSaved, key_of
 from ...core.stock import _key
 from ...core.smart_search import find as find_rows
 from ..state import AppState
@@ -168,10 +169,16 @@ class SteelTab(QWidget):
         if not picked:
             self.actions.error("เลือกรายการ", "เลือกแถวเหล็กที่จะ" + ("ตรวจนับ" if doc_type == "AJ" else "รับเข้า") + "ก่อน")
             return
+        seen = [s.on_hand for s in picked]
         dialog = QtyDialog(doc_type, picked, self)
         if not dialog.exec():
             dialog.deleteLater()
             return
+        moved = [Clash(key_of("item", s.item.code), "on_hand", None, s.on_hand, what=f"ยอด {s.item.code}")
+                 for s, n in zip(picked, seen) if doc_type == "AJ" and abs(s.on_hand - n) > 1e-6]
+        if moved:  # a document was saved on another PC while it was counted here
+            dialog.deleteLater()
+            raise NotSaved(clashes=moved)
         lines = []
         for s, qty in zip(picked, dialog.values()):
             change = qty - s.on_hand if doc_type == "AJ" else qty

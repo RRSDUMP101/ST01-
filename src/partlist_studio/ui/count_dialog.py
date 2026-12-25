@@ -8,6 +8,9 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSpinBox, QTableWidg
 from ..core import cycle_count
 from ..core.access import Perm
 from ..core.catalog import code_finder
+from ..core.shelf import NotSaved, kind_of, split_key
+from ..core.stock import _key
+from . import theme
 from .widgets import button, fit_to_screen, table
 
 HEADS = ["ช่องเก็บ", "รหัสสินค้า", "รายการ", "ในระบบ", "นับได้จริง", "ต่าง", "หน่วย", "สถานะ"]
@@ -31,28 +34,16 @@ def print_sheet(state, service, actions) -> None:
 
 def save_counts(state, service, good: list[tuple]) -> str:
     """good: (stock item, counted, the balance it was compared with). An AJ for what differs - saved, or a draft for
-    accounting when this person may not adjust; every count is remembered. Answers what was done, in words."""
-    who = state.who()
-    doc = cycle_count.adjustment([(item, v) for item, v, _b in good], who)
-    for item, v, before in good:
-        service.counts.record(item.code, v, before, who or "คอม")
+    accounting when this person may not adjust; every count is remembered. Answers what was done, in words. NotSaved when one
+    of the balances moved meanwhile: nothing of it is saved."""
+    done = state.save_counts([(item.code, v, before) for item, v, before in good], state.who())
     message = f"บันทึกยอดนับ {len(good)} รายการ – ตรงกับระบบทั้งหมด"
-    if doc is not None:
-        for ln in doc.lines:
-            ln.warehouse = service._warehouse()
-        doc.created_by = who
-        if state.can(Perm.DOC_POST_AJ):
-            state.post_doc(doc)
-            message = f"บันทึกยอดนับ {len(good)} รายการ · ปรับยอด {len(doc.lines)} รายการแล้ว ({doc.doc_no})"
-        else:
-            doc.doc_no = state.ledger.next_no(doc.doc_type, doc.date)
-            state.ledger.docs.append(doc)
-            message = f"บันทึกยอดนับ {len(good)} รายการ · ไม่ตรง {len(doc.lines)} – ทำใบร่าง {doc.doc_no} ให้บัญชีบันทึก"
-    state.save_library()
-    state.log("stock.count", "count", doc.doc_no if doc else "", None,
-              {"items": [{"code": item.code, "counted": v, "on_hand": b} for item, v, b in good]})
+    if done.get("doc_no"):
+        n = done["lines"]
+        message = f"บันทึกยอดนับ {len(good)} รายการ · " + (
+            f"ปรับยอด {n} รายการแล้ว ({done['doc_no']})" if done["posted"] else
+            f"ไม่ตรง {n} – ทำใบร่าง {done['doc_no']} ให้บัญชีบันทึก")
     service.bump("counted")
-    state.ledger_changed.emit()
     state.notify(message)
     return message
 
@@ -82,6 +73,10 @@ class CountDialog(QDialog):
         self.table = table(HEADS, [110, 160, 260, 80, 100, 80, 70], editable=True)
         self.table.itemChanged.connect(self._typed)
         lay.addWidget(self.table, 1)
+        self.problem = QLabel()
+        self.problem.setWordWrap(True)
+        self.problem.setStyleSheet(f"color:{theme.STATUS_COLORS['ขาด']};")
+        lay.addWidget(self.problem)
         row = QHBoxLayout()
         paper = button("พิมพ์ใบนับ…", tooltip="ตารางเปล่าเรียงตามช่องเก็บ ไม่มียอดในระบบ ให้นับจริงแล้วเขียน")
         paper.clicked.connect(lambda: print_sheet(state, service, actions))
@@ -150,7 +145,12 @@ class CountDialog(QDialog):
     def _per_day(self) -> None:
         if self.per_day.value() != self.service.counts.per_day:
             typed = {r["key"]: self.table.item(i, COUNTED).text() for i, r in enumerate(self.rows)}
-            self.service.set_per_day(self.per_day.value())
+            try:
+                self.service.set_per_day(self.per_day.value())  # the main PC makes the list of the day again
+            except NotSaved as e:
+                self.per_day.setValue(self.service.counts.per_day)
+                self.problem.setText(e.text)
+                return
             self.load(typed)
 
     def save(self) -> None:
@@ -167,8 +167,16 @@ class CountDialog(QDialog):
                 changed.add(r["key"])
                 continue
             good.append((item, v, item.on_hand))
+        self.problem.setText("")
         if good:
-            self.message = save_counts(self.state, self.service, good)
+            try:
+                self.message = save_counts(self.state, self.service, good)
+            except NotSaved as e:  # nothing of it was saved: what was typed stays, the balances are read again
+                left = {r["key"]: self.table.item(i, COUNTED).text() for i, r in enumerate(self.rows)}
+                changed |= {_key(split_key(c.key)[1]) for c in e.clashes if kind_of(c.key) == "item"}
+                self.load(left, changed)
+                self.problem.setText(e.text)
+                return
         self.load(left, changed)
         if not changed and not self.rows:
             self.accept()

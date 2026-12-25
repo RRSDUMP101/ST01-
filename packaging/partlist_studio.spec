@@ -43,7 +43,7 @@ if sys.platform == "darwin" and os.environ.get("PARTLIST_ONEFILE") != "1":
                  bundle_identifier="com.rrs.partliststudio",
                  info_plist={"NSHighResolutionCapable": True, "CFBundleShortVersionString": VERSION,
                              "CFBundleVersion": VERSION,
-                             "NSLocalNetworkUsageDescription": "ใช้เชื่อมต่อมือถือในโรงงานกับโปรแกรมนี้ผ่าน Wi-Fi",
+                             "NSLocalNetworkUsageDescription": "ใช้เชื่อมต่อมือถือและคอมเครื่องอื่นในโรงงานกับโปรแกรมนี้ผ่านเครือข่ายเดียวกัน",
                              # the build uses wheels for macOS 11+ (scripts/macos_deps.sh, tools/macho_min_os.py)
                              "LSMinimumSystemVersion": os.environ.get("MACOSX_DEPLOYMENT_TARGET") or "11.0",
                              "CFBundleDocumentTypes": [{"CFBundleTypeName": "RRS Part List",

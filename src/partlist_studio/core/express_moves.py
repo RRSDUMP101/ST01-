@@ -19,6 +19,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import express_db
+from .express_po import as_stamp
 from .stock import _key
 
 FILES = ("STLOC.DBF", "STMAS.DBF")
@@ -54,6 +55,18 @@ class MoveData:
         today = today or date.today()
         now = today.year * 12 + today.month - 1
         return [(month_text(n), n - self.first) for n in range(now - count + 1, now + 1) if 0 <= n - self.first < MONTHS]
+
+    def to_dict(self) -> dict:
+        """For the other PCs (JSON), see PoData.to_dict."""
+        return {"read_at": self.read_at.isoformat(timespec="seconds"), "stamp": self.stamp, "first": self.first, "items": {
+            k: [m.code, m.name, m.unit, m.last.isoformat() if m.last else None, m.balance, m.came, m.places, m.months]
+            for k, m in self.items.items()}}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> MoveData:
+        items = {k: ItemMoves(m[0], m[1], m[2], date.fromisoformat(m[3]) if m[3] else None, m[4], bool(m[5]), dict(m[6]), list(m[7]))
+                 for k, m in d["items"].items()}
+        return cls(read_at=datetime.fromisoformat(d["read_at"]), stamp=as_stamp(d.get("stamp")), first=d["first"], items=items)
 
 
 def month_text(n: int) -> str:

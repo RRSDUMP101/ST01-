@@ -74,6 +74,11 @@ class LoginDialog(QDialog):
             last = state.settings.get("auth/last_user", "")
             rows = [i for i in range(self.names.count()) if self.names.item(i).data(Qt.UserRole) == last]
             self.names.setCurrentRow(rows[0] if rows else 0)
+        self.remote = bool(getattr(state.users, "remote", False))  # the users of the main PC (ui/pc_link.py)
+        if self.remote:
+            forgot.hide()
+            if not state.link.online:
+                self.message.setText(state.link.why_not)
         self.pin.setFocus()
 
     def _user_id(self) -> str:
@@ -88,14 +93,15 @@ class LoginDialog(QDialog):
         try:
             user = self.state.users.check(uid, self.pin.text())
         except UserError as e:
-            self.state.log("user.sign_in_failed", "user", uid, reason=str(e), actor=access.SYSTEM)
+            if not self.remote:  # there the main PC writes it down
+                self.state.log("user.sign_in_failed", "user", uid, reason=str(e), actor=access.SYSTEM)
             self.message.setText(str(e))
             self.pin.clear()
             return
         if user.must_change and not self._change_pin(user.id, "ตั้ง PIN ใหม่ (ผู้ดูแลรีเซ็ตให้)"):
             return
         self.state.settings.set("auth/last_user", user.id)
-        self.state.set_actor(access.user_actor(user.id, user.name, user.roles))
+        self.state.set_actor(self.state.users.actor(user) if self.remote else access.user_actor(user.id, user.name, user.roles))
         self.accept()
 
     def _change_pin(self, uid: str, title: str) -> bool:

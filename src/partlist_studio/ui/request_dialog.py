@@ -153,10 +153,14 @@ class RequestDialog(QDialog):
     def save(self) -> None:
         kw = {"job": self.job.text().strip(), "due": self.due.date().toString("yyyy-MM-dd"), "remark": self.remark.text().strip(),
               "created_by": self.state.who()}
-        for code, name, lines in self.groups():
-            req = self.state.requests.new(lines, vendor_code=code, vendor=name, **kw)
-            self.state.log("pr.new", "pr", req.no, None, {"vendor": name, "lines": [{"code": x.code, "qty": x.qty} for x in lines]})
-            self.made.append(req)
+        made = []
+        with self.state.one_save():  # one request per shop: all of them, or none (what is typed stays then)
+            for code, name, lines in self.groups():
+                req = self.state.requests.new(lines, vendor_code=code, vendor=name, **kw)
+                self.state.log("pr.new", "pr", req.no, None, {"vendor": name, "lines": [{"code": x.code, "qty": x.qty} for x in lines]})
+                made.append(req)
+            if made:
+                self.state.save_orders()
+        self.made += made
         if self.made:
-            self.state.save_orders()
             self.accept()

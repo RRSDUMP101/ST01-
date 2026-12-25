@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout,
@@ -14,13 +14,15 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineE
 from .. import APP_NAME, __version__
 from ..core import access
 from ..core import assistant as brain
-from ..core.access import AccessDenied, Perm
+from ..core.access import Perm
 from ..core.movements import DOC_TYPES
+from ..core.shelf import NotSaved
 from . import theme
 from .actions import Actions
 from .alert_bar import AlertBar
 from .assistant import AssistantPanel
 from .palette import Command, CommandPalette
+from .pc_link import Refresher, Typing, open_link, say, show_unsaved
 from .pages.dashboard import DashboardPage
 from .pages.drawings import DrawingsPage
 from .mobile_hub import MobileHub
@@ -34,9 +36,10 @@ from .pages.movements import MovementsPage
 from .pages.nesting import NestingPage
 from .pages.partlist import PartListPage
 from .pages.production import ProductionPage
-from .pages.settings import SettingsPage
+from .pages.settings import SettingsPage, SharingCard
 from .pages.stock import StockPage
 from .pages.today import TodayPage
+from .saving import denied
 from .sidebar import SideMenu
 from .state import AppState
 from .updates import READY, RESUME_KEY, UpdateBar, UpdateCard, Updates
@@ -102,12 +105,32 @@ class MainWindow(QMainWindow):
     def __init__(self, state: AppState | None = None):
         super().__init__()
         self.state = state or AppState()
-        self.actions = Actions(self.state, self)
         self.setMinimumSize(QSize(760, 480))  # pages scroll when the window is smaller than they want
         fit_to_screen(self, 1360, 840)
         self.setAcceptDrops(True)
         self._greet = False
+        self.updates = Updates(self)
+        show_unsaved(self)
+        self._build()
+        # opened again by an update: the phones that were connected find the program as it was
+        self._resume = self.state.settings.get(RESUME_KEY)
+        if self._resume:
+            self.state.settings.set(RESUME_KEY, "")
+        self._begin()
 
+    def _begin(self) -> None:
+        """What runs by itself once everything is there."""
+        if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto") or self._resume:
+            QTimer.singleShot(800, self.mobile_hub, self._start_mobile)
+        if self.link is not None:
+            self.link.start()
+
+    def _build(self) -> None:
+        """Everything on the data of self.state (again when it became another one: change_data)."""
+        self.link = open_link(self.state, self)  # a joined PC: before the pages, they ask who is signed in
+        self.state.editing = Typing(lambda: self.keying)
+        Refresher(self.state, self)
+        self.actions = Actions(self.state, self)
         root = QWidget()
         self.setCentralWidget(root)
         lay = QHBoxLayout(root)
@@ -127,6 +150,7 @@ class MainWindow(QMainWindow):
         sl.addWidget(brand)
         sl.addWidget(sub)
         self.brand_sub = sub
+        sub.setVisible(self.height() >= 740)
         self.palette_btn = QPushButton("⌕   ค้นหาคำสั่ง…        Ctrl+K")
         self.palette_btn.setObjectName("PaletteButton")
         self.palette_btn.setCursor(Qt.PointingHandCursor)
@@ -158,7 +182,13 @@ class MainWindow(QMainWindow):
         self.steps = StepBar(self.go, self.run_next)
         rl.addWidget(self.steps)
         self.mobile_hub = MobileHub(self.state)
-        self.updates = Updates(self)
+        self.state.mobile_changed.connect(self.mobile_hub.changed)  # a phone, the map … changed on another PC
+        self.link_bar = QLabel()
+        self.link_bar.setObjectName("LinkBar")
+        self.link_bar.setWordWrap(True)
+        self.link_bar.setStyleSheet("QLabel#LinkBar { background: #FDECEA; color: #912018; font-weight: 600; padding: 7px 16px; "
+                                    "border-bottom: 1px solid #F3C4BE; }")
+        rl.addWidget(self.link_bar)
         self.update_bar = UpdateBar(self.updates)
         self.updates.changed.connect(self._show_version)
         rl.addWidget(self.update_bar)
@@ -191,6 +221,13 @@ class MainWindow(QMainWindow):
         self.pages["board"] = BoardPage(self.state, self.actions, self.mobile_hub, self.orders_feed, self.pages)
         self.pages["settings"] = SettingsPage(self.state)
         self.pages["settings"].add_first(UpdateCard(self.updates))
+        self.sharing = SharingCard(self.state, self.mobile_hub)
+        self.sharing.join_wanted.connect(self.join_main)
+        self.sharing.leave_wanted.connect(self.leave_main)
+        self.sharing.take_over_wanted.connect(self.take_over)
+        self.pages["settings"].add_after_first(self.sharing)
+        self.pages["settings"].sharing = self.sharing  # the assistant points at its buttons
+        self.pages["mobile"].join_wanted.connect(self.join_main)
         # each page in a scroll area: a page taller or wider than the window (a laptop at 125-150 %) scrolls,
         # instead of making the window bigger than the screen and its bottom buttons unreachable
         self._frames: dict[str, QScrollArea] = {}
@@ -221,12 +258,144 @@ class MainWindow(QMainWindow):
         self.pages["today"].refresh()
         self.assistant = AssistantPanel(self)
         self._setup_users()
-        # opened again by an update: the phones that were connected find the program as it was
-        self._resume = self.state.settings.get(RESUME_KEY)
-        if self._resume:
-            self.state.settings.set(RESUME_KEY, "")
-        if self.mobile_hub.option("autostart") or self.mobile_hub.option("online_auto") or self._resume:
-            QTimer.singleShot(800, self._start_mobile)
+        self._setup_link()
+
+    # ---- one set of data for several PCs -------------------------------------------------------------
+    def _setup_link(self) -> None:
+        self.link_label = QLabel()
+        self.statusBar().insertPermanentWidget(0, self.link_label)
+        self.state.link_changed.connect(self._show_link)
+        self.mobile_hub.changed.connect(self._show_link)
+        self._link_timer = QTimer(self)  # the time of the last news
+        self._link_timer.timeout.connect(self._show_link)
+        if self.link is not None:
+            self._asked_name = False
+            self.link.online_changed.connect(self._link_now)
+            self.link.signed_out.connect(self._ask_name)
+            self.link.news.connect(lambda text: say(self, "เครื่องหลัก", text))
+            self.link.pictures_changed.connect(lambda: self.mobile_hub.service.bump("photo"))
+            self.link.pictures_changed.connect(self.state.models_changed)
+            self.state.actor_changed.connect(lambda: QTimer.singleShot(0, self.link, self.link.bring_over))
+        if self.state.role == "joined":
+            self._link_timer.start(5000)
+        self._show_link()
+
+    def _show_link(self) -> None:
+        role, link = self.state.role, self.link
+        self.link_label.setVisible(role != "alone")
+        if role == "main":
+            on = self.mobile_hub.running
+            self.link_label.setText("● เครื่องหลัก" if on else "○ เครื่องหลัก – ยังไม่ได้เปิดการเชื่อมต่อ")
+            self.link_label.setToolTip("คอมเครื่องอื่นและมือถือใช้ข้อมูลจากเครื่องนี้")
+        elif role == "joined":
+            online = link is not None and link.online
+            self.link_label.setText(link.status if online else "○ ดูได้อย่างเดียว")
+            self.link_label.setToolTip(link.status if link is not None else "")
+        self.link_label.setStyleSheet("color:#2E7D4F;" if self.link_label.text().startswith("●") else "color:#B42318;")
+        away = role == "joined" and (link is None or not link.online)
+        self.link_bar.setVisible(away)
+        if away:
+            self.link_bar.setText("⚠  " + (link.status if link is not None else
+                                           "ไม่พบข้อมูลการเชื่อมกับเครื่องหลัก – ดูได้อย่างเดียว เชื่อมใหม่ได้ที่หน้า ตั้งค่า"))
+
+    def _link_now(self) -> None:
+        """Connected, or not any more."""
+        self._show_link()
+        self._show_user()
+        if self.link.online and self.state.signin_on and self.state.actor.id == "viewer" and not self._asked_name:
+            self._ask_name()
+
+    def _ask_name(self) -> None:
+        self._asked_name = True
+        if self.isVisible() and QApplication.activeModalWidget() is None:
+            QTimer.singleShot(0, self.link, self.lock)
+
+    def join_main(self, address: str = "") -> None:
+        """ใช้ข้อมูลร่วมกับเครื่องหลัก: the dialog does it; then everything is shown again on the other data."""
+        from .join_dialog import JoinDialog
+
+        if not self._may_change_data():
+            return
+        dlg = JoinDialog(self.state, self, address)
+        done = dlg.exec() == JoinDialog.Accepted
+        if done or self.link is not None and self.link.closed:
+            self.change_data()
+
+    def leave_main(self) -> None:
+        from .join_dialog import leave_now
+
+        if self._may_change_data():
+            self.change_data(leave_now)
+
+    def take_over(self) -> None:
+        from .join_dialog import take_over_now
+
+        if self._may_change_data():
+            self.change_data(take_over_now)
+
+    def _may_change_data(self) -> bool:
+        if self.keying:
+            self.actions.error("คอมหลายเครื่อง", self.busy_with())
+            return False
+        return True
+
+    def change_data(self, change=None) -> None:
+        """The program goes on with other data: change(state) writes which one it is, then the state and all pages are
+        made again, in the same window. The Part List that is open stays open."""
+        old, page = self.state, self.current_page()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        failed = ""
+        try:
+            self._take_down()
+            if change is not None:
+                try:
+                    change(old)
+                except (NotSaved, OSError) as e:
+                    failed = getattr(e, "text", "") or str(e)
+            old._save = lambda *_a, **_kw: None  # something still running for the old pages must not write over the files
+            self.state = AppState(old.base_dir())
+            self.updates.state = self.state
+            self.state.partlist, self.state.path, self.state.dirty = old.partlist, old.path, old.dirty
+            self._resume = ""
+            self._build()
+            self.go(page)
+            self.updates.changed.emit()
+            self._begin()
+            if self._greet:
+                self._start_orders()
+        finally:
+            QApplication.restoreOverrideCursor()
+        if failed:
+            self.actions.error("คอมหลายเครื่อง", failed)
+        if old.open_request:
+            say(self, "รายการที่ยังไม่รู้ผล", "ก่อนเปลี่ยน มีรายการที่ส่งไปเครื่องหลักแล้วแต่ไม่ได้คำตอบ\n"
+                + ("รายการนี้ไม่อยู่ในข้อมูลชุดนี้ – ตรวจแล้วทำใหม่ที่เครื่องนี้" if self.state.role == "main" else
+                   "โปรแกรมไม่ได้ส่งซ้ำ – ให้ตรวจที่เครื่องหลักว่ามีแล้วหรือยัง ก่อนทำใหม่") + f"\n\n{old.open_request}")
+            old.open_request = ""
+
+    def _take_down(self) -> None:
+        """Everything _build made goes away: nothing of it may write, listen or hear the old data any more."""
+        self.mobile_hub.stop()
+        self.orders_feed.stop()
+        self._idle_timer.stop()
+        self._link_timer.stop()
+        self.mobile_hub.service.sharp.stop()
+        if self.link is not None:
+            self.link.close()
+        self.state.blockSignals(True)
+        self.mobile_hub.blockSignals(True)
+        self.nav.blockSignals(True)
+        self.pages = {}
+        self.setStatusBar(None)
+        self.menuBar().clear()
+        self.takeCentralWidget().deleteLater()
+        for part in (self.assistant.guide.ring, self.assistant.guide, self.assistant):  # they stand in the window itself
+            part.hide()
+            part.deleteLater()
+        for child in self.findChildren(QObject, options=Qt.FindDirectChildrenOnly):
+            if isinstance(child, (QAction, QShortcut, Refresher, OrdersFeed)) or child in (self.link, self._idle_timer, self._link_timer):
+                child.deleteLater()
+        self.mobile_hub.deleteLater()
 
     def resizeEvent(self, event):  # noqa: N802 - Qt API
         super().resizeEvent(event)
@@ -257,18 +426,26 @@ class MainWindow(QMainWindow):
         problems = [p for p in (self.state.library_problem, self.state.users_problem) if p]
         if problems:
             QTimer.singleShot(300, lambda: QMessageBox.warning(self, "ข้อมูลของโปรแกรม", "\n\n".join(problems)))
-        if self.state.signin_on:
-            QTimer.singleShot(200, self.lock)
+        if self.state.signin_on and self.state.role != "joined":  # there: when the main PC answers (_link_now)
+            QTimer.singleShot(200, self.mobile_hub, self.lock)
 
     def welcome(self) -> None:
         """Called once the window is up: starts reading the POs of Express, and greets a person who has not used the
         program before (also when they sign in later)."""
         self._greet = True
-        self.orders_feed.start()
+        self._start_orders()
         self.assistant.welcome()
+
+    def _start_orders(self) -> None:
+        if self.state.role != "joined":  # there the main PC reads Express for all
+            self.orders_feed.start()
 
     def _show_user(self) -> None:
         a = self.state.actor
+        if self.state.role == "joined" and not self.state.signin_on:
+            self.user_btn.setText("👤 " + (a.label if a.id != "viewer" else "ดูอย่างเดียว"))
+            self.user_btn.setToolTip("สิทธิ์ของคอมเครื่องนี้ตั้งที่เครื่องหลัก")
+            return
         self.user_btn.setText(("👤 " + a.label) if self.state.signin_on else "👤 ยังไม่ได้ตั้งผู้ใช้ (ใช้ได้ทุกอย่าง)")
         self.user_btn.setToolTip("กดเพื่อสลับผู้ใช้ / ล็อกหน้าจอ" if self.state.signin_on else
                                  "ผู้ใช้ › ผู้ใช้และสิทธิ์ เพื่อเปิดการเข้าสู่ระบบ")
@@ -302,14 +479,20 @@ class MainWindow(QMainWindow):
             return
         if self.keying:
             return  # the keying bot is running: lock when it is done
+        if self.link is not None:
+            self.link.sign_out()
         self.state.set_actor(access.VIEWER)
         LoginDialog(self.state, self).exec()
 
     def open_users(self) -> None:
         from .login_dialog import UsersDialog
 
+        if self.state.role == "joined":
+            self.actions.error("ผู้ใช้และสิทธิ์", "ผู้ใช้ PIN และสิทธิ์ของทุกเครื่องตั้งที่เครื่องหลัก"
+                               + (f" ({self.link.info.host})" if self.link is not None and self.link.info.host else ""))
+            return
         if self.state.signin_on and not self.state.can(Perm.USERS):
-            self.actions.error("ผู้ใช้และสิทธิ์", str(AccessDenied(Perm.USERS, self.state.actor)))
+            self.actions.error("ผู้ใช้และสิทธิ์", denied(self.state, Perm.USERS))
             return
         UsersDialog(self.state, self).exec()
         self._show_user()
@@ -465,20 +648,28 @@ class MainWindow(QMainWindow):
             n = STEP_KEYS.index(key) if key in STEP_KEYS else -1
             out.append(Command(f"ไปหน้า {title}", "หน้า", lambda k=key: self.go(k), f"Ctrl+{n}" if n >= 0 else ""))
 
+        # as long as a command is there, so are the objects on the way to its action: PySide6 6.7 (macOS builds) drops the
+        # action together with that of the menu it was read from
+        kept: list = []
+
         def walk(menu, path):
             for act in menu.actions():
+                sub = act.menu()
+                kept.extend((act, sub))
                 if act.isSeparator() or not act.text():
                     continue
                 text = act.text().replace("&&", "&")
-                if act.menu() is not None:
-                    walk(act.menu(), f"{path} › {text}")
+                if sub is not None:
+                    walk(sub, f"{path} › {text}")
                 elif menu is not self.recent_menu:
-                    out.append(Command(text.rstrip("…").strip(), f"เมนู {path}", act.trigger,
+                    out.append(Command(text.rstrip("…").strip(), f"เมนู {path}", lambda a=act, _k=kept: a.trigger(),
                                        act.shortcut().toString(QKeySequence.NativeText)))
 
         for act in self.menuBar().actions():
-            if act.menu() is not None:
-                walk(act.menu(), act.text())
+            menu = act.menu()
+            kept.extend((act, menu))
+            if menu is not None:
+                walk(menu, act.text())
         seen = {(c.title, c.where) for c in out}
         for key, page in self.pages.items():
             tabs = getattr(page, "tabs", None)
@@ -495,11 +686,12 @@ class MainWindow(QMainWindow):
                 tab = next((i for i in range(tabs.count()) if tabs.widget(i).isAncestorOf(btn)), -1) if tabs else -1
                 where = f"หน้า {titles[key]}" + (f" › {tabs.tabText(tab).replace('&&', '&')}" if tab >= 0 else "")
                 if btn.menu() is not None:
-                    for act in btn.menu().actions():
+                    kept.append(menu := btn.menu())
+                    for act in menu.actions():
                         if act.text() and not act.isSeparator() and (act.text(), where) not in seen:
                             seen.add((act.text(), where))
                             out.append(Command(act.text().rstrip("…").strip(), f"{text.rstrip(' ▾')} · {where}",
-                                               lambda k=key, t=tabs, i=tab, a=act: self._run_button(k, t, i, a)))
+                                               lambda k=key, t=tabs, i=tab, a=act, _k=kept: self._run_button(k, t, i, a)))
                     continue
                 title = text.rstrip("…").strip()
                 tip = btn.toolTip().split("\n", 1)[0]
@@ -671,6 +863,8 @@ class MainWindow(QMainWindow):
             self.mobile_hub.stop()
             self.orders_feed.stop()
             self._idle_timer.stop()
+            if self.link is not None:
+                self.link.close()
             self.updates.closing()
             event.accept()
         else:

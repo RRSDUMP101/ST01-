@@ -27,6 +27,7 @@ from ...core.catalog import (
     NO_GROUP,
     PART_STOCK_HEADERS,
     PartStock,
+    code_finder,
     export_part_stock,
     group_name,
     part_stock,
@@ -34,7 +35,9 @@ from ...core.catalog import (
     shelf_labels,
 )
 from ...core.qr import PREFIX, parse_payload
+from ...core.shelf import Clash, NotSaved, key_of
 from ...core.smart_search import find as find_rows
+from ..saving import shown_again
 from ..state import AppState
 from ..widgets import StatusChipRow, button, empty_hint, fill, order_columns, selected_rows, table
 
@@ -188,14 +191,28 @@ class PartsReadyTab(QWidget):
     def _edited(self, cell) -> None:
         if cell.column() != COL_LOCATION or cell.row() >= len(self.shown):
             return
-        row = self.shown[cell.row()]
-        self.state.catalog.set_location(row.code, cell.text())
-        row.location = cell.text().strip()
+        row, text = self.shown[cell.row()], cell.text().strip()
+        with shown_again(self, self.refresh):
+            self._same_place([row], text)
+        self.state.catalog.set_location(row.code, text)
+        row.location = text
         self._own_edit = True  # keep the table (and the cell being typed in) as it is
         try:
             self.state.save_catalog()
         finally:
             self._own_edit = False
+
+    def _same_place(self, rows: list[PartStock], text: str) -> None:
+        """Nobody gave these codes another place since the table was filled (it waits while somebody is typing)."""
+        if self.state.role == "alone":
+            return
+        find, clashes = code_finder(self.state.stock), []
+        for r in rows:
+            now = self.state.catalog.location_of(r.code, find(r.code))
+            if now not in (r.location, text):
+                clashes.append(Clash(key_of("slot", r.code), "v", text, now, what=f"ตำแหน่งเก็บ {r.code}"))
+        if clashes:
+            raise NotSaved(clashes=clashes)
 
     def set_group(self) -> None:
         rows = self._selected()
@@ -224,6 +241,8 @@ class PartsReadyTab(QWidget):
                                         text=rows[0].location)
         if not ok:
             return
+        with shown_again(self, self.refresh):
+            self._same_place(rows, text.strip())
         for r in rows:
             self.state.catalog.set_location(r.code, text)
         self.state.save_catalog()

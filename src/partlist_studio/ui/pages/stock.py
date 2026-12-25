@@ -16,13 +16,15 @@ from ...core.company_files import (SHEET_STEEL, export_steel_issue, export_stock
 from ...core.express import read_express_file
 from ...core.part_match import CLOSE, M_NONE, M_STOCK_CODE, match_parts
 from ...core.purchasing import RequestLine
+from ...core.shelf import NotSaved
 from ...core.stock import (REQUIREMENT_HEADERS, ST_LOW, ST_MISSING, ST_OK, ST_SHORT, STOCK_KEYS, STOCK_NUMERIC, StockList,
                            apply_status_to_parts, check_requirements, export_requirements)
 from ..actions import TABLE_FILTER
 from ..item_dialogs import IN, OUT, CountOne, MoveDialog, ask_location
+from ..saving import shown_again
 from ..state import AppState
 from ..stock_cards import CardView, ItemPanel, Pictures
-from ..table_models import RequirementModel, StockFilterProxy, StockTableModel
+from ..table_models import RequirementModel, StockCellDelegate, StockFilterProxy, StockTableModel
 from ..widgets import FlowLayout, PageHeader, PageTabs, StatusChipRow, button, empty_hint, fill, order_columns, selected_rows, table
 from .parts_ready import PartsReadyTab
 from .orders import OrdersTab
@@ -134,14 +136,18 @@ class StockPage(QWidget):
         self.source_label.setObjectName("Hint")
         self.source_label.setWordWrap(True)
         tl.addWidget(self.source_label)
+        self._own_edit = False
         self.stock_model = StockTableModel(state.stock, self)
         self.stock_model.dataChanged.connect(self._stock_edited)
+        self.stock_model.stale.connect(self._stock_moved)
+        self.stock_model.shared = lambda: self.state.role != "alone"
         # search and sort (click a column head) without changing the order of the stock itself
         self.stock_proxy = StockFilterProxy(self, [i for i, k in enumerate(STOCK_KEYS) if k not in STOCK_NUMERIC],
                                             lambda item: self.state.catalog.location_of(item.code, item))
         self.stock_proxy.setSourceModel(self.stock_model)
         self.stock_proxy.setSortRole(Qt.EditRole)  # numbers sort as numbers
         self.stock_view = _table(self.stock_proxy)
+        self.stock_view.setItemDelegate(StockCellDelegate(self.stock_view))
         self.stock_view.horizontalHeader().setSortIndicator(-1, Qt.AscendingOrder)  # the order of the files …
         self.stock_view.setSortingEnabled(True)  # … until a column head is clicked
         self.stock_view.horizontalHeader().setSortIndicatorClearable(True)
@@ -220,6 +226,7 @@ class StockPage(QWidget):
                                 "ของชิ้นที่มีเบอร์ (เต้า4 ≠ เต้าเบอร์ 1) · ผลขึ้นเป็น ใกล้เคียงที่สุด ให้ตรวจ/เปลี่ยนได้")
         self.nearest.setChecked(self.state.settings.get("match/nearest", "1") == "1")
         self.nearest.toggled.connect(self._nearest_toggled)
+        state.settings_changed.connect(self._show_nearest)
         mrow.addWidget(self.nearest)
         ml.addLayout(mrow)
         self.check_tabs.addTab(match_page, "จับคู่ชิ้นส่วน ↔ สต็อก")
@@ -387,7 +394,7 @@ class StockPage(QWidget):
     # ---- stock -------------------------------------------------------------
     def _migrate_old_cache(self) -> None:
         """Version 0.1 kept one stock list in the settings."""
-        raw = self.state.settings.get("stock/cache")
+        raw = self.state.settings.get("stock/cache") if self.state.role != "joined" else ""
         if raw and not self.state.stock_sources:
             try:
                 old = StockList.from_dict(json.loads(raw))
@@ -425,14 +432,15 @@ class StockPage(QWidget):
         if p.suffix.lower() in (".xls", ".xlsx", ".xlsm") and len(sheet_names(p)) > 1:
             book = read_company_workbook(p)
             first_coded = True
-            for sheet, stock in book.stocks.items():
-                name = f"{p.stem} / {sheet}"
-                coded = any(i.code for i in stock.items)
-                # STBALLL and Format Stock R1 hold the same items: activate one of them only
-                active = book.kinds.get(sheet) == SHEET_STEEL or not coded or first_coded
-                first_coded = first_coded and not coded
-                self.state.add_stock_source(name, stock, activate=active)
-                added.append((name, len(stock.items)))
+            with self.state.one_save():  # every sheet of the workbook, or none
+                for sheet, stock in book.stocks.items():
+                    name = f"{p.stem} / {sheet}"
+                    coded = any(i.code for i in stock.items)
+                    # STBALLL and Format Stock R1 hold the same items: activate one of them only
+                    active = book.kinds.get(sheet) == SHEET_STEEL or not coded or first_coded
+                    first_coded = first_coded and not coded
+                    self.state.add_stock_source(name, stock, activate=active)
+                    added.append((name, len(stock.items)))
             if added:
                 return added
         stock, _report = read_express_file(p)
@@ -445,7 +453,16 @@ class StockPage(QWidget):
         self.state.add_stock_source(name or stock.source or "สต็อก", stock)
 
     def _stock_replaced(self) -> None:
-        self.stock_model.set_stock(self.state.stock)
+        same = (self._own_edit or self.state.role != "alone") and (
+            [id(i) for i in self.stock_model.stock.items] == [id(i) for i in self.state.stock.items])
+        if same:  # a cell was edited here, or numbers came from another PC: the table and the place in it stay
+            self.stock_model.stock = self.state.stock
+            if not self._own_edit:
+                self.stock_model.layoutAboutToBeChanged.emit()  # without it the rows the cards remember point nowhere: a crash
+                self.stock_model.layoutChanged.emit()
+            self.stock_model.numbers_changed()
+        else:
+            self.stock_model.set_stock(self.state.stock)
         self.sources.blockSignals(True)
         self.sources.clear()
         for name, src in self.state.stock_sources.items():
@@ -465,17 +482,36 @@ class StockPage(QWidget):
         if item:
             self.state.remove_stock_source(item.data(Qt.UserRole))
 
+    def _stock_moved(self, clash) -> None:
+        self.stock_model.numbers_changed()
+        raise NotSaved(clashes=[clash])
+
     def _stock_edited(self, first=None, *_args) -> None:
         if first is not None and first.column() >= len(STOCK_KEYS):  # the numbers that are worked out
             return
+        if self.state.role == "alone":
+            self.state.save_library()
+            return
+        items = self.stock_model.stock.items
+        item = items[first.row()] if first is not None and first.row() < len(items) else None
+        if item is not None and not any(i is item for i in self.state.stock.items):
+            QTimer.singleShot(0, self, self._stock_replaced)  # read again or taken out on another PC while the cell was open
+            self.state.save_library()  # one still in its source list is refused here, and the typed value is taken back
+            raise NotSaved("รายการนี้เพิ่งถูกนำเข้าใหม่หรือลบจากเครื่องอื่น – ตอนนี้แสดงรายการล่าสุดแล้ว ตรวจแล้วพิมพ์อีกครั้ง")
         self.state.save_library()
+        self._own_edit = True
+        try:
+            self.state.stock_changed.emit()  # the other pages; the table here keeps its place
+        finally:
+            self._own_edit = False
 
     def _add_item(self) -> None:
         self.state.add_manual_item()
 
     def _remove_items(self) -> None:
         rows = {self.stock_proxy.mapToSource(i).row() for i in self.stock_view.selectionModel().selectedRows()}
-        self.state.remove_items([self.state.stock.items[r] for r in sorted(rows) if r < len(self.state.stock.items)])
+        items = self.stock_model.stock.items  # those the table shows
+        self.state.remove_items([items[r] for r in sorted(rows) if r < len(items)])
 
     def _filter_stock(self, text: str = "") -> None:
         self.stock_proxy.set_query(self.stock_search.text())
@@ -535,8 +571,15 @@ class StockPage(QWidget):
             self.tabs.setCurrentIndex(1)
         return True
 
+    def _show_nearest(self) -> None:
+        """The setting all PCs share, also when another one changed it."""
+        self.nearest.blockSignals(True)
+        self.nearest.setChecked(self.state.settings.get("match/nearest", "1") == "1")
+        self.nearest.blockSignals(False)
+
     def _nearest_toggled(self, on: bool) -> None:
-        self.state.settings.set("match/nearest", "1" if on else "0")
+        with shown_again(self, self._show_nearest):
+            self.state.settings.set("match/nearest", "1" if on else "0")
         if self.state.requirements:
             self.run_check(show=False)
 

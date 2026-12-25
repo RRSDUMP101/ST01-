@@ -240,9 +240,11 @@ class Guide(QFrame):
         note = ""
         if step["page"] and w.current_page() != step["page"]:
             note = "คุณอยู่คนละหน้า – กดปุ่มด้านล่างเพื่อกลับมาขั้นนี้"
-        elif isinstance(self._target, QPushButton) and not self._target.isEnabled():
+        elif isinstance(self._target, QPushButton) and self._target.isVisibleTo(w) and not self._target.isEnabled():
             tip = self._target.toolTip().split("\n", 1)[0]
             note = "ปุ่มนี้ยังกดไม่ได้ – เลือกแถวหรือเตรียมข้อมูลก่อน" + (f" ({tip})" if tip else "")
+        elif self._target is not None and not self._target.isVisibleTo(w):
+            note = "ปุ่มนี้ยังไม่ขึ้น – ทำขั้นก่อนหน้าก่อน หรือปุ่มนี้มีเฉพาะตอนที่ต้องใช้"
         away = note.startswith("คุณอยู่")
         self.back_btn.setText("กลับมาขั้นนี้" if away else "‹ ย้อน")
         if away != bool(self.back_btn.property("away")):

@@ -20,6 +20,8 @@ from ..core import express_bot as bot
 from ..core import express_db
 from ..core import express_out
 from ..core.access import AccessDenied, Perm
+from ..core.shelf import NotSaved
+from .keying import RENEW_S, Keying
 from .widgets import button, fit_to_screen
 
 SETTINGS_KEY = "express/bot"
@@ -227,6 +229,10 @@ class ExpressBotDialog(QDialog):
         self.options.known_codes = frozenset(i.code.strip().upper() for i in getattr(stock, "items", []) if i.code.strip())
         self.output_factory = output_factory or self._windows_output
         self.worker = None
+        self.keying = Keying(state)
+        self._renew = QTimer(self)
+        self._renew.setInterval(RENEW_S * 1000)
+        self._renew.timeout.connect(self._still_here)
         lay = QVBoxLayout(self)
         if practice:
             self.options.window = "Notepad"
@@ -634,9 +640,17 @@ class ExpressBotDialog(QDialog):
                 + "\nตรวจใน Express ก่อนว่าไม่มีใบซ้ำ\nเหตุผลที่คีย์อีกครั้ง (จำเป็น):")
             if not ok or not reason.strip():
                 return
+        if not self.practice:
+            try:  # one PC at a time types into Express, and no document twice
+                self.keying.claim(docs, bool(again))
+            except (NotSaved, AccessDenied) as e:
+                QMessageBox.warning(self, "เริ่มคีย์ไม่ได้", str(e))
+                self.status.setText(str(e).splitlines()[0])
+                return
             for d in again:
                 self.state.log("doc.rekey", "doc", d.doc_no, before={"keyed_at": d.keyed_at, "express_no": d.express_no},
                                reason=reason.strip())
+            self._renew.start()
         types = sorted({d.doc_type for d in docs})
         if len(types) > 1:
             self.status.setText("หลายชนิดเอกสาร: โปรแกรมหยุดทุกใบ – ระหว่างนั้นเปิดหน้าจอของใบถัดไปใน Express ได้")
@@ -660,6 +674,28 @@ class ExpressBotDialog(QDialog):
                                                                  "process": self.options.process})
         self._countdown, self._started = self.countdown_s, False
         self._tick()
+
+    def _still_here(self) -> None:
+        """The main PC is told again and again that this one still types."""
+        before, now = self.keying.lost, self.keying.renew()
+        if now and not before:
+            self._log(f"⚠ {now.splitlines()[0]} – คีย์ใบนี้ต่อจนจบ แล้วจะหยุดก่อนใบถัดไป")
+        elif before and not now:
+            self._log("ติดต่อเครื่องหลักได้แล้ว – คีย์ต่อได้")
+        if not now:
+            self.keying.send_again()
+
+    def _note(self, fn, *args) -> bool:
+        """What was typed is noted at the main PC, or kept to be sent again (Keying.unsent). Never stops the bot half way."""
+        try:
+            fn(*args)
+            return True
+        except NotSaved as e:
+            self._log(f"⚠ ยังบันทึกลงข้อมูลกลางไม่ได้ จดไว้ก่อนแล้วจะส่งให้อีกครั้ง: {e.text.splitlines()[0]}")
+            self.keying.lost = self.keying.lost or e.text
+        except (AccessDenied, ValueError) as e:
+            self._log(f"⚠ {e}")
+        return False
 
     countdown_s = 3
 
@@ -704,7 +740,6 @@ class ExpressBotDialog(QDialog):
         self._log(f"หยุดรอบันทึก {label}")
         before = "" if self.practice else self.express_no_now(doc)  # the last number before this one is saved
         answer = self.ask_saved(label)
-        now = datetime.now().isoformat(timespec="seconds")
         if self.practice:  # an example: nothing is kept
             if answer == "saved":
                 no, ok = QInputDialog.getText(self, "เลขที่ Express (ฝึก)", f"{label}: ตอนใช้จริง ใส่เลขที่ที่ Express ออกให้ "
@@ -713,8 +748,7 @@ class ExpressBotDialog(QDialog):
             self.worker.answer(answer != "stop")
             return
         if doc is not None and answer == "saved":
-            doc.keyed_at, doc.key_partial, doc.keyed_by = now, "", self.state.who()
-            self.state.log("doc.keyed", "doc", doc.doc_no, source="bot")
+            self._note(self.keying.mark, doc, "keyed")
             prompt = f"{label}: เลขที่ที่ Express ออกให้ (เว้นว่างได้ – ใส่ภายหลังในหน้า Express)"
             read = self.read_new_express_no(doc, before) if self.data_folder.text().strip() else ""
             if read:
@@ -732,17 +766,16 @@ class ExpressBotDialog(QDialog):
                                                     + "\n\nใช้เลขที่นี้ไหม?") == QMessageBox.Yes:
                     break
             if ok and no:
-                try:
-                    self.state.set_express_no(doc, no, source="bot")
+                if self._note(self.keying.number, doc, no):
                     self._log(f"ได้เลขที่ {doc.doc_no} → {no}")
-                except (AccessDenied, ValueError) as e:
-                    self._log(f"ใส่เลขที่ไม่ได้ {doc.doc_no}: {e}")
+                else:
+                    self._log(f"ยังไม่ได้ใส่เลขที่ {doc.doc_no} ({no})")
         elif doc is not None:  # typed but not saved: it is open in Express, someone must close it there
-            doc.key_partial = now
-            self.state.log("doc.key_partial", "doc", doc.doc_no, source="bot")
+            self._note(self.keying.mark, doc, "partial")
             self._log(f"ไม่ได้บันทึก {doc.doc_no} – ปิดใบนั้นใน Express โดยไม่บันทึก")
-        self.state.save_library()
-        self.worker.answer(answer != "stop")
+        if self.keying.lost and answer != "stop":
+            self._log("หยุดก่อนใบถัดไป – ติดต่อเครื่องหลักไม่ได้ เครื่องอื่นอาจเริ่มคีย์ใบเดียวกัน")
+        self.worker.answer(answer != "stop" and not self.keying.lost)
 
     def _bring_front(self):
         out = getattr(self.worker, "out", None)
@@ -826,6 +859,17 @@ class ExpressBotDialog(QDialog):
             self._log(f"ทีละขั้น: หยุดที่ {doc_no} {where} ({what})")
         self.worker.answer(answer)
 
+    def _all_noted(self) -> None:
+        """Documents that are in Express and the main PC does not know of would be typed again: asked until it is through."""
+        while not self.keying.send_again():
+            if QMessageBox.question(self, "ยังบันทึกลงข้อมูลกลางไม่ได้",
+                                    "คีย์ลง Express แล้ว แต่เครื่องหลักยังไม่รู้:\n" + self.keying.left_text()
+                                    + "\n\nเปิดโปรแกรมที่เครื่องหลัก แล้วกด Retry\n(กด Ignore = จดรายการนี้ไว้ แล้วใส่เองในหน้า Express ภายหลัง)",
+                                    QMessageBox.Retry | QMessageBox.Ignore, QMessageBox.Retry) != QMessageBox.Retry:
+                self._log("⚠ ยังไม่ได้บันทึกลงข้อมูลกลาง – ต้องใส่เองในหน้า Express:\n" + self.keying.left_text())
+                self.keying.unsent.clear()
+                return
+
     def _finished(self, keyed: list, error: str, partial: str = "") -> None:
         if self.worker is None:
             return
@@ -838,10 +882,10 @@ class ExpressBotDialog(QDialog):
             self.worker = None
             self.status.setText(f"ฝึกเสร็จ – พิมพ์ {len(keyed)} ใบ" + (f" · {error}" if error else ""))
             return
-        now = datetime.now().isoformat(timespec="seconds")
+        self._renew.stop()
         half = self._by_no.get(partial) if partial else None
         if half is not None:
-            half.key_partial = now
+            self._note(self.keying.mark, half, "partial")
             self._log(f"หยุดกลางคัน {partial}: {error}")
             QMessageBox.warning(self, "หยุดกลางคัน",
                                 f"ใบ {partial} พิมพ์ไปบางส่วนแล้ว และยังเปิดอยู่ใน Express (ยังไม่บันทึก)\n"
@@ -850,7 +894,12 @@ class ExpressBotDialog(QDialog):
         target = getattr(getattr(self.worker, "out", None), "target", "")
         self.state.log("bot.run_end", "bot_run", "", after={"keyed": keyed, "partial": partial, "window": target},
                        reason=error)
-        self.state.save_library()
+        self._all_noted()
+        self.keying.release()
+        try:
+            self.state.save_library()
+        except NotSaved as e:
+            self._log(f"⚠ {e.text.splitlines()[0]}")
         self.state.ledger_changed.emit()
         self.run_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)

@@ -12,6 +12,7 @@ from ..core.models import FILE_SUFFIX, PartList
 from ..core.partlist_io import export_parts, prepare_import
 from ..core.tabular import write_table
 from .dialogs import ColumnMappingDialog, DrawingImportDialog
+from .saving import beside
 from .state import AppState
 from .widgets import run_async
 
@@ -105,7 +106,8 @@ class Actions:
                                      cut_layer=settings.get("dwg/cut_layer"), laser_params=settings.laser)
         if not dialog.exec():
             return
-        settings.default_thickness = dialog.default_thickness
+        if self.state.role == "alone" or settings.default_thickness != dialog.default_thickness:
+            beside(self.state, lambda: setattr(settings, "default_thickness", dialog.default_thickness))
         settings.thickness_mode = dialog.thickness_mode
         pl = self.state.partlist
         added = flats = 0
@@ -120,11 +122,11 @@ class Actions:
             if dialog.update_info.isChecked():
                 self._fill_info_from_title(data)
         pl.renumber()
-        if flats:
-            self.state.save_laser()
+        saved = not flats or beside(self.state, self.state.save_laser)  # the Part List grows also without the main PC
         self.state.mark_dirty()
         self.state.notify(f"เพิ่ม {added} รายการจากแบบ {len(drawings)} ไฟล์"
-                          + (f" · บันทึกรูปคลี่ {flats} รหัสเข้าคลังรูปคลี่ (ใช้ตัดเลเซอร์)" if flats else ""))
+                          + ("" if not flats else f" · บันทึกรูปคลี่ {flats} รหัสเข้าคลังรูปคลี่ (ใช้ตัดเลเซอร์)" if saved else
+                             " · ⚠ รูปคลี่ยังไม่ได้เข้าคลัง – ติดต่อเครื่องหลักได้แล้วกด บันทึกรูปคลี่จาก Part List ที่หน้า ตัดเลเซอร์"))
         stock_page = getattr(self.window, "pages", {}).get("stock")
         if stock_page is not None and self.state.stock.items:
             stock_page.auto_check()  # a stock file is loaded: check the new parts against it right away

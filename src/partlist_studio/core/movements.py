@@ -90,6 +90,10 @@ class StockDoc:
     express_no_by: str = ""
     express_no_at: str = ""
     void_in_express: bool = False  # cancelled here after it was keyed into Express: cancel it in Express too
+    origin: str = ""  # what it was made from ('inbox:<id>' of a phone): the same thing never makes a second document
+    # what saving it added to issued / received of its job (core/production.mark_document): taken back exactly when it is
+    # cancelled. None = not known (saved by an older version), [] = nothing is counted on the job
+    marked: list | None = None
 
     @property
     def type_name(self) -> str:
@@ -127,6 +131,7 @@ class Movement:
     balance: float = 0  # balance after this movement
     express_no: str = ""
     remark: str = ""
+    uid: str = field(default="", compare=False)  # which one it is on every PC that shares the data (core/shelf.py)
 
 
 @dataclass
@@ -134,10 +139,13 @@ class Ledger:
     docs: list[StockDoc] = field(default_factory=list)
     movements: list[Movement] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    numbers = None  # callable(doc_type, date) on a PC that shares the data of another one: that one gives the numbers
 
     # ---- numbering -------------------------------------------------------
     def next_no(self, doc_type: str, when: str | None = None) -> str:
         """PD6910-0001: type + Buddhist year (2 digits) + month + running number per month."""
+        if self.numbers is not None:
+            return self.numbers(doc_type, when)
         d = date.fromisoformat((when or date.today().isoformat())[:10])
         prefix = f"{doc_type}{(d.year + 543) % 100:02d}{d.month:02d}"
         n = self.counters.get(prefix, 0) + 1

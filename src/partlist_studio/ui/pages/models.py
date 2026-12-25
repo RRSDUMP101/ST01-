@@ -9,9 +9,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHea
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ...core.company_files import export_models, models_from_partlist, read_company_workbook
+from ...core.company_files import export_models, folder_name, models_from_partlist, read_company_workbook
 from ...core.production import job_from_parts
 from ...core.stock import find_by_code
+from ..saving import without
 from ..state import AppState
 from .. import photos
 from ..table_models import thumbnail
@@ -121,17 +122,21 @@ class ModelsPage(QWidget):
 
     # ---------------------------------------------------------------------
     def refresh(self) -> None:
-        current = self.list.currentRow()
+        current, was = self.list.currentRow(), self.list.currentItem()
+        name = was.data(Qt.UserRole) if was is not None else ""
         self.list.blockSignals(True)
         self.list.clear()
         for m in self.state.models:
             item = QListWidgetItem(f"{m.name}  ·  {len(m.rows)} รายการ")
             item.setSizeHint(QSize(200, 34))
             item.setToolTip(m.title)
+            item.setData(Qt.UserRole, m.name)
             self.list.addItem(item)
         self.list.blockSignals(False)
         if self.state.models:
-            self.list.setCurrentRow(min(max(current, 0), len(self.state.models) - 1))
+            # the same model as before, also when another PC put one in front of it; else the same place
+            same = next((i for i, m in enumerate(self.state.models) if m.name == name), min(max(current, 0), len(self.state.models) - 1))
+            self.list.setCurrentRow(same)
         else:
             self._show(-1)
 
@@ -173,13 +178,14 @@ class ModelsPage(QWidget):
         if not path:
             return
         self.state.settings.set("last_dir", str(Path(path).parent))
-        image_dir = self.state.image_dir() / Path(path).stem
+        image_dir = self.state.image_dir() / folder_name(Path(path).stem)
 
         def done(book):
-            if book.models:
-                self.state.set_models(book.models)
-            for sheet, stock in book.stocks.items():
-                self.state.add_stock_source(f"{Path(path).stem} / {sheet}", stock)
+            with self.state.one_save():  # the models and the stock of the same workbook, or nothing
+                if book.models:
+                    self.state.set_models(book.models)
+                for sheet, stock in book.stocks.items():
+                    self.state.add_stock_source(f"{Path(path).stem} / {sheet}", stock)
             bits = [f"แบบ {len(book.models)} แบบ"] + [f"{s} {len(v.items)} รายการ" for s, v in book.stocks.items()]
             self.state.notify("นำเข้า: " + " · ".join(bits))
             if not book.models and not book.stocks:
@@ -265,7 +271,7 @@ class ModelsPage(QWidget):
         dialog = VariantDialog(self.state, model, for_job=True, parent=self)
         if not dialog.exec():
             return
-        job_no = dialog.job_no.text().strip() or f"JOB-{len(self.state.jobs) + 1:03d}"
+        job_no = dialog.job_no.text().strip() or self.state.number("job")
         if any(j.job_no == job_no for j in self.state.jobs):
             self.actions.error("เลขที่งานซ้ำ", f"มีงาน {job_no} แล้ว")
             return
@@ -291,7 +297,7 @@ class ModelsPage(QWidget):
     def _remove(self) -> None:
         model = self._model()
         if model and QMessageBox.question(self, "ลบแบบ", f"ลบแบบ {model.name}?") == QMessageBox.Yes:
-            self.state.models.remove(model)
+            self.state.models = without(self.state.models, model)
             self.state.save_library()
             self.state.models_changed.emit()
 

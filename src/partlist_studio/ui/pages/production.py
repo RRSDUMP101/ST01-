@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QItemSelectionModel, Qt
+from PySide6.QtCore import QDate, QItemSelectionModel, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -16,7 +16,9 @@ from ...core.catalog import (KIT_HEADERS, READINESS_HEADERS, export_kitting, job
 from ...core.production import (DONE, FROM_STOCK, JOB_CANCELLED, JOB_STATUSES, STEPS, LogEntry, export_status,
                                 job_documents, job_from_parts, wip_from_stock)
 from ...core.qr import parse_payload
+from ...core.shelf import Clash, NotSaved, key_of
 from ...core.smart_search import find as find_rows
+from ..saving import shown_again, without
 from ..state import AppState
 from ..widgets import BarDelegate, PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
 
@@ -31,6 +33,10 @@ class ProductionPage(QWidget):
     def __init__(self, state: AppState, actions, parent=None):
         super().__init__(parent)
         self.state, self.actions = state, actions
+        self._rows: list = []  # the part of every row of the table, and the pieces per step the row shows
+        self._done: list[dict[str, float]] = []
+        self._loaded: dict = {}  # the job and what its boxes were filled with
+        self._had: dict = {}  # and what the job itself had then
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(12)
@@ -187,21 +193,26 @@ class ProductionPage(QWidget):
         if job is None:
             self.caption.setText("ยังไม่มีงาน – เปิดงานจากหน้า แบบกระบะ (สร้างงานผลิต) หรือจาก Part List ปัจจุบัน")
             self.parts.setRowCount(0)
+            self._rows, self._done, self._loaded, self._had = [], [], {}, {}
             self.log.setRowCount(0)
             self._show_readiness()
             return
         self.caption.setText(f"{job.job_no} · {job.title or job.model}" + (f" · {job.variant}" if job.variant else "")
                              + f" · {job.sets:g} คัน" + (f" · เอกสาร {', '.join(job.docs)}" if job.docs else ""))
-        for w, v in ((self.customer, job.customer),):
-            w.blockSignals(True)
-            w.setText(v)
-            w.blockSignals(False)
+        typed = self._loaded.get("job") == job.job_no and self.customer.text().strip() != self._loaded["customer"]
+        if not typed:  # what is being typed stays when the job changes somewhere else
+            self.customer.blockSignals(True)
+            self.customer.setText(job.customer)
+            self.customer.blockSignals(False)
         self.due.blockSignals(True)
         self.due.setDate(QDate.fromString(job.due, "yyyy-MM-dd") if job.due else QDate.currentDate())
         self.due.blockSignals(False)
         self.status.blockSignals(True)
         self.status.setCurrentText(job.status)
         self.status.blockSignals(False)
+        before = {"customer": self._loaded["customer"]} if typed else {}
+        self._had = {"customer": job.customer.strip(), "due": job.due, "status": job.status, "sets": job.sets, **before}
+        self._loaded = {"job": job.job_no, **self._boxes(), "customer": self._had["customer"]}
         self.sets.blockSignals(True)
         self.sets.setValue(job.sets)
         self.sets.blockSignals(False)
@@ -216,6 +227,7 @@ class ProductionPage(QWidget):
             rows.append([p.item_no, p.code, p.name, p.required, p.from_stock, p.to_make, " → ".join(p.route),
                          *[p.done_at(s) if s in p.route else "" for s in STEPS], p.status_text, p.received,
                          f"{p.progress:.0%}"])
+        self._rows, self._done = list(job.parts), [dict(p.done) for p in job.parts]
         fill(self.parts, rows, status_col=STEP_COL0 + len(STEPS))
         self.parts.blockSignals(True)
         for r, p in enumerate(job.parts):
@@ -295,69 +307,93 @@ class ProductionPage(QWidget):
         job = self._job()
         if job is None:
             return
-        job.customer = self.customer.text().strip()
-        job.due = self.due.date().toString("yyyy-MM-dd")
-        job.status = self.status.currentText()
-        self.state.save_jobs()
+        # only what was changed here: another PC may have changed the other boxes of the same job
+        typed = {f: v for f, v in self._boxes().items() if v != self._loaded.get(f)}
+        for f, value in typed.items():
+            self._still(job, f, value, self._boxes_named[f])
+        for f, value in typed.items():
+            setattr(job, f, value)
+            self._had[f] = value
+        self._save()
+
+    _boxes_named = {"customer": "ลูกค้า", "due": "กำหนดส่ง", "status": "สถานะงาน"}
+
+    def _boxes(self) -> dict:
+        return {"customer": self.customer.text().strip(), "due": self.due.date().toString("yyyy-MM-dd"),
+                "status": self.status.currentText()}
+
+    def _still(self, job, f: str, value, label: str) -> None:
+        """What is typed goes over what was on the screen, not over what somebody else put there meanwhile (NotSaved)."""
+        now = getattr(job, f)
+        self._loaded[f] = value  # said once; the box is filled again
+        if (now.strip() if f == "customer" else now) not in (self._had.get(f), value):
+            QTimer.singleShot(0, self, self.refresh)
+            raise NotSaved(clashes=[Clash(key_of("job", job.job_no), f, value, now, what=f"งาน {job.job_no} · {label}")])
+
+    def _save(self) -> None:
+        with shown_again(self, self.refresh):
+            self.state.save_jobs()
 
     def _sets_edited(self, value: float) -> None:
         job = self._job()
         if job is None or value == job.sets:
             return
+        self._still(job, "sets", value, "จำนวนคัน")
         old = job.set_sets(value)
-        self.state.save_jobs()
+        self._had["sets"] = job.sets
+        self._save()
         self.state.notify(f"{job.job_no}: จำนวนคัน {old:g} → {job.sets:g} · ทุกชิ้นคิดจำนวนใหม่แล้ว "
                           "(ชิ้นที่ทำไปแล้วยังนับอยู่)")
 
     def _cell_edited(self, item) -> None:
         job = self._job()
         c = item.column()
-        if job is None or not STEP_COL0 <= c < STEP_COL0 + len(STEPS):
+        if job is None or not STEP_COL0 <= c < STEP_COL0 + len(STEPS) or item.row() >= len(self._rows):
             return
-        part, step = job.parts[item.row()], STEPS[c - STEP_COL0]
+        part, step = self._rows[item.row()], STEPS[c - STEP_COL0]
+        shown = self._done[item.row()].get(step, 0)
         try:
             value = float(item.text().replace(",", "") or 0)
         except ValueError:
-            value = part.done_at(step)
+            value = shown
         now = part.done_at(step)
-        if value > now:
-            job.record(part, step, value - now)
-        elif value < now:  # correction: later steps cannot be above this one
-            part.done[step] = max(0.0, value)
-            i = part.route.index(step)
-            for later in part.route[i + 1:]:
-                part.done[later] = min(part.done_at(later), part.done[step])
-            job.log.append(LogEntry(datetime.now().isoformat(timespec="minutes"), part.code, part.name, step,
-                                    value - now, "แก้ไขจำนวน"))
-        self.state.save_jobs()
+        with shown_again(self, self.refresh):
+            if value != shown and (now != shown or not any(p is part for p in job.parts)):
+                raise NotSaved(clashes=[Clash(key_of("part", job.job_no, part.uid), f"done.{step}", value, now,
+                                              what=f"งาน {job.job_no} {part.code} · {step}")])
+            if value > now:
+                self.state.record_parts(job, [(part, step, value - now)], seen=[shown])
+                return
+            if value < now:  # correction: later steps cannot be above this one
+                part.done[step] = max(0.0, value)
+                i = part.route.index(step)
+                for later in part.route[i + 1:]:
+                    part.done[later] = min(part.done_at(later), part.done[step])
+                job.log.append(LogEntry(datetime.now().isoformat(timespec="minutes"), part.code, part.name, step,
+                                        value - now, "แก้ไขจำนวน"))
+            self.state.save_jobs()
 
     def _selected_parts(self):
         job = self._job()
         if job is None:
             return None, []
-        rows = selected_rows(self.parts)
-        return job, [job.parts[r] for r in rows]
+        return job, [self._rows[r] for r in selected_rows(self.parts) if r < len(self._rows)]
 
     def advance(self) -> None:
         job, parts = self._selected_parts()
         if not parts:
             return
-        n = 0
-        for p in parts:
-            waiting = p.waiting()
-            if waiting:
-                step, qty = next(iter(waiting.items()))
-                n += bool(job.record(p, step, qty))
-        self.state.save_jobs()
-        self.state.notify(f"ผ่านขั้นถัดไป {n} รายการ")
+        rows = [(p, *next(iter(p.waiting().items()))) for p in parts if p.waiting()]
+        with shown_again(self, self.refresh):
+            taken = self.state.record_parts(job, rows) if rows else []
+        self.state.notify(f"ผ่านขั้นถัดไป {sum(bool(t) for t in taken)} รายการ")
 
     def finish(self) -> None:
         job, parts = self._selected_parts()
         if not parts:
             return
-        for p in parts:
-            job.record(p, DONE, 0, "เสร็จทั้งหมด")
-        self.state.save_jobs()
+        with shown_again(self, self.refresh):
+            self.state.record_parts(job, [(p, DONE, 0) for p in parts], "เสร็จทั้งหมด")
         unreceived = job.unreceived()
         self.state.notify(f"เสร็จ {len(parts)} รายการ" + (f" · รอรับเข้าสต็อก {len(unreceived)} รายการ (สร้างใบ FR)"
                                                           if unreceived else ""))
@@ -385,8 +421,9 @@ class ProductionPage(QWidget):
         form.addWidget(box, 3, 0, 1, 2)
         if not dialog.exec():
             return
-        taken = sum(job.record(p, step.currentText(), qty.value(), note.text()) for p in parts if step.currentText() in p.route)
-        self.state.save_jobs()
+        rows = [(p, step.currentText(), qty.value()) for p in parts if step.currentText() in p.route]
+        with shown_again(self, self.refresh):
+            taken = sum(self.state.record_parts(job, rows, note.text()))
         self.state.notify(f"บันทึก {step.currentText()} {taken:g} ชิ้น")
 
     def edit_route(self) -> None:
@@ -402,7 +439,7 @@ class ProductionPage(QWidget):
         for p in parts:
             p.route = sorted(dict.fromkeys(route), key=STEPS.index)
             p.done = {s: q for s, q in p.done.items() if s in p.route}
-        self.state.save_jobs()
+        self._save()
 
     def make_documents(self) -> None:
         job = self._job()
@@ -412,11 +449,12 @@ class ProductionPage(QWidget):
         if not docs:
             self.state.notify("ไม่มีรายการให้เบิก/รับ")
             return
-        for doc in docs:
-            doc.doc_no = self.state.ledger.next_no(doc.doc_type, doc.date)
-            self.state.ledger.docs.append(doc)
-            job.docs.append(doc.doc_no)
-        self.state.save_jobs()
+        with self.state.one_save():  # all of them, or none
+            for doc in docs:
+                doc.doc_no = self.state.ledger.next_no(doc.doc_type, doc.date)
+                self.state.ledger.docs.append(doc)
+                job.docs.append(doc.doc_no)
+            self.state.save_jobs()
         self.state.ledger_changed.emit()
         raw = any(d.remark.startswith("วัตถุดิบ") for d in docs)
         self.state.notify(f"ร่างเอกสาร {', '.join(d.doc_no for d in docs)} – ตรวจแล้วกด บันทึก ในหน้า เบิก/รับ สต็อก"
@@ -430,7 +468,7 @@ class ProductionPage(QWidget):
             self.actions.error("ยังไม่มี Part List", "สร้างหรือนำเข้า Part List ก่อน")
             return
         job_no, ok = QInputDialog.getText(self, "เปิดงานจาก Part List", "เลขที่ SO / งาน:",
-                                          text=pl.info.so_no or f"JOB-{len(self.state.jobs) + 1:03d}")
+                                          text=pl.info.so_no or self.state.number("job"))
         if not ok or not job_no.strip():
             return
         if any(j.job_no == job_no.strip() for j in self.state.jobs):
@@ -444,14 +482,14 @@ class ProductionPage(QWidget):
                              vehicle=info.vehicle_model, title=" ".join(x for x in (info.job_type, info.vehicle_model) if x),
                              body=info.job_type, brand=info.vehicle_brand)
         self.state.jobs.append(job)
-        self.state.save_jobs()
+        self._save()
         self.state.notify(f"เปิดงาน {job.job_no} {len(job.parts)} รายการ")
 
     def remove_job(self) -> None:
         job = self._job()
         if job and QMessageBox.question(self, "ลบงาน", f"ลบงาน {job.job_no}? (เอกสารที่บันทึกแล้วยังอยู่)") == QMessageBox.Yes:
-            self.state.jobs.remove(job)
-            self.state.save_jobs()
+            self.state.jobs = without(self.state.jobs, job)
+            self._save()
 
     def export(self, all_open: bool) -> None:
         jobs = [j for j in self.state.jobs if j.status not in ("ส่งมอบแล้ว", JOB_CANCELLED)] if all_open else \
@@ -485,7 +523,7 @@ class ProductionPage(QWidget):
         job = self._job()
         if job is None:
             return
-        indexes = [r for r in selected_rows(self.parts) if r < len(job.parts)] or None
+        indexes = [i for i, p in enumerate(job.parts) if any(p is x for x in self._selected_parts()[1])] or None
         tickets = job_tickets(job, indexes, self.state.catalog, self.state.stock, self.state.flats,
                               self.state.cut_queue.programs, self.state.xref_lookup)
         if not tickets:

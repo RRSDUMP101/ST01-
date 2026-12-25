@@ -29,6 +29,7 @@ import secrets
 import socket
 import threading
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -57,14 +58,16 @@ from .movements import DocLine, StockDoc, lines_from_parts
 from .part_picture import PhotoHashes, PictureFinder, sign_of
 from .part_sim import Model as SimModel
 from .part_sim import analyse
+from .pc_devices import PC_ROLE, PcDevices
 from .photo_sharp import PhotoSharpener
 from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_document
 from .qr import parse_payload
 from .stock import _key
+from .shelf import Clash, NotSaved, key_of
 from .smart_search import find as find_rows
 from .spoken import choose
 from .store_board import StoreBoard
-from .store_map import StoreMap, direction, parse_location
+from .store_map import StoreMap, direction, merge_racks, parse_location
 
 log = logging.getLogger(__name__)
 
@@ -136,16 +139,21 @@ class Device:
     agent: str = ""
     revoked: bool = False
     can_confirm: bool = False  # given on the PC: may confirm the เบิก / รับ / หยิบ other phones sent
+    pc_role: str = ""  # of another PC (role "pc", core/pc_devices.py): what may be done there at most
 
     @property
     def can_change(self) -> bool:
-        return self.role != "viewer" and not self.revoked
+        return self.role in ROLES and self.role != "viewer" and not self.revoked
 
     @property
     def may_confirm(self) -> bool:
         return self.can_confirm and self.role in CONFIRM_ROLES and not self.revoked
 
     def to_json(self) -> dict:
+        if self.role == PC_ROLE:
+            return {"id": self.id, "name": self.name, "role": self.role, "role_name": "คอมพิวเตอร์", "pc_role": self.pc_role,
+                    "pc_role_name": access.ROLES.get(self.pc_role, ("",))[0], "created": self.created,
+                    "last_seen": self.last_seen}
         return {"id": self.id, "name": self.name, "role": self.role, "role_name": ROLES.get(self.role, self.role),
                 "station": self.station, "created": self.created, "last_seen": self.last_seen,
                 "can_confirm": self.may_confirm, "can_place": self.can_change and self.role in PLACE_ROLES}
@@ -214,13 +222,18 @@ class MobileData:
     store_map: StoreMap = field(default_factory=StoreMap)
     options: dict = field(default_factory=lambda: dict(DEFAULT_OPTIONS))
     photos: dict = field(default_factory=dict)  # key of a code -> {file, code, by, when}: รูปประกอบจริง taken by a phone
+    sessions: list[dict] = field(default_factory=list)  # who is signed in at the other PCs (core/pc_devices.py)
 
     def option(self, key: str):
         return self.options.get(key, DEFAULT_OPTIONS.get(key))
 
     def to_dict(self) -> dict:
-        return {"devices": [asdict(d) for d in self.devices], "inbox": [asdict(s) for s in self.inbox],
-                "store_map": self.store_map.to_dict(), "options": self.options, "photos": self.photos}
+        out = {"devices": [asdict(d) for d in self.devices], "inbox": [asdict(s) for s in self.inbox],
+               "store_map": self.store_map.to_dict(), "options": self.options, "photos": self.photos}
+        for d in out["devices"]:
+            if not d["pc_role"]:  # a phone: as it always was
+                del d["pc_role"]
+        return out | ({"sessions": self.sessions} if self.sessions else {})
 
     @classmethod
     def from_dict(cls, data: dict | None) -> MobileData:
@@ -231,7 +244,8 @@ class MobileData:
                     for d in data.get("devices", []) if d.get("id")],
                    [Submission.from_dict(s) for s in data.get("inbox", []) if s.get("id")],
                    StoreMap.from_dict(data.get("store_map")), options,
-                   {k: v for k, v in (data.get("photos") or {}).items() if isinstance(v, dict) and v.get("file")})
+                   {k: v for k, v in (data.get("photos") or {}).items() if isinstance(v, dict) and v.get("file")},
+                   [s for s in data.get("sessions") or [] if isinstance(s, dict) and s.get("hash")])
 
     @classmethod
     def load(cls, path: Path) -> MobileData:
@@ -300,7 +314,7 @@ def simplify(loop: list, tol: float) -> list:
     return out if len(out) >= 3 else pts
 
 
-class MobileService(StoreWork, StoreCare, StoreBoard):
+class MobileService(StoreWork, StoreCare, StoreBoard, PcDevices):
     def __init__(self, state, data_dir: str | Path, on_event=None):
         self.state = state
         self.data_dir = Path(data_dir)
@@ -325,6 +339,22 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         self._hashes = PhotoHashes(self.data_dir / "photo_hashes.json")  # what those pictures show
         self.online_url = ""  # the link from outside the factory while the tunnel is on (core/tunnel.py)
         self.online_short = ""  # the same, shortened (is.gd) to send by LINE
+        self._pc_vars()
+        self._close_done()
+        if hasattr(state, "attach_mobile"):  # its data is saved with the rest of the program, and shared with other PCs
+            state.attach_mobile(self)
+
+    def _close_done(self) -> None:
+        """The power went between writing library.json and mobile.json: what a phone sent has its document already, so it
+        does not wait to be confirmed any more."""
+        find = getattr(self.state, "doc_of_origin", None)
+        if find is None or getattr(self.state, "role", "") == "joined":
+            return
+        for sub in self.data.inbox:
+            doc = find(f"inbox:{sub.id}") if sub.is_open and sub.kind != "problem" else None
+            if doc is not None:
+                sub.doc_no, sub.status = doc.doc_no, CONFIRMED
+                sub.closed, sub.closed_by = _now(), doc.posted_by
 
     # ---- saving, versions --------------------------------------------------------------------------
     def save(self) -> None:
@@ -332,7 +362,16 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         if len(closed) > KEEP_CLOSED:
             drop = {id(s) for s in closed[:-KEEP_CLOSED]}
             self.data.inbox = [s for s in self.data.inbox if id(s) not in drop]
-        self.data.save(self.path)
+        if getattr(self.state, "mobile", None) is self:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.state.save_mobile()
+        else:
+            self.data.save(self.path)
+
+    def _one_save(self):
+        """What belongs together is saved together: all or nothing (AppState.one_save)."""
+        one_save = getattr(self.state, "one_save", None)
+        return one_save() if one_save is not None else nullcontext()
 
     def bump(self, kind: str = "data") -> int:
         """Something changed (on a phone or on the PC): phones waiting on /api/events fetch again."""
@@ -357,12 +396,29 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
             return {"version": self._version, "kinds": kinds}
 
     def _event(self, kind: str, payload=None) -> None:
-        self.bump(kind)
-        if self.on_event is not None:
-            self.on_event(kind, payload)
+        self._cache.clear()  # what is worked out from now on sees it
 
-    def once(self, request_id: str, fn):
-        """Run a change once per request id: a phone that lost the answer sends the same id again."""
+        def tell() -> None:
+            self.bump(kind)
+            if self.on_event is not None:
+                self.on_event(kind, payload)
+
+        after = getattr(self.state, "_after", None)  # inside one_save: when it is saved, and not at all when it is not
+        after(tell) if after is not None else tell()
+
+    def once(self, request_id: str, fn, device: Device | None = None):
+        """Run a change once per request id: a phone that lost the answer sends the same id again. The program remembers
+        the ids with the data, so also after it was started again; what fails is taken back as a whole."""
+        run = getattr(self.state, "run_remote", None)
+        if run is not None:
+            if self.state.in_work:  # a window of the PC asks something in the middle of its own work: not a part of that
+                raise MobileError("โปรแกรมบนคอมกำลังบันทึกงานอยู่ – ลองอีกครั้ง", 503)
+            actor = access.phone_actor(device) if device is not None else None
+            try:
+                return run(request_id, actor, fn, "" if self.state.role == "alone" else "มือถือ")
+            except BaseException:
+                self._cache.clear()  # may be worked out from what was taken back
+                raise
         if request_id and request_id in self._requests:
             return self._requests[request_id]
         answer = fn()
@@ -483,7 +539,10 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
             device.last_ip = ip
         if datetime.now() - self._seen_saved > timedelta(minutes=10):
             self._seen_saved = datetime.now()
-            self.save()
+            try:
+                self.save()
+            except (OSError, NotSaved):
+                pass  # only when it was seen last: a full disk must not stop the reading
         return device
 
     def set_device(self, device_id: str, **changes) -> Device | None:
@@ -491,7 +550,7 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         if device is None:
             return None
         for key, value in changes.items():
-            if key == "role" and value in ROLES:
+            if key == "role" and value in ROLES and device.role != PC_ROLE:  # a PC never becomes a phone
                 device.role = value
             elif key == "station" and (value in STEPS or value == ""):
                 device.station = value
@@ -499,16 +558,21 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
                 device.name = " ".join(str(value).split())[:40]
             elif key == "revoked":
                 device.revoked = bool(value)
+            elif key == "pc_role" and device.role == PC_ROLE and value in access.ROLES:
+                device.pc_role = value
             elif key == "can_confirm":
                 device.can_confirm = bool(value) and device.role in CONFIRM_ROLES
         if device.role not in CONFIRM_ROLES:
             device.can_confirm = False  # another role: the right does not come back by itself
+        if device.revoked:
+            self._pc_changed(device.id)
         self.save()
         self._event("device", device)
         return device
 
     def remove_device(self, device_id: str) -> None:
         self.data.devices = [d for d in self.data.devices if d.id != device_id]
+        self._pc_changed(device_id)
         self.save()
         self._event("device", None)
 
@@ -561,6 +625,13 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         if not 0 <= i < len(job.parts):
             raise MobileError("ไม่พบรายการนี้ในงาน", 404)
         return job, job.parts[i]
+
+    def _same_part(self, part, code: str) -> None:
+        """The phone also says which part it showed: rows of a job move when it is changed on a PC."""
+        if code and _key(str(code)) != _key(part.code):
+            item = self._find()(part.code)  # a pick list shows the code of the stock item
+            if item is None or _key(str(code)) != _key(item.code):
+                raise MobileError("รายการในงานนี้เพิ่งเปลี่ยน – เปิดงานใหม่แล้วลองอีกครั้ง", 409)
 
     def _flat(self, code: str):
         """The flat pattern (แบบ 2D) of a code - also of a stock code whose drawing has another code (RRS-A-022-L-84
@@ -702,6 +773,11 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         removed)."""
         if not device.can_change:
             raise MobileError("บทบาท ดูอย่างเดียว – เพิ่มรูปไม่ได้", 403)
+        self.keep_photo(code, data, device.name)
+        return {"ok": True, "photo": self.photo_json((code or "").strip())}
+
+    def keep_photo(self, code: str, data: str, by: str) -> str:
+        """The photo (base64) becomes the one of the code, for a phone or another PC. Returns the name of its file."""
         code = (code or "").strip()
         if not code:
             raise MobileError("ไม่มีรหัสชิ้นส่วน")
@@ -724,13 +800,18 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         name = f"{safe}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}{ext}"
         (folder / name).write_bytes(raw)
         old = self.data.photos.get(key)
-        self.data.photos[key] = {"file": name, "code": code, "by": device.name, "when": _now()}
+        self.data.photos[key] = {"file": name, "code": code, "by": by, "when": _now()}
         self.save()
-        if old and old.get("file") != name:
-            (folder / old["file"]).unlink(missing_ok=True)
-        self._event("photo", {"code": code, "by": device.name})
-        self.sharp.ask(str(folder / name))
-        return {"ok": True, "photo": self.photo_json(code)}
+
+        def saved() -> None:  # the one before goes when it is sure that this one stays
+            if old and old.get("file") != name:
+                (folder / old["file"]).unlink(missing_ok=True)
+            self.sharp.ask(str(folder / name))
+
+        after = getattr(self.state, "_after", None)
+        after(saved) if after is not None else saved()
+        self._event("photo", {"code": code, "by": by})
+        return name
 
     def save_count_sample(self, device: Device, data: str, info: dict | None = None) -> dict:
         """นับอัตโนมัติผิด: the still picture of a count, where it was tapped and how many it found / should be, kept
@@ -1224,33 +1305,43 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         return direction(parse_location(seen_location, racks), parse_location(target_location, racks)).to_dict()
 
     # ---- production ----------------------------------------------------------------------------------
-    def record(self, device: Device, job_no: str, index, step: str, qty, note: str = "") -> dict:
+    def _through(self, name: str, job: Job, part, step: str, qty: float, note: str, by: str) -> float:
+        """record_parts / scrap_parts of the program: worked and saved in one, the same way as on the PC."""
+        do = getattr(self.state, f"{name}_parts", None)
+        if do is not None:
+            return do(job, [(part, step, qty)], note, by)[0]
+        taken = getattr(job, name)(part, step, qty, note, by)
+        if taken:
+            self.state.save_jobs()
+        return taken
+
+    def record(self, device: Device, job_no: str, index, step: str, qty, note: str = "", code: str = "") -> dict:
         self._need(device)
         job, p = self._job_part(job_no, index)
+        self._same_part(p, code)
         if job.status in CLOSED:
             raise MobileError(f"งาน {job_no} ปิดแล้ว")
         if step not in p.route:
             raise MobileError(f"ชิ้นนี้ไม่มีขั้น{step} (ขั้นตอน: {' → '.join(p.route) or 'ไม่มี'})")
         qty = _qty(qty)
-        taken = job.record(p, step, qty, note.strip()[:200], device.name)
+        taken = self._through("record", job, p, step, qty, note.strip()[:200], device.name)
         if not taken:
             raise MobileError(f"ขั้น{step} ไม่มีชิ้นรอ – ตรวจขั้นก่อนหน้า")
-        self.state.save_jobs()
         self._event("record", (job.job_no, step, taken))
         return {"taken": _n(taken), "part": self.part_json(job, int(index)), "job_status": job.status}
 
-    def scrap(self, device: Device, job_no: str, index, step: str, qty, reason: str = "") -> dict:
+    def scrap(self, device: Device, job_no: str, index, step: str, qty, reason: str = "", code: str = "") -> dict:
         self._need(device)
         job, p = self._job_part(job_no, index)
+        self._same_part(p, code)
         if step not in p.route:
             raise MobileError(f"ชิ้นนี้ไม่มีขั้น{step}")
         reason = reason.strip()[:200]
         if not reason:
             raise MobileError("เลือกหรือพิมพ์สาเหตุที่เสีย")
-        taken = job.scrap(p, step, _qty(qty), reason, device.name)
+        taken = self._through("scrap", job, p, step, _qty(qty), reason, device.name)
         if not taken:
             raise MobileError(f"ขั้น{step} ไม่มีชิ้นรอให้บันทึกเสีย")
-        self.state.save_jobs()
         self._event("scrap", (job.job_no, step, taken))
         return {"taken": _n(taken), "part": self.part_json(job, int(index))}
 
@@ -1386,6 +1477,7 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
             if not 0 <= i < len(job.parts):
                 continue
             p = job.parts[i]
+            self._same_part(p, raw.get("code") or "")
             qty = min(_qty(raw.get("qty"), allow_zero=True), max(0.0, p.required - p.issued))
             if qty <= 0:
                 continue
@@ -1530,34 +1622,43 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         sub = self._submission(sub_id)
         if not sub.is_open or sub.kind == "problem":
             raise MobileError("รายการนี้ปิดแล้ว" if not sub.is_open else "ใช้ แก้แล้ว กับการแจ้งปัญหา")
-        doc = self.document_for(sub)
+        origin = f"inbox:{sub.id}"
+        before = getattr(self.state, "doc_of_origin", lambda _o: None)(origin)
+        doc = before or self.document_for(sub)
         can = (lambda perm: access.can(actor, perm)) if actor is not None else getattr(self.state, "can", None)
         if post and doc.doc_type == "AJ" and can is not None and not can(Perm.DOC_POST_AJ):
             post = False  # a count adjustment is saved by accounting: it waits as a draft
-        if sub.kind == "count":
-            self.note_counts(sub.lines, sub.by, sub.created)
-            if not doc.lines:
-                self.state.save_library()
-        if doc.lines:
-            doc.created_by = f"{sub.by} (มือถือ)"
-            if post:
-                self.state.post_doc(doc, actor) if actor is not None else self.state.post_doc(doc)
-                job = next((j for j in self.state.jobs if j.job_no == doc.job), None) if doc.job else None
-                if job is not None:
-                    mark_document(job, doc)
-                    self.state.save_jobs()
+        with self._one_save():  # the document, the balances, the job and this entry: all of it or nothing
+            if before is None:  # else it was made, and only closing the entry was lost (the PC went off)
+                doc.origin = origin
+                if sub.kind == "count":
+                    self.note_counts(sub.lines, sub.by, sub.created)
+                if doc.lines:
+                    doc.created_by = f"{sub.by} (มือถือ)"
+                    self._make(doc, post, actor)
                 else:
                     self.state.save_library()
-            else:
-                ledger = self.state.ledger
-                doc.doc_no = ledger.next_no(doc.doc_type, doc.date)
-                ledger.docs.append(doc)
-                self.state.save_library()
             sub.doc_no = doc.doc_no
-        sub.status, sub.closed, sub.closed_by = CONFIRMED, _now(), by
-        self.save()
-        self._event("confirmed", sub)
+            sub.status, sub.closed, sub.closed_by = CONFIRMED, _now(), by
+            self.save()
+            self._event("confirmed", sub)
         return doc if doc.lines else None
+
+    def _make(self, doc: StockDoc, post: bool, actor) -> None:
+        """The document of a submission, saved (balances and its job too) or as a draft."""
+        state = self.state
+        if not post:
+            doc.doc_no = state.ledger.next_no(doc.doc_type, doc.date)
+            state.ledger.docs.append(doc)
+            state.save_library()
+        elif hasattr(state, "post_job_doc"):
+            state.post_job_doc(doc, actor)
+        else:
+            state.post_doc(doc, actor) if actor is not None else state.post_doc(doc)
+            job = next((j for j in state.jobs if j.job_no == doc.job), None) if doc.job else None
+            if job is not None:
+                mark_document(job, doc)
+            state.save_jobs()
 
     def reject(self, sub_id: str, by: str = "คอม", reason: str = "") -> None:
         sub = self._submission(sub_id)
@@ -1575,7 +1676,13 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         locs |= {(i.location or i.shelf) for i in self.state.stock.items if (i.location or i.shelf)}
         return sorted(locs)
 
-    def set_racks(self, racks) -> None:
+    def set_racks(self, racks, seen=None) -> None:
+        """The map as somebody made it. `seen` (racks): the map they made it from - only what they changed is changed, and
+        NotSaved when one of those racks was changed by somebody else meanwhile."""
+        if seen is not None:
+            racks, clashes = merge_racks(seen, racks, self.data.store_map.racks)
+            if clashes:
+                raise NotSaved(clashes=[Clash(key_of("rack", code), why=why, what=f"ชั้นวาง {code}") for code, why in clashes])
         self.data.store_map.racks = list(racks)
         self.save()
         self._event("map")

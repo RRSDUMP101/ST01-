@@ -81,16 +81,23 @@ class Request:
 class RequestBook:
     requests: list[Request] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    numbers = None  # callable(date) on a PC that shares the data of another one: that one gives the numbers
 
-    def new(self, lines: list[RequestLine], when: str = "", **kw) -> Request:
-        when = when or date.today().isoformat()
-        d = date.fromisoformat(when[:10])
+    def next_no(self, when: str | None = None) -> str:
+        """PR6912-0001: PR + Buddhist year (2 digits) + month + running number."""
+        if self.numbers is not None:
+            return self.numbers(when)
+        d = date.fromisoformat((when or date.today().isoformat())[:10])
         prefix = f"PR{(d.year + 543) % 100:02d}{d.month:02d}"
         n, used = self.counters.get(prefix, 0) + 1, {r.no for r in self.requests}
         while f"{prefix}-{n:04d}" in used:
             n += 1
         self.counters[prefix] = n
-        req = Request(f"{prefix}-{n:04d}", when, lines=lines, **kw)
+        return f"{prefix}-{n:04d}"
+
+    def new(self, lines: list[RequestLine], when: str = "", **kw) -> Request:
+        when = when or date.today().isoformat()
+        req = Request(self.next_no(when), when, lines=lines, **kw)
         self.requests.append(req)
         return req
 

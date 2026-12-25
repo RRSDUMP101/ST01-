@@ -21,6 +21,13 @@ RRS Part List Studio – วิธีเปิดครั้งแรกบน 
 
 3) ครั้งต่อไปเปิดจาก Launchpad / Applications ได้ตามปกติ
 
+4) ใช้คอมหลายเครื่องหรือมือถือ
+
+   - macOS ถามว่าให้ค้นหาและเชื่อมต่ออุปกรณ์ในเครือข่าย (local network) หรือไม่ -> กด Allow (อนุญาต)
+   - ถ้ากด Don't Allow ไปแล้ว: System Settings -> Privacy & Security -> Local Network
+     -> เปิดสวิตช์ RRS Part List Studio แล้วปิดและเปิดโปรแกรมใหม่
+   - Mac ที่เป็นเครื่องหลัก: ถ้าถามว่ารับการเชื่อมต่อเข้ามา (incoming network connections) -> กด Allow
+
 ใช้ได้กับ macOS 11 Big Sur ขึ้นไป
 ดูรุ่น macOS และชิปได้ที่เมนู Apple -> About This Mac (เกี่ยวกับ Mac เครื่องนี้)
   - Chip: Apple M1/M2/M3/M4 ...  -> ใช้ไฟล์ macOS-arm64

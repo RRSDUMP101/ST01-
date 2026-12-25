@@ -6,7 +6,7 @@ Two ports:
     http://<PC>:8080    the setup page only: install the certificate of this PC (ca.crt / .mobileconfig), then
                         open the app - the QR on the PC points here with the pairing code
 A phone is paired once with the code shown on the PC and then sends its token (Authorization: Bearer …) with
-every API call. All the API calls run through `executor` (the Qt main thread in the program) on MobileService;
+every API call. The other PCs that use the data of this one are on the same port (/api/pc/…, core/pc_api.py). All the API calls run through `executor` (the Qt main thread in the program) on MobileService;
 /api/events waits for changes on the server thread.
 """
 
@@ -29,8 +29,12 @@ from urllib.parse import parse_qs, quote, urlsplit
 from .. import __version__
 from . import certs
 from .digits import arabic, load_json
+from .access import AccessDenied
 from .mobile import MobileError, MobileService, lan_addresses
-from .photo_sharp import WAIT, smaller
+from .pc_api import PcApi, Refuse, about_this_pc
+from .pc_devices import PC_ROLE
+from .photo_sharp import WAIT, is_picture, smaller
+from .shelf import NotSaved
 
 STATIC = Path(__file__).resolve().parents[1] / "resources" / "mobile"
 MAX_BODY = 2 * 1024 * 1024
@@ -130,6 +134,7 @@ class MobileServer:
         self._zip_cache: dict[tuple, bytes] = {}
         self._pair_tries: dict[str, list[float]] = {}
         self.error = ""
+        self.pc = PcApi(self)
 
     # ---- start / stop --------------------------------------------------------------------------------
     @property
@@ -314,7 +319,7 @@ class _Base(BaseHTTPRequestHandler):
         zipped = self.hub.zipped(file, data) if whole and file.suffix.lower() in ZIP_TYPES else False
         self.send_bytes(200, data, ctype, headers, zip_ok=zipped)
 
-    def read_body(self) -> bytes:
+    def read_body(self, limit: int = 0) -> bytes:
         """The whole body, read before anything is answered (bytes left unread would be taken for the next request
         of the connection, and the phone would see the connection reset)."""
         if hasattr(self, "_body"):
@@ -323,7 +328,7 @@ class _Base(BaseHTTPRequestHandler):
             length = max(0, int(self.headers.get("Content-Length") or 0))
         except ValueError:
             length = 0
-        if length > (MAX_PHOTO_BODY if urlsplit(self.path).path == "/api/photo" else MAX_BODY):
+        if length > (limit or (MAX_PHOTO_BODY if urlsplit(self.path).path == "/api/photo" else MAX_BODY)):
             self.close_connection = True
             self._body = b""
             raise MobileError("ข้อมูลใหญ่เกินไป", 413)
@@ -336,6 +341,8 @@ class _Base(BaseHTTPRequestHandler):
             return {}
         try:
             data = load_json(raw.decode("utf-8"))
+            if b"\\ud" in raw.lower():  # half a character (a cut emoji): it could never be written to a file
+                json.dumps(data, ensure_ascii=False).encode("utf-8")
         except (UnicodeDecodeError, ValueError):
             raise MobileError("ข้อมูลไม่ถูกต้อง") from None
         if not isinstance(data, dict):
@@ -366,6 +373,9 @@ class _Handler(_Base):
         query = {k: arabic(v[-1]) for k, v in parse_qs(url.query).items()}
         if hasattr(self, "_body"):
             del self._body  # a new request on a kept connection
+        if path.startswith("/api/pc/"):  # other PCs: who it is comes before what it sends
+            self.hub.pc.handle(self, method, path[8:], url.query)
+            return
         try:
             if method == "POST":
                 self.read_body()
@@ -389,6 +399,12 @@ class _Handler(_Base):
             self.send_static(file)
         except MobileError as e:
             self.send_json(e.status, {"error": str(e)})
+        except Refuse as e:
+            self.send_json(e.status, e.body)
+        except AccessDenied as e:
+            self.send_json(403, {"error": str(e)})
+        except NotSaved as e:
+            self.send_json(409, {"error": e.text})
         except Busy:
             self.send_json(503, {"error": "โปรแกรมบนคอมกำลังทำงานอื่นอยู่ ลองอีกครั้ง"})
         except (ConnectionError, ssl.SSLError, TimeoutError):
@@ -406,13 +422,16 @@ class _Handler(_Base):
         device = self.hub.call(self.hub.service.authenticate, token, self.where)
         if device is None:
             raise MobileError("ยังไม่ได้จับคู่เครื่องนี้ หรือถูกยกเลิกสิทธิ์ – สแกน QR จับคู่ที่หน้า มือถือ & AR บนคอม", 401)
+        if device.role == PC_ROLE:
+            raise MobileError("ส่วนนี้สำหรับมือถือ", 403)
         return device
 
     def _api(self, method: str, name: str, q: dict) -> None:
         s = self.hub.service
         call = self.hub.call
         if name == "ping":
-            self.send_json(200, {"ok": True, "app": "RRS Part List Studio", "version": __version__},
+            self.send_json(200, {"ok": True, "app": "RRS Part List Studio", "version": __version__,
+                                 **({} if self.remote else about_this_pc(s))},
                            {"Access-Control-Allow-Origin": "*"})
             return
         if name == "paircode" and method == "GET":  # the pairing screen: what this code gives (before pairing)
@@ -424,6 +443,9 @@ class _Handler(_Base):
             if not self.hub.allow_pair_try(self.client_ip, self.remote):
                 raise MobileError("ลองจับคู่หลายครั้งเกินไป รอ 10 นาที", 429)
             body = self.read_json()
+            if body.get("kind") == PC_ROLE:
+                self.send_json(200, self.hub.pc.pair(self, body))
+                return
             if self.remote and not s.data.option("remote_pair") and call(s.invite, body.get("code", "")) is None:
                 raise MobileError("จับคู่เครื่องใหม่จากนอกโรงงานต้องใช้ลิงก์เชิญจากคอม (หน้า มือถือ & AR → เชิญเครื่องใหม่) "
                                   "หรือจับคู่ใน Wi-Fi โรงงานก่อน แล้วกด ใช้นอกโรงงาน ในหน้าตั้งค่าของแอป", 403)
@@ -454,6 +476,8 @@ class _Handler(_Base):
     def _image(self, sharp, path: str, q: dict) -> None:
         """A real picture: the clearest copy there is now (X-Picture says what it is, core/photo_sharp.py). fine=1 waits until the
         clear one is made, orig=1 is the picture as it was taken, s=600 one that is not longer than that."""
+        if not is_picture(path):
+            raise MobileError("ไม่มีรูป", 404)
         shown, state = path, "original"
         if q.get("orig") != "1":
             shown, state = sharp.wait(path, 20.0) if q.get("fine") == "1" else sharp.best(path)
@@ -502,9 +526,9 @@ class _Handler(_Base):
             "resolve": lambda: s.resolve(b.get("texts") or []),
             "heard": lambda: s.heard(device, b.get("texts"), str(b.get("where") or "")),
             "record": lambda: s.record(device, b.get("job_no", ""), b.get("index"), b.get("step", ""), b.get("qty"),
-                                       b.get("note", "")),
+                                       b.get("note", ""), str(b.get("code") or "")),
             "scrap": lambda: s.scrap(device, b.get("job_no", ""), b.get("index"), b.get("step", ""), b.get("qty"),
-                                     b.get("reason", "")),
+                                     b.get("reason", ""), str(b.get("code") or "")),
             "problem": lambda: s.report_problem(device, b.get("text", ""), b.get("job_no", ""), b.get("index"),
                                                 b.get("step", "")),
             "solve": lambda: s.solve_problem(b.get("id", ""), device.name, device),
@@ -525,9 +549,9 @@ class _Handler(_Base):
         if method == "GET" and name in gets:
             return call(gets[name])
         if method == "POST" and name in posts:
-            if name == "resolve":
+            if name in ("resolve", "heard"):  # they only read
                 return call(posts[name])
-            return call(s.once, f"{device.id}:{rid}" if rid else "", posts[name])
+            return call(s.once, f"{device.id}:{rid}" if rid else "", posts[name], device)
         raise MobileError("ไม่พบคำสั่งนี้", 404)
 
 

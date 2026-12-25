@@ -8,9 +8,11 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QSpinBox, QVBoxLayout, QWidget
 
 from ...core.production import reserved_by_jobs
+from ...core.shelf import NotSaved
 from ...core.purchasing import RequestLine, of_state, on_order
 from ...core.replenish import (REPLENISH_HEADERS, RS_NEAR, RS_ORDER, RS_ORDER_STATES, ReplenishParams, apply_min_max,
                                compute, export_replenish, replenish_row)
+from ..saving import SharedBoxes
 from ..state import AppState
 from ..widgets import FlowLayout, StatusChipRow, button, empty_hint, fill, labeled, selected_rows, table
 
@@ -42,6 +44,9 @@ class ReplenishTab(QWidget):
                          ("ข้อมูลย้อนหลัง", self.history), ("ไม่มีประวัติ: Min สำรอง", self.beds),
                          ("+ สั่งเพิ่ม", self.batch)):
             row.addWidget(labeled(label, w))
+        self._shared = SharedBoxes(state, [(w.value, w.setValue) for w in (self.lead, self.review, self.history, self.beds, self.batch)]
+                                   + [(self.service.currentData, lambda v: self.service.setCurrentIndex(max(0, self.service.findData(v))))])
+        state.settings_changed.connect(self._show_params)
         lay.addWidget(bar)
         row = QHBoxLayout()
         run = button("คำนวณ Min / Max", "accent", "คำนวณ Min/Max ที่แนะนำจากยอดใช้จริงและระยะเวลาสั่งของ")
@@ -85,8 +90,12 @@ class ReplenishTab(QWidget):
     def params(self) -> ReplenishParams:
         p = ReplenishParams(self.lead.value(), self.review.value(), self.service.currentData(), self.history.value(),
                             self.beds.value(), self.batch.value())
-        self.state.settings.replenish = p
+        self._shared.save(lambda: setattr(self.state.settings, "replenish", p))
         return p
+
+    def _show_params(self) -> None:
+        p = self.state.settings.replenish
+        self._shared.load([p.lead_days, p.review_days, p.history_days, p.default_beds, p.batch_beds, p.service])
 
     def run(self) -> None:
         params = self.params()
@@ -110,6 +119,11 @@ class ReplenishTab(QWidget):
     def apply(self) -> None:
         if not self.lines:
             self.run()
+        here = {id(i) for i in self.state.stock.items}
+        if self.state.role != "alone" and any(x.item is not None and (id(x.item) not in here or x.item.min_qty != x.min_now
+                                                                      or x.item.max_qty != x.max_now) for x in self.lines):
+            self.run()  # the stock was read again, or somebody set a Min / Max meanwhile
+            raise NotSaved("สต็อกหรือ Min/Max เพิ่งเปลี่ยนจากเครื่องอื่น – คำนวณใหม่ให้แล้ว ตรวจแล้วกดอีกครั้ง")
         n = apply_min_max(self.lines)
         self.state.rebuild_stock()
         self.run()

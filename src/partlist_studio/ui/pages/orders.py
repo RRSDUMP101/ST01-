@@ -48,7 +48,7 @@ class OrdersTab(QWidget):
         self.again = button("อ่านใหม่", tooltip="อ่านใบสั่งซื้อจาก Express อีกครั้งเดี๋ยวนี้ (ปกติโปรแกรมอ่านเองทุก 5 นาที)")
         self.again.clicked.connect(lambda: self.feed and self.feed.refresh(True))
         row.addWidget(self.again)
-        folder = button("ตั้งโฟลเดอร์ข้อมูล Express…", tooltip="โฟลเดอร์ข้อมูลบริษัทใน Express (มี ISINFO.DBF) – ใช้ร่วมกับ Auto-key")
+        folder = self.folder_btn = button("ตั้งโฟลเดอร์ข้อมูล Express…", tooltip="โฟลเดอร์ข้อมูลบริษัทใน Express (มี ISINFO.DBF) – ใช้ร่วมกับ Auto-key")
         folder.clicked.connect(self.pick_folder)
         row.addWidget(folder)
         lay.addLayout(row)
@@ -121,7 +121,8 @@ class OrdersTab(QWidget):
 
     def _source(self) -> None:
         self.source.setText(self.feed.status())
-        self.again.setEnabled(bool(self.feed.folder) and not self.feed.busy)
+        self.again.setEnabled(self.feed.can_read)
+        self.folder_btn.setVisible(self.state.role != "joined")  # the main PC reads Express for all
 
     def _empty(self) -> str:
         if self.find.text().strip():

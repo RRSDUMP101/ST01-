@@ -221,7 +221,7 @@ class ExpressPage(QWidget):
             "<span style='color:%s'>ยังไม่เคยใช้? กด <b>ฝึกคีย์ (ตัวอย่าง)</b> – โปรแกรมพิมพ์ใบตัวอย่างลง Notepad ให้ดูก่อน · "
             "<b>ไฟล์ตัวอย่าง</b> – ดูหน้าตาไฟล์ส่ง Express · ตัวอย่างไม่เปลี่ยนข้อมูลใด ๆ</span>" % theme.MUTED)
         guide.setWordWrap(True)
-        guide.setStyleSheet("background:#F3F7FC;border:1px solid #D5E2F2;border-radius:6px;padding:8px")
+        guide.setStyleSheet(f"background:{theme.c('#F3F7FC')};border:1px solid {theme.c('#D5E2F2')};border-radius:6px;padding:8px")
         card.body.addWidget(guide)
         row = QHBoxLayout()
         for text, slot, tip in (("ฝึกคีย์ (ตัวอย่าง)…", self.practice_bot, "เปิดหน้าคีย์อัตโนมัติกับใบตัวอย่าง 4 ใบ พิมพ์ลง Notepad"),
@@ -304,7 +304,7 @@ class ExpressPage(QWidget):
                 if c < len(values) - 1 or d.void_in_express or not self.state.can(Perm.EXPRESS_NUMBER):
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 if c == 1 and d.void_in_express:
-                    item.setForeground(QColor(theme.STATUS_COLORS["ขาด"]))
+                    item.setForeground(theme.status_color("ขาด"))
                 if c in (6, 7):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 if c == 0:

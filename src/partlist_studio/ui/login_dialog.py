@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayou
 from ..core import access
 from ..core.access import ROLES, WHO, Perm
 from ..core.users import UserError
+from . import theme
 from .widgets import button, fit_to_screen
 
 
@@ -38,7 +39,7 @@ class LoginDialog(QDialog):
         if state.users_problem:
             warn = QLabel(state.users_problem)
             warn.setWordWrap(True)
-            warn.setStyleSheet("color:#B42318")
+            warn.setStyleSheet(f"color:{theme.c('#B42318')}")
             lay.addWidget(warn)
         self.names = QListWidget()
         for u in state.users.users:
@@ -55,7 +56,7 @@ class LoginDialog(QDialog):
         lay.addWidget(self.pin)
         self.message = QLabel("")
         self.message.setWordWrap(True)
-        self.message.setStyleSheet("color:#B42318")
+        self.message.setStyleSheet(f"color:{theme.c('#B42318')}")
         lay.addWidget(self.message)
         row = QHBoxLayout()
         forgot = button("ลืม PIN ผู้ดูแล…", tooltip="ใช้รหัสกู้คืนที่ได้ตอนสร้างผู้ดูแลคนแรก")

@@ -649,7 +649,7 @@ class AddSheetsDialog(QDialog):
         n = sum(p[3] for p in self.picks())
         ok = 0 < n <= nesting.MAX_EXTRA
         self.total.setText(f"รวม {n} แผ่น" + ("" if ok else f" – เกิน {nesting.MAX_EXTRA} แผ่นต่อครั้ง" if n else ""))
-        self.total.setStyleSheet("" if ok or not n else f"color: {theme.STATUS_COLORS['ขาด']}; font-weight: 700;")
+        self.total.setStyleSheet("" if ok or not n else f"color: {theme.status_color('ขาด').name()}; font-weight: 700;")
         self.ok.setEnabled(ok)
         self.add_row_btn.setEnabled(n < nesting.MAX_EXTRA)
 
@@ -1205,7 +1205,7 @@ class NestingPage(QWidget):
         self.summary.setText(
             f"<b>{sheets} แผ่น</b> ({len(self.groups)} ความหนา) · ใช้เนื้อเหล็ก {used / area:.0%} "
             f"· เศษ {1 - used / area:.0%} · คิดจากน้ำหนักได้ {by_weight:.1f} แผ่น · เวลาเลเซอร์ประมาณ {minutes / 60:.1f} ชม."
-            + (f" · <span style='color:#D64545'>ต้องแก้ {errors}</span>" if errors else "")
+            + (f" · <span style='color:{theme.c('#D64545')}'>ต้องแก้ {errors}</span>" if errors else "")
             + (f" · ควรตรวจ {warns} (แท็บ ตรวจก่อนตัด)" if warns else "")
             + (f" · ไม่ได้วาง {len(demand.skipped)} รายการ (ไม่มีความหนา/ขนาด หรือ ซื้อสำเร็จ)" if demand.skipped else ""))
         self._show_checks()

@@ -353,7 +353,7 @@ class _Frame(QLabel):
         self.setAlignment(Qt.AlignCenter)
         self.setMinimumSize(420, 260)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
-        self.setStyleSheet("background: #D6D8DB; border-radius: 8px;")
+        self.setStyleSheet(f"background: {theme.c('#D6D8DB')}; border-radius: 8px;")
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("ลากเมาส์ = หมุนดูรอบ")
         self._full = QPixmap()
@@ -414,13 +414,13 @@ class _CardView(QFrame):
         self.zoom, self.small, self.where = QPixmap(), QPixmap(), ""
         self.done = card.what == "note"
         self.setObjectName("Zoom")
-        self.setStyleSheet("#Zoom { background: white; border: 1px solid #D5DBE3; border-radius: 8px; } #Zoom:hover { border-color: #1F5FA8; }")
+        self.setStyleSheet(f"#Zoom {{ background: {theme.CARD}; border: 1px solid {theme.c('#D5DBE3')}; border-radius: 8px; }} #Zoom:hover {{ border-color: {theme.c('#1F5FA8')}; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(8, 8, 8, 8)
         lay.setSpacing(6)
         self.picture = QLabel("กำลังซูมไปที่จุดติดตั้ง…")
         self.picture.setAlignment(Qt.AlignCenter)
-        self.picture.setStyleSheet("background: #E4E6E9; color: #6B7A90; border-radius: 5px;")
+        self.picture.setStyleSheet(f"background: {theme.c('#E4E6E9')}; color: {theme.c('#6B7A90')}; border-radius: 5px;")
         self.picture.setCursor(Qt.PointingHandCursor)
         self.picture.setToolTip("ภาพซูมตำแหน่งติดตั้ง (สีส้ม) – คลิก = ภาพใหญ่")
         self.picture.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -437,7 +437,7 @@ class _CardView(QFrame):
         self.words.setTextFormat(Qt.PlainText)
         self.words.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         if card.words.startswith("⚠"):
-            self.words.setStyleSheet(f"color: {AMBER.name()};")
+            self.words.setStyleSheet(f"color: {theme.c("#C46A00")};")
         row.addWidget(self.words, 1)
         lay.addLayout(row)
         self._write()
@@ -889,7 +889,7 @@ class FixForm(QWidget):
         self.save_btn = button("บันทึกจุดยึดนี้", "primary")
         self.save_btn.clicked.connect(self._save)
         self.wrong = QLabel()
-        self.wrong.setStyleSheet("color: #B4411B;")
+        self.wrong.setStyleSheet(f"color: {theme.c('#B4411B')};")
         self.wrong.setWordWrap(True)
         for label, box in (("ชนิด", self.kind), ("ขนาด", self.size), ("ยาว (มม.)", self.length), ("เกรด", self.grade)):
             form.addRow(label, box)

@@ -544,7 +544,7 @@ class DrawingImportDialog(QDialog):
         if bends:
             bits.append(f"เส้นพับ {bends} เส้น (ไม่ตัด)")
         if data.open_chains:
-            bits.append(f"<span style='color:#D64545'>ต้องแก้ในแบบ {data.open_chains} จุด</span>")
+            bits.append(f"<span style='color:{theme.c('#D64545')}'>ต้องแก้ในแบบ {data.open_chains} จุด</span>")
         return " · ".join(bits) + " – ดูแท็บ ตรวจแบบก่อนตัด"
 
     def _fill_checks(self, data: DrawingData) -> None:

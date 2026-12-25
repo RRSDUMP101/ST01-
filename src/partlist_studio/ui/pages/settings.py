@@ -9,8 +9,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
 
 from ...core.dwg_io import DEFAULT_DENSITIES, THICKNESS_MODES, find_converter
 from ...core.models import to_number
+from .. import theme
 from ..state import AppState
-from ..widgets import Card, PageHeader, button
+from ..widgets import Card, PageHeader, button, waiting
 
 ODA_URL = "https://www.opendesign.com/guestfiles/oda_file_converter"
 
@@ -33,6 +34,23 @@ class SettingsPage(QWidget):
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(14)
         lay.addWidget(PageHeader("ตั้งค่า", "การอ่านแบบ DWG และค่าที่ใช้คำนวณน้ำหนักชิ้นงานจากรูปคลี่"))
+
+        look = Card("หน้าตาโปรแกรม")
+        form = QFormLayout()
+        self.look = QComboBox()
+        for key, name in theme.MODES.items():
+            self.look.addItem({"system": "ตามระบบ (Windows / macOS)"}.get(key, name), key)
+        self.look.setMaximumWidth(260)
+        self.look.currentIndexChanged.connect(self._choose_theme)
+        theme.watch.changed.connect(self._show_theme)
+        self._show_theme()
+        form.addRow("ธีมสี", self.look)
+        look.body.addLayout(form)
+        hint = QLabel("เปลี่ยนทันทีไม่ต้องเปิดโปรแกรมใหม่ · ใบพิมพ์ PDF และภาพที่บันทึกเป็นพื้นขาวเสมอ")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        look.body.addWidget(hint)
+        lay.addWidget(look)
 
         conv = Card("โปรแกรมแปลง DWG → DXF")
         text = QLabel("ไฟล์ DWG เป็นรูปแบบปิด จึงต้องใช้ <b>ODA File Converter</b> (ฟรี มีทั้ง Windows และ macOS) "
@@ -134,6 +152,17 @@ class SettingsPage(QWidget):
         self._load_densities(s.densities)
         self._update_status()
 
+    # ---- light, dark ------------------------------------------------------
+    def _choose_theme(self, _index: int) -> None:
+        self.state.settings.set(theme.SETTING, self.look.currentData())
+        with waiting():
+            theme.apply(self.look.currentData())
+
+    def _show_theme(self) -> None:
+        self.look.blockSignals(True)
+        self.look.setCurrentIndex(max(0, self.look.findData(theme.mode)))
+        self.look.blockSignals(False)
+
     # ---- converter --------------------------------------------------------
     def _save_conv(self) -> None:
         self.state.settings.set("dwg/converter_path", self.conv_path.text().strip())
@@ -154,10 +183,10 @@ class SettingsPage(QWidget):
         conv = self.state.settings.converter()
         if conv:
             self.conv_status.setText(f"✔ พร้อมใช้: {conv.label}")
-            self.conv_status.setStyleSheet("color:#2E9D5B;")
+            self.conv_status.setStyleSheet(f"color:{theme.c('#2E9D5B')};")
         else:
             self.conv_status.setText("✖ ยังไม่พบโปรแกรมแปลง – นำเข้าได้เฉพาะไฟล์ DXF")
-            self.conv_status.setStyleSheet("color:#D64545;")
+            self.conv_status.setStyleSheet(f"color:{theme.c('#D64545')};")
 
     # ---- densities --------------------------------------------------------
     def _load_densities(self, densities: dict[str, float]) -> None:

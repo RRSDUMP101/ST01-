@@ -350,7 +350,7 @@ def paint(view, painter: QPainter, plan: StepPlan, marks: list[dict], w: int, h:
                 painter.drawText(QRectF(rect.left() + 6.5 * k, rect.top(), rect.width(), rect.height()),
                                  Qt.AlignVCenter | Qt.AlignLeft, text)
                 painter.setFont(small)
-                painter.setPen(QColor(theme.MUTED))
+                painter.setPen(QColor(theme.PAPER_MUTED))
                 painter.drawText(QRectF(rect.left(), rect.top(), rect.width() - 6 * k, rect.height()),
                                  Qt.AlignVCenter | Qt.AlignRight, count)
                 painter.setFont(font)
@@ -365,7 +365,7 @@ def paint(view, painter: QPainter, plan: StepPlan, marks: list[dict], w: int, h:
     view.callout_notes = notes
     if notes:
         painter.setFont(small)
-        painter.setPen(QColor(theme.MUTED))
+        painter.setPen(QColor(theme.PAPER_MUTED))
         painter.drawText(QRectF(0, h - 24 * k, w - 8 * k, 20 * k), Qt.AlignRight | Qt.AlignVCenter, "   ·   ".join(notes))
     if selected:
         _paint_name(painter, selected, k, w, h)
@@ -398,7 +398,7 @@ def _caption(view, painter: QPainter, plan: StepPlan, colours: dict, k: float, w
         nonlocal x
         width = fm.horizontalAdvance(text) + 20 * k + (20 * k if swatch else 0)
         rect = QRectF(x, y, width, hgt)
-        painter.setPen(QPen(pen or QColor(theme.BORDER).darker(120), 1.2 * k))
+        painter.setPen(QPen(pen or QColor(theme.PAPER_BORDER).darker(120), 1.2 * k))
         painter.setBrush(fill or QColor(255, 255, 255, 240))
         painter.drawRoundedRect(rect, 7 * k, 7 * k)
         tx = rect.left() + 10 * k
@@ -420,7 +420,7 @@ def _caption(view, painter: QPainter, plan: StepPlan, colours: dict, k: float, w
         painter.setFont(_font(k, 8.5, False))
         text = f"{len(plan.groups)} กลุ่ม · {len(plan.lines)} รายการ – แตะป้ายกลุ่มเพื่อดูหมายเลขชิ้น"
         rect = QRectF(x, y, painter.fontMetrics().horizontalAdvance(text) + 8 * k, 20 * k)
-        painter.setPen(QColor(theme.MUTED))
+        painter.setPen(QColor(theme.PAPER_MUTED))
         painter.drawText(rect, Qt.AlignVCenter | Qt.AlignLeft, text)
         return rect
     first = None

@@ -16,6 +16,7 @@ from ...core.catalog import (KIT_HEADERS, READINESS_HEADERS, export_kitting, job
 from ...core.production import (DONE, FROM_STOCK, JOB_CANCELLED, JOB_STATUSES, STEPS, LogEntry, export_status,
                                 job_documents, job_from_parts, wip_from_stock)
 from ...core.qr import parse_payload
+from .. import theme
 from ..state import AppState
 from ..widgets import BarDelegate, PageHeader, StatusChipRow, button, empty_hint, fill, selected_rows, table
 
@@ -167,7 +168,7 @@ class ProductionPage(QWidget):
                             + (" (เลยกำหนด)" if j.overdue else ""))
             item.setData(Qt.UserRole, j.job_no)
             if j.overdue:
-                item.setForeground(QBrush(QColor("#D64545")))
+                item.setForeground(QBrush(QColor(theme.c("#D64545"))))
             self.list.addItem(item)
         self.list.blockSignals(False)
         names = [j.job_no for j in jobs]
@@ -224,7 +225,7 @@ class ProductionPage(QWidget):
                 editable = bool(step) and step in p.route and p.to_make > 0
                 item.setFlags(item.flags() | Qt.ItemIsEditable if editable else item.flags() & ~Qt.ItemIsEditable)
                 if editable:
-                    item.setBackground(QBrush(QColor("#FFF8E1")))
+                    item.setBackground(QBrush(QColor(theme.c("#FFF8E1"))))
         self.parts.blockSignals(False)
         fill(self.log, [[e.when.replace("T", " "), e.code, e.name, e.step, e.qty, e.by or "คอม", e.note]
                         for e in reversed(job.log)])

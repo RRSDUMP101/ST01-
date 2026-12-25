@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QSpl
 
 from ...core import z3_reader as z3
 from ...core.models import Part
+from .. import theme
 from ..state import AppState
 from ..widgets import button, empty_hint, fill, run_async, selected_rows, table
 
@@ -55,7 +56,7 @@ class Z3Tab(QWidget):
         self.preview = QLabel()
         self.preview.setFixedSize(156, 156)
         self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setStyleSheet("background:white; border:1px solid #DDE3EC;")
+        self.preview.setStyleSheet(f"background:white; border:1px solid {theme.c('#DDE3EC')};")
         info.addWidget(self.preview)
         self.summary = QLabel("อ่านได้: รายการวัตถุ (ชิ้นส่วน / ชุดประกอบ / แบบ 2 มิติ) ชื่อภาษาไทย โครงสร้างชุดประกอบพร้อมจำนวน "
                               "ภาพตัวอย่าง ชื่อเลเยอร์ · อ่านไม่ได้: รูปทรง 3 มิติ (ใช้ STEP / IGES ในแท็บ ประกอบ 3D) และชิ้นที่ถูกซ่อนใน ZW3D")
@@ -121,7 +122,7 @@ class Z3Tab(QWidget):
     def _failed(self, error) -> None:
         self.file, self.bom, self.lines = None, None, []
         self.title.setText("อ่านไฟล์ไม่ได้")
-        self.summary.setText(f"<span style='color:#D64545'><b>{error}</b></span>")
+        self.summary.setText(f"<span style='color:{theme.c('#D64545')}'><b>{error}</b></span>")
         self.preview.setPixmap(QPixmap())
         self.tree.clear()
         self.show_lines()
@@ -143,15 +144,15 @@ class Z3Tab(QWidget):
             if b.unused:
                 parts.append(f"วัตถุ 3 มิติที่ไม่มีชุดประกอบใดใช้ {len(b.unused)} ตัว")
             if b.missing_files:
-                parts.append("<span style='color:#E08A1E'>ไม่พบไฟล์ที่อ้างถึง: " + ", ".join(b.missing_files[:6])
+                parts.append(f"<span style='color:{theme.c('#E08A1E')}'>ไม่พบไฟล์ที่อ้างถึง: " + ", ".join(b.missing_files[:6])
                              + (" …" if len(b.missing_files) > 6 else "") + "</span>")
         elif why:
-            parts.append(f"<span style='color:#E08A1E'>{why}</span>")
+            parts.append(f"<span style='color:{theme.c('#E08A1E')}'>{why}</span>")
         warnings = [*f.warnings, *(b.warnings if b else [])]
         if warnings:
-            parts.append("<span style='color:#E08A1E'>⚠ " + " · ".join(warnings[:4]) + (" …" if len(warnings) > 4 else "")
+            parts.append(f"<span style='color:{theme.c('#E08A1E')}'>⚠ " + " · ".join(warnings[:4]) + (" …" if len(warnings) > 4 else "")
                          + "</span>")
-        parts.append("<span style='color:#6B7A90'>ชิ้นที่ถูกซ่อนหรือปิดใช้งานใน ZW3D แยกไม่ได้ – นับรวมอยู่ในใบรายการ</span>")
+        parts.append(f"<span style='color:{theme.c('#6B7A90')}'>ชิ้นที่ถูกซ่อนหรือปิดใช้งานใน ZW3D แยกไม่ได้ – นับรวมอยู่ในใบรายการ</span>")
         self.summary.setText("<br>".join(parts))
         pix = QPixmap()
         if f.preview_png:

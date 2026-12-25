@@ -180,7 +180,7 @@ class InstallPage(QWidget):
         points = fixings.fixings(model) if model else []
         sure = sum(bool(p.fix["confirmed"]) for p in points)
         fail, warn = counts[im.FAIL], counts[im.WARN]
-        green, amber, red, grey = ("#E2F3E5", "#1E7B34"), ("#FFF1DC", "#A85B00"), ("#FBE3E1", "#B4231B"), ("#E9EDF2", "#4B5A6B")
+        green, amber, red, grey = ((theme.c(back), theme.c(ink)) for back, ink in (("#E2F3E5", "#1E7B34"), ("#FFF1DC", "#A85B00"), ("#FBE3E1", "#B4231B"), ("#E9EDF2", "#4B5A6B")))
         for key, text, (back, ink) in (
                 ("bemm", f"คู่มือผู้ผลิตรถ · ตรวจ {warn}" if not self.job.is_ford else f"BEMM ✖ ไม่ผ่าน {fail}" if fail else f"BEMM ✔ · ตรวจเพิ่ม {warn}" if warn else "BEMM ✔ ผ่านครบ", red if fail else amber if warn else green),
                 ("steps", f"ติดตั้ง {done}/{total}", green if done == total else amber if done else grey),
@@ -500,7 +500,7 @@ class InstallPage(QWidget):
                 if c == 0:
                     item.setData(Qt.UserRole, s.id)
                 if c == COL_3D and text:
-                    item.setForeground(QBrush(QColor("#1F5FA8")))
+                    item.setForeground(QBrush(QColor(theme.c("#1F5FA8"))))
                     item.setToolTip("เปิดภาพ 3 มิติของขั้นที่เกี่ยวข้อง")
                     item.setData(Qt.UserRole, pictured[s.id])
                 t.setItem(r, c, item)

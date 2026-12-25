@@ -74,7 +74,7 @@ class StoreMapView(QWidget):
     def paintEvent(self, _event):  # noqa: N802 - Qt API
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#F7F9FC"))
+        p.fillRect(self.rect(), QColor(theme.c("#F7F9FC")))
         if not self.racks:
             p.setPen(QColor(theme.MUTED))
             p.drawText(self.rect(), Qt.AlignCenter, "ยังไม่มีผังสโตร์ – กด หาชั้นวางจากตำแหน่งเก็บ หรือ เพิ่มชั้นวาง")
@@ -86,14 +86,14 @@ class StoreMapView(QWidget):
         col = min(200.0, (w - 20) / max(1, len(aisles)))
         row = min(84.0, (h - 50) / max(1, deep))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#FDE7D2"))
+        p.setBrush(QColor(theme.c("#FDE7D2")))
         p.drawRect(0, h - 22, w, 22)
         p.setPen(QColor(theme.MUTED))
         p.drawText(0, h - 22, w, 22, Qt.AlignCenter, "ทางเข้าสโตร์")
         for i, aisle in enumerate(aisles):
             x = 10 + i * col
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#E4E9F1"))
+            p.setBrush(QColor(theme.c("#E4E9F1")))
             p.drawRoundedRect(int(x + col * 0.38), 6, int(col * 0.24), int(h - 34), 6, 6)
             p.setPen(QColor(theme.MUTED))
             p.drawText(int(x + col * 0.38), 8, int(col * 0.24), 18, Qt.AlignCenter, str(aisle))
@@ -101,8 +101,8 @@ class StoreMapView(QWidget):
                 y = h - 30 - r.order * row
                 rx = x if r.side == "L" else x + col * 0.64
                 box = (int(rx), int(y), int(col * 0.36), int(row - 8))
-                p.setPen(QPen(QColor(theme.NAVY), 1.5))
-                p.setBrush(QColor("#FFFFFF"))
+                p.setPen(QPen(QColor(theme.TITLE), 1.5))
+                p.setBrush(QColor(theme.CARD))
                 p.drawRoundedRect(*box, 5, 5)
                 font = p.font()
                 font.setPointSizeF(max(6.5, min(9.0, font.pointSizeF())))
@@ -157,7 +157,7 @@ class MobilePage(QWidget):
         qr.body.addWidget(self.qr, 1)
         self.code = QLabel()
         self.code.setAlignment(Qt.AlignCenter)
-        self.code.setStyleSheet(f"font-size: 22pt; font-weight: 800; letter-spacing: 4px; color: {theme.NAVY};")
+        self.code.setStyleSheet(f"font-size: 22pt; font-weight: 800; letter-spacing: 4px; color: {theme.TITLE};")
         qr.body.addWidget(self.code)
         self.code_left = QLabel()
         self.code_left.setAlignment(Qt.AlignCenter)
@@ -186,7 +186,7 @@ class MobilePage(QWidget):
             "<li>กด <b>ดาวน์โหลดใบรับรอง</b> แล้วติดตั้งตามขั้นตอนบนจอ (ครั้งเดียว – ให้แอปใช้กล้องได้)</li>"
             "<li>กด <b>เปิดแอปมือถือ</b> → ใส่ชื่อ เลือกบทบาท → <b>เริ่มใช้งาน</b></li>"
             "<li>เพิ่มลงหน้าจอหลัก: iPhone ปุ่มแชร์ → <i>เพิ่มไปยังหน้าจอโฮม</i> · Android ⋮ → <i>ติดตั้งแอป</i></li></ol>"
-            "<p style='color:#6B7A90'>ข้อมูลทั้งหมดอยู่ในคอมเครื่องนี้ มือถือไม่เก็บสำเนา · คอมต้องเปิดโปรแกรมไว้ขณะใช้งาน · "
+            f"<p style='color:{theme.c('#6B7A90')}'>ข้อมูลทั้งหมดอยู่ในคอมเครื่องนี้ มือถือไม่เก็บสำเนา · คอมต้องเปิดโปรแกรมไว้ขณะใช้งาน · "
             "ถ้า Windows ถามเรื่องไฟร์วอลล์ ให้กด <b>อนุญาต</b> (เครือข่ายส่วนตัว)</p>")
         text.setWordWrap(True)
         text.setTextFormat(Qt.RichText)
@@ -397,14 +397,14 @@ class MobilePage(QWidget):
             quick = (" · ลิงก์ชั่วคราวเปลี่ยนทุกครั้งที่เปิดใหม่ – มือถือรับลิงก์ใหม่เองเมื่อเปิดแอปใน Wi-Fi โรงงาน"
                      if self.hub.option("online_mode") == tunnels.QUICK else "")
             short = self.hub.short_url
-            link = (f"<b style='font-size:13pt'>{short}</b> <span style='color:#6B7A90'>(ลิงก์สั้น · เต็ม "
+            link = (f"<b style='font-size:13pt'>{short}</b> <span style='color:{theme.c('#6B7A90')}'>(ลิงก์สั้น · เต็ม "
                     f"{self.hub.online_url()})</span>" if short else self.hub.online_url())
-            text = (f"<b style='color:{theme.STATUS_COLORS['พร้อม']}'>● ออนไลน์</b> {link}<br>"
-                    f"<span style='color:#6B7A90'>{pair}{quick} · เลือก ออนไลน์ ในช่องใต้ QR เพื่อให้ QR เป็นลิงก์ออนไลน์</span>")
+            text = (f"<b style='color:{theme.status_color('พร้อม').name()}'>● ออนไลน์</b> {link}<br>"
+                    f"<span style='color:{theme.c('#6B7A90')}'>{pair}{quick} · เลือก ออนไลน์ ในช่องใต้ QR เพื่อให้ QR เป็นลิงก์ออนไลน์</span>")
         elif state == tunnels.STARTING:
             text = "กำลังเปิด…" if not self.hub.downloading else self.online_status.text() or "กำลังดาวน์โหลด cloudflared …"
         elif self.hub.online_error:
-            text = f"<b style='color:{theme.STATUS_COLORS['ขาด']}'>เปิดไม่ได้</b> – {html.escape(self.hub.online_error)}"
+            text = f"<b style='color:{theme.status_color('ขาด').name()}'>เปิดไม่ได้</b> – {html.escape(self.hub.online_error)}"
         else:
             text = "ปิดอยู่ – มือถือใช้ได้เฉพาะใน Wi-Fi โรงงาน"
         self.online_status.setText(text)
@@ -526,7 +526,7 @@ class MobilePage(QWidget):
             color = theme.STATUS_COLORS["พร้อม"]
         else:
             self.status.setText("ปิดอยู่" + (f" – {self.hub.error}" if self.hub.error else ""))
-            color = theme.STATUS_COLORS["ขาด"] if self.hub.error else theme.MUTED
+            color = theme.STATUS_COLORS["ขาด"] if self.hub.error else theme.PAPER_MUTED
         self.status.setStyleSheet(f"QLabel#StatusChip {{ background: {color}; }}")
         current = self._ip()
         self.address.blockSignals(True)
@@ -549,7 +549,7 @@ class MobilePage(QWidget):
         info = certs.info(self.hub.folder / "certs")
         if info["ca"]:
             self.cert_info.setText(f"ใบรับรองหลัก ใช้ได้ถึง {info['ca_until']}<br>ใบรับรองเซิร์ฟเวอร์ ถึง {info['server_until']} "
-                                   f"({', '.join(info['server_ips'])})<br><span style='color:#6B7A90'>ลายนิ้วมือ SHA-256: "
+                                   f"({', '.join(info['server_ips'])})<br><span style='color:{theme.c('#6B7A90')}'>ลายนิ้วมือ SHA-256: "
                                    f"{info['ca_fingerprint'][:47]}…</span>")
         else:
             self.cert_info.setText("ยังไม่มี – สร้างให้อัตโนมัติเมื่อเปิดใช้งานมือถือครั้งแรก")

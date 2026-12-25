@@ -424,14 +424,14 @@ class BarDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.Antialiasing, True)
         bar = QRectF(option.rect.adjusted(6, 6, -6, -6))
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#E6EAF0"))
+        painter.setBrush(QColor(theme.c("#E6EAF0")))
         painter.drawRoundedRect(bar, 4, 4)
         if value > 0:
             done = QRectF(bar)
             done.setWidth(max(8.0, bar.width() * value))
             painter.setBrush(QColor("#2E9D5B" if value >= 1 else "#E08A1E"))
             painter.drawRoundedRect(done, 4, 4)
-        painter.setPen(QColor("#FFFFFF" if value >= 0.55 else "#1B2430"))
+        painter.setPen(QColor("#FFFFFF" if value >= 0.55 else theme.c("#1B2430")))
         painter.drawText(bar, Qt.AlignCenter, f"{value:.0%}")
         painter.restore()
 
@@ -543,7 +543,7 @@ class StatusChip(QLabel):
         super().__init__(parent)
         self.status = status
         self.setObjectName("StatusChip")
-        self.setStyleSheet(f"QLabel#StatusChip {{ background: {theme.status_color(status).name()}; }}")
+        self.setStyleSheet(f"QLabel#StatusChip {{ background: {theme.chip_color(status)}; }}")
         self.set_count(count)
 
     def set_count(self, count: int) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, QSettings
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -28,7 +28,8 @@ def main(argv: list[str] | None = None) -> int:
 
     app.setStyle("Fusion")  # same look on Windows and macOS
     app.setFont(theme.app_font())
-    app.setStyleSheet(theme.STYLE_SHEET)
+    theme.apply(QSettings().value(theme.SETTING, "system"))
+    theme.follow_system()
     from .core import cad_import, intake
 
     app.aboutToQuit.connect(cad_import.stop_children)  # a CAD file still being read does not keep the program alive

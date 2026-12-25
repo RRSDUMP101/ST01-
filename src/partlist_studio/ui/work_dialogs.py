@@ -214,7 +214,7 @@ class NewCodeDialog(QDialog):
             grid.addWidget(w, i, 1)
         lay.addLayout(grid)
         self.code = QLabel()
-        self.code.setStyleSheet(f"font-size: 20px; font-weight: 700; color: {theme.NAVY};")
+        self.code.setStyleSheet(f"font-size: 20px; font-weight: 700; color: {theme.TITLE};")
         self.code.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.code)
         self.info = QLabel()
@@ -243,10 +243,10 @@ class NewCodeDialog(QDialog):
         self.code.setText(self.result.code)
         lines = [f"เลขชิ้นส่วน: {self.result.number_source}"] if self.result.number_source else []
         if self.result.exists:
-            lines.append(f"<span style='color:#D64545'><b>มีรหัสนี้แล้ว</b>: {self.result.existing_name}</span>")
+            lines.append(f"<span style='color:{theme.c('#D64545')}'><b>มีรหัสนี้แล้ว</b>: {self.result.existing_name}</span>")
         else:
-            lines.append("<span style='color:#2E9D5B'>ยังไม่มีรหัสนี้ใน Express – ใช้ได้</span>")
-        lines += [f"<span style='color:#E08A1E'>{w}</span>" for w in self.result.warnings]
+            lines.append(f"<span style='color:{theme.c('#2E9D5B')}'>ยังไม่มีรหัสนี้ใน Express – ใช้ได้</span>")
+        lines += [f"<span style='color:{theme.c('#E08A1E')}'>{w}</span>" for w in self.result.warnings]
         parts = code_rules.parse_code(self.result.code)
         if parts:
             same = [i for i in self.stock.items if (p := code_rules.parse_code(code_rules.canonical(i.code)))

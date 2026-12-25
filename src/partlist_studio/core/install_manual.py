@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import html
 import json
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -132,6 +132,7 @@ class Product:
     floor_z: int = 0
     cab: str = ""  # the vehicle it is made for (a key of CABS); '' = whichever the job has
     vehicle: str = ""  # make and model, when that is another vehicle than the Ford
+    bolt: str = ""  # the bolts on the mounts of the chassis, where RRS has settled them (10.9); '' = as the job says
 
 
 PRODUCTS: dict[str, Product] = {
@@ -149,7 +150,8 @@ PRODUCTS: dict[str, Product] = {
                          "ฝาข้างกว้างรวม 1,908 · สูง 1,230 = หลังแชสซีถึงบนท่อราวหน้า · ขายึด 4 คู่ตรงแท่นยึด Single Cab · "
                          "น้ำหนักตัวถัง ~730 กก. (ปริมาตรชิ้นในแบบ × เหล็ก ไม่นับชิ้นซ้อน เติมชิ้นที่ขาด) · CG คิดที่บรรทุก 1,500 กก. กองเรียบสูง 400 มม. · "
                          "บังอายเหนือจุดสูงสุดของเก๋งราว 21 มม. (ประมาณจากแบบ เกณฑ์ 30) – ต้องวัดจริงทุกค่า",
-                         outer_width=2066, mass=730, payload=1500, cg_x=3240, cg_y=0, cg_z=490, body_cg_z=437, floor_z=319),
+                         outer_width=2066, mass=730, payload=1500, cg_x=3240, cg_y=0, cg_z=490, body_cg_z=437, floor_z=319,
+                         bolt="M12"),  # RRS, 25 Dec 2026
 }
 TIPPER_CABS = ("single", "double")  # BEMM 5.1.7: single and double cab chassis, not the extended rear frame
 # products taken out of the program: a saved job that still names one opens as its successor
@@ -184,6 +186,7 @@ class InstallJob:
     # mounting
     bolt_size: str = "M14"
     bolt_grade: str = "10.9"
+    bolt_rule: int = 1  # not in the file: from before the products had bolts of their own (from_dict)
     all_mounts_used: bool = True
     rigid_subframe: bool = False  # an exceptionally rigid sub-frame (box, tank) → flexible front mounts
     frame_holes: int = 0  # extra holes drilled into the frame
@@ -255,6 +258,10 @@ class InstallJob:
                 setattr(self, n, type(self).__dataclass_fields__[n].default)
         if p.cab in CABS:
             self.cab, self.vehicle = p.cab, p.vehicle if p.cab == OTHER else self.vehicle
+        if p.bolt:
+            self.bolt_size = p.bolt
+        elif any(self.bolt_size == q.bolt for q in PRODUCTS.values()):  # still that of another product
+            self.bolt_size = type(self).__dataclass_fields__["bolt_size"].default
         self.rigid_subframe = p.kind == "box"
         if p.kind == "trailer" and not self.tow_hitch:
             self.tow_hitch, self.hitch_for_trailer = "4.5T", True
@@ -281,6 +288,8 @@ class InstallJob:
         choices = {"cab": CABS, "bolt_size": BOLT_SIZES, "bolt_grade": BOLT_GRADES, "tow_hitch": ("", "3.5T", "4.5T")}
         good = {k: v for k, v in good.items() if v == v and (k not in choices or v in choices[k])}  # v == v: not a number
         job = cls(**good)
+        if "bolt_rule" not in good and "bolt_size" in good and job.product_spec.bolt:
+            job.bolt_size = job.product_spec.bolt  # what the file says was the starting value of all products
         job.torque = {k: e for k, e in job.torque.items() if e.get("value") is None or isinstance(e["value"], (int, float)) and e["value"] == e["value"]}
         job.product = RETIRED_PRODUCTS.get(job.product, job.product)
         return job
@@ -417,11 +426,12 @@ def check(job: InstallJob) -> list[Finding]:
                                "เพลาหน้า 1,900 / เพลาหลัง 2,800 กก.", "1.13.3"))
 
         # ---- mounting
+        settled = job.product_spec.bolt
         grade_ok = job.bolt_grade == "10.9" and BOLT_SIZES.index(job.bolt_size) >= BOLT_SIZES.index("M12")
         out.append(Finding("bolts", "การยึด", PASS if grade_ok else FAIL,
-                           "สลักยึดแท่นแชสซีขั้นต่ำ M12 เกรด 10.9 + น็อตล็อก (แนะนำ M14)", "5.1.4 / 5.6.5",
+                           "สลักยึดแท่นแชสซีขั้นต่ำ M12 เกรด 10.9 + น็อตล็อก" + (f" · RRS กำหนด {settled} สำหรับกระบะนี้" if settled else " (แนะนำ M14)"), "5.1.4 / 5.6.5",
                            f"{job.bolt_size} {job.bolt_grade}", "≥ M12 10.9"))
-        if grade_ok and job.bolt_size == "M12":
+        if grade_ok and job.bolt_size == "M12" and not settled:
             out.append(Finding("bolts_m14", "การยึด", INFO, "แนะนำ M14 เกรด 10.9 เพื่อการยึดที่แข็งแรงกว่า", "5.1.4"))
         t = torque_for(job.bolt_size, job.bolt_grade)
         if t:
@@ -759,6 +769,10 @@ def procedure(job: InstallJob) -> list[Step]:
             continue
         if s.when and not getattr(job, s.when, False):
             continue
+        t = torque_for(job.bolt_size, job.bolt_grade)
+        if s.id == "mount_bolt" and job.product_spec.bolt and t:  # settled for this body: its bolt, not a choice of two
+            s = replace(s, title=s.title.replace("M12–M14 เกรด 10.9", f"{job.bolt_size} เกรด {job.bolt_grade}"),
+                        torque=f"{job.bolt_size} {job.bolt_grade}: {t[1]:g}–{t[0]:g} Nm")
         out.append(s)
     return out
 

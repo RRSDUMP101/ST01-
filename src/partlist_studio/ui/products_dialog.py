@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDoubleSpinBox,
 
 from ..core import catalogue
 from ..core import install_manual as im
+from . import theme
 from .widgets import button
 
 SIZES = (("length", "ยาว (มม.)", 20_000), ("width", "กว้าง (มม.)", 6_000), ("height", "สูงเหนือหลังแชสซี (มม.)", 6_000))
@@ -99,7 +100,7 @@ class ProductDialog(QDialog):
         self.measure_btn.setVisible(bool(model and any(p.step > 0 for p in model.parts)))
         lay.addWidget(self.measure_btn, 0, Qt.AlignLeft)
         self.say = QLabel()
-        self.say.setStyleSheet("color: #B4411B;")
+        self.say.setStyleSheet(f"color: {theme.c('#B4411B')};")
         self.say.setWordWrap(True)
         lay.addWidget(self.say)
         row = QHBoxLayout()
@@ -186,7 +187,7 @@ class WhoseDialog(QDialog):
         self.radios.get(first, self.radios[NEW]).setChecked(True)
         box.setEnabled(self.radios[NEW].isChecked())
         self.say = QLabel()
-        self.say.setStyleSheet("color: #B4411B;")
+        self.say.setStyleSheet(f"color: {theme.c('#B4411B')};")
         lay.addWidget(self.say)
         row = QHBoxLayout()
         row.addStretch(1)

@@ -26,6 +26,7 @@ from ..state import AppState
 from ..products_dialog import KEEP, NEW, ProductDialog, WhoseDialog
 from ..shop_names_dialog import TIP, ShopNamesDialog
 from ..studio_view import StudioDialog
+from .. import theme
 from ..torque import TorqueDialog
 from ..widgets import FlowLayout, button, fill, run_async, table, waiting
 from ..zooms import Zooms
@@ -476,6 +477,8 @@ class AssemblyTab(QWidget):
         self.stop_play()
         self.popup.put_away()
         self._close_studio()
+        if model is not None:
+            fixings.settle(model, self.get_job())
         self.names.apply(model)
         self.model = model
         self.step = min(self.step, len(model.steps)) if (model and keep_step) else 0
@@ -1099,7 +1102,7 @@ class AssemblyTab(QWidget):
         where = f"ตำแหน่ง X {lo[0]:.0f}–{hi[0]:.0f} · Y {lo[1]:.0f}–{hi[1]:.0f} · Z {lo[2]:.0f}–{hi[2]:.0f} มม."
         step = f"ขั้นที่ {part.step}" if part.step else "ของรถ (อ้างอิง)"
         call = shop_names.call_of(part)
-        self.part_info.setText(" · ".join(x for x in (f"<b>{part.name}</b>", f"<span style='color:#1F5FA8'>ช่างเรียก: <b>{call}</b></span>" if call else "", part.size, part.part_no, f"กลุ่ม {part.group}",
+        self.part_info.setText(" · ".join(x for x in (f"<b>{part.name}</b>", f"<span style='color:{theme.c('#1F5FA8')}'>ช่างเรียก: <b>{call}</b></span>" if call else "", part.size, part.part_no, f"กลุ่ม {part.group}",
                                                       step, where, part.note) if x))
 
     def _group_changed(self) -> None:
@@ -1209,10 +1212,10 @@ class AssemblyTab(QWidget):
             got = [v for v in (torque_log.value_of(self.get_job(), model, p) for p in bolts) if v is not None] if self.get_job().torque else []
             info += [f"<b>แรงขันจริง:</b> วัดแล้ว {len(got)}/{len(bolts)} จุด ({min(got):g}–{max(got):g} Nm)"] if got else []
             info += [f"<b>จุดตรวจ:</b> {step.check}"] if step.check else []
-            info += [f"<span style='color:#D64545'><b>⚠ {step.warning}</b></span>"] if step.warning else []
-            info += [f"<span style='color:#6B7A90'>BEMM {step.ref}</span>"] if step.ref else []
+            info += [f"<span style='color:{theme.c('#D64545')}'><b>⚠ {step.warning}</b></span>"] if step.warning else []
+            info += [f"<span style='color:{theme.c('#6B7A90')}'>BEMM {step.ref}</span>"] if step.ref else []
             info += [f"<b>ชิ้นซื้อสำเร็จ:</b> {len(step.items)} รายการ (ในตารางด้านล่าง)"] if step.items else []
-            info += ["<span style='color:#6B7A90'>ขั้นนี้เป็นงาน / การตรวจ – ไม่มีชิ้นส่วนใหม่</span>"] if step.no_parts else []
+            info += [f"<span style='color:{theme.c('#6B7A90')}'>ขั้นนี้เป็นงาน / การตรวจ – ไม่มีชิ้นส่วนใหม่</span>"] if step.no_parts else []
         self.step_info.setText("<br>".join(info))
         self.info_box.updateGeometry()
         self.info_box.setVisible(not self.edit_btn.isChecked())

@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
                                QMessageBox, QPushButton, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout,
                                QWidget)
@@ -33,7 +33,7 @@ from .pages.production import ProductionPage
 from .pages.settings import SettingsPage
 from .pages.stock import StockPage
 from .state import AppState
-from .widgets import StepBar, fit_to_screen
+from .widgets import StepBar, fit_to_screen, waiting
 from .work_dialogs import CompareDialog
 from .workflow import STEP_PAGES, next_action, workflow_steps
 
@@ -368,6 +368,17 @@ class MainWindow(QMainWindow):
         quit_act.setShortcut(QKeySequence.Quit)
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
+        look = self.menuBar().addMenu("มุมมอง").addMenu("ธีมสี")
+        self.theme_acts = QActionGroup(self)
+        for key, name in theme.MODES.items():
+            act = QAction(f"ธีม{name}", self)
+            act.setCheckable(True)
+            act.setData(key)
+            act.triggered.connect(lambda _on=False, k=key: self.choose_theme(k))
+            self.theme_acts.addAction(act)
+            look.addAction(act)
+        theme.watch.changed.connect(self._theme_changed)
+        self._theme_changed()
         help_menu = self.menuBar().addMenu("ช่วยเหลือ")
         act = QAction("วิธีใช้ย่อ และปุ่มลัด", self)
         act.setShortcut(QKeySequence("F1"))
@@ -379,6 +390,16 @@ class MainWindow(QMainWindow):
         help_menu.addAction(act)
         help_menu.addSeparator()
         help_menu.addAction("เกี่ยวกับโปรแกรม", self._about)
+
+    def choose_theme(self, key: str) -> None:
+        """Light, dark, or as the system: at once, and the next time too."""
+        self.state.settings.set(theme.SETTING, key)
+        with waiting():
+            theme.apply(key)
+
+    def _theme_changed(self) -> None:
+        for act in self.theme_acts.actions():
+            act.setChecked(act.data() == theme.mode)
 
     def _build_shortcuts(self) -> None:
         for n, key in enumerate(STEP_KEYS):

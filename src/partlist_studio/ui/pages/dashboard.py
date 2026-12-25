@@ -162,7 +162,7 @@ class DashboardPage(QWidget):
 
     def refresh_flow(self) -> None:
         for st in workflow_steps(self.state):
-            color = "#B4610F" if st.waiting else theme.MUTED
+            color = theme.c("#B4610F") if st.waiting else theme.MUTED
             self.flow_rows[st.key].setText(f"<b>{st.title}</b> · <span style='color:{color}'>{st.metric}</span><br>"
                                            f"<span style='color:{theme.MUTED}'>{FLOW_HELP[st.key]}</span>")
         self.next_btn.setText(f"ขั้นต่อไป: {next_action(self.state).text}  ›")
@@ -187,14 +187,14 @@ class DashboardPage(QWidget):
         no_express = [d for d in st.ledger.docs if d.status == "บันทึกแล้ว" and not d.express_no]
         lines = compute(st.stock, st.settings.replenish, st.ledger.daily_out(), models=st.models) if st.stock.items else []
         order = sum(1 for x in lines if x.status == RS_ORDER)
-        bits = [f"งานเปิดอยู่ <b>{len(open_jobs)}</b>" + (f" · <span style='color:#D64545'>เลยกำหนดส่ง {len(overdue)}</span>"
+        bits = [f"งานเปิดอยู่ <b>{len(open_jobs)}</b>" + (f" · <span style='color:{theme.c('#D64545')}'>เลยกำหนดส่ง {len(overdue)}</span>"
                                                           if overdue else ""),
                 "รอผลิต: " + (" · ".join(f"รอ{k} {v}" for k, v in waiting.items()) or "-"),
                 f"ผลิตเสร็จรอปิดงาน {sum(1 for j in open_jobs if j.status == JOB_DONE)}",
                 f"คิวเลเซอร์ {len(cut)} โปรแกรม · {sum(p.left_sheets for p in cut)} แผ่น · "
                 f"~{sum(p.minutes * p.left_sheets for p in cut) / 60:.1f} ชม.",
                 f"เอกสารร่าง {len(drafts)} · บันทึกแล้วยังไม่ใส่เลขที่ Express {len(no_express)}",
-                f"<span style='color:{'#D64545' if order else theme.MUTED}'>ต่ำกว่า Min ต้องสั่งซื้อ {order} รายการ</span>"]
+                f"<span style='color:{theme.c('#D64545') if order else theme.MUTED}'>ต่ำกว่า Min ต้องสั่งซื้อ {order} รายการ</span>"]
         self.work_label.setText("<br>".join(bits))
 
     def _info_edited(self, key: str, value: str) -> None:

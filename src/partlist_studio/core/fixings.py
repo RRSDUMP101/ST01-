@@ -49,6 +49,43 @@ def length_for(size: str, grip: float, washers: float | None = None) -> int:
     return next((n for n in LENGTHS if n >= need - 0.3), LENGTHS[-1])
 
 
+M12_USUAL, M12_REAR = 35, 50  # mm – what RRS uses (25 Dec 2026): M12 as a rule; Ford's rearmost mounts
+
+
+def _rrs_lengths(fixes: list[dict], job=None) -> list[dict]:
+    """The lengths of the M12 bolts as RRS uses them, in place of the ones worked out from the drawing. What a person decided
+    stays. Returns the points that have changed."""
+    on_mounts = [f["at"][0] for f in fixes if by_ford(f)]
+    rear = max(on_mounts) - 150 if on_mounts and max(on_mounts) - min(on_mounts) > 300 else math.inf
+    out = []
+    for f in fixes:
+        if f["kind"] != "โบลต์" or f["size"] != "M12" or f.get("confirmed") or f.get("edited"):
+            continue
+        mount = by_ford(f) and getattr(job, "is_ford", True)
+        length = (M12_REAR if f["at"][0] > rear else M12_USUAL) if mount else max(f["length"], M12_USUAL)
+        if length == f["length"]:
+            continue
+        f["length"] = length
+        if mount and length < f["grip"] + 10 + SIZES["M12"][2]:
+            f["warn"] = (f"ยาว {length} มม. ตามที่ RRS ใช้ – แต่ตามแบบ (แท่นสมมติ {FORD_PAD:g} มม. + แหวนหนา 2 ตัว) เกลียวอาจไม่พ้นน็อตล็อก "
+                         "ตรวจกับของจริง · ") + f["warn"]
+        out.append(f)
+    return out
+
+
+def settle(model: AssemblyModel, job=None) -> int:
+    """A model that was kept before RRS had settled the bolts: its points and the torque its step names take them over."""
+    if job is not None and job.product_spec.bolt and job.bolt_size == job.product_spec.bolt:
+        says = [f"{size} เกรด {job.bolt_grade}: {t[1]:g}–{t[0]:g} Nm" for size in ("M14", job.bolt_size) if (t := torque_for(size, job.bolt_grade))]
+        for step in model.steps if len(says) == 2 else []:
+            step.torque = step.torque.replace(*says)
+    changed = {id(f) for f in _rrs_lengths([p.fix for p in fixings(model)], job)}
+    for p in fixings(model):
+        if id(p.fix) in changed:
+            refresh(p)
+    return len(changed)
+
+
 def text_of(fix: dict) -> str:
     """'โบลต์ M8×25 + แหวน 2 + น็อตล็อก' – the name of the point's parts in lists and pictures."""
     if fix["kind"] == "โบลต์":
@@ -139,6 +176,7 @@ def find(model: AssemblyModel, job=None, decided: list[dict] = ()) -> int:
         long = max(f["length"] for f in same)
         for fix in same:
             fix["length"] = long if long - fix["length"] <= 5 else fix["length"]
+    _rrs_lengths(out, job)
     for n, fix in enumerate(out, 1):
         old = kept.get(_place(fix))
         if old:

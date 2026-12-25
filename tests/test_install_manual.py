@@ -213,3 +213,21 @@ def test_dump_body_follows_bemm_tipper_rules():
     job.body_mass, job.product = 415, "box_body"
     job.apply_product()
     assert job.body_mass == 415  # … and what the user typed is kept
+
+
+def test_the_dump_body_has_m12_on_the_chassis():
+    """What RRS uses (25 Dec 2026): M12 10.9, 95–125 Nm. The other products keep M14."""
+    job = im.InstallJob()
+    assert job.bolt_size == "M14"
+    job.product = "dump_body"
+    job.apply_product()
+    step = next(s for s in im.procedure(job) if s.id == "mount_bolt")
+    assert job.bolt_size == "M12" and "M12 เกรด 10.9" in step.title and "M14" not in step.title and step.torque == "M12 10.9: 95–125 Nm"
+    found = {f.rule: f for f in im.check(job)}
+    assert found["bolts"].status == im.PASS and "RRS กำหนด M12" in found["bolts"].text and "bolts_m14" not in found and "95–125 Nm" in found["torque"].text
+    # a file from before: M14 was the starting value of everything. A file of today: what it says
+    old = {k: v for k, v in job.to_dict().items() if k != "bolt_rule"} | {"bolt_size": "M14"}
+    assert im.InstallJob.from_dict(old).bolt_size == "M12" and im.InstallJob.from_dict({**old, "bolt_rule": 1}).bolt_size == "M14"
+    job.product = "flat_tray"
+    job.apply_product()
+    assert job.bolt_size == "M14" and "M12–M14" in next(s for s in im.procedure(job) if s.id == "mount_bolt").title

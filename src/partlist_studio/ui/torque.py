@@ -33,7 +33,7 @@ class TorqueBox(QFrame):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("TorqueBox")
-        self.setStyleSheet("#TorqueBox { background: #F1F6FC; border: 1px solid #C5D6EA; border-radius: 8px; }")
+        self.setStyleSheet(f"#TorqueBox {{ background: {theme.c('#F1F6FC')}; border: 1px solid {theme.c('#C5D6EA')}; border-radius: 8px; }}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(9, 6, 9, 7)
         lay.setSpacing(4)
@@ -126,7 +126,7 @@ class TorqueBox(QFrame):
         try:
             value = torque_log.read_number(self.value.text())
         except ValueError as e:
-            self.state.setText(f"<span style='color:#B4231B'><b>{e}</b></span>")
+            self.state.setText(f"<span style='color:{theme.c('#B4231B')}'><b>{e}</b></span>")
             self.state.show()
             self.value.setFocus()
             self.value.selectAll()

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import laser, nesting
+from .. import theme
 from ..widgets import button, fit_to_screen, table
 
 PIECE = QColor("#F28C28")
@@ -348,9 +349,9 @@ class SheetEditor(QDialog):
             text += (f" · <b>คลิกบนแผ่นเพื่อวาง {part.code or part.name}</b> (เหลือ {len(self.pending)} ชิ้น · "
                      "Esc = เลิกวาง)")
         if bad:
-            text += f" · <span style='color:#D64545'><b>ตัดไม่ได้ {bad} ชิ้น</b> (แดง: เกินขอบ / ทับกัน) – ย้ายหรือเอาออกก่อนบันทึก</span>"
+            text += f" · <span style='color:{theme.c('#D64545')}'><b>ตัดไม่ได้ {bad} ชิ้น</b> (แดง: เกินขอบ / ทับกัน) – ย้ายหรือเอาออกก่อนบันทึก</span>"
         if close:
-            text += f" · <span style='color:#B4610F'>ชิดกัน / ชิดขอบเกินระยะ {close} ชิ้น (เหลือง – บันทึกได้)</span>"
+            text += f" · <span style='color:{theme.c('#B4610F')}'>ชิดกัน / ชิดขอบเกินระยะ {close} ชิ้น (เหลือง – บันทึกได้)</span>"
         self.info.setText(text)
         self.ok.setEnabled(not any(p[0] in nesting.BLOCKING for lay in self.layouts
                                    for p in nesting.layout_problems(lay, self.parts, self.params).values()))

@@ -20,6 +20,7 @@ from ..core import express_bot as bot
 from ..core import express_db
 from ..core import express_out
 from ..core.access import AccessDenied, Perm
+from . import theme
 from .widgets import button, fit_to_screen
 
 SETTINGS_KEY = "express/bot"
@@ -233,14 +234,14 @@ class ExpressBotDialog(QDialog):
             banner = QLabel("<b>โหมดฝึก</b> – เอกสารตัวอย่าง 4 ใบ (PD, OU, RR, JU) พิมพ์ลง <b>Notepad</b> ให้ดูว่าโปรแกรมกดอะไรบ้าง · "
                             "ไม่มีอะไรเปลี่ยนในโปรแกรมหรือใน Express · กด <b>เปิด Notepad</b> แล้ว <b>เริ่มคีย์</b>")
             banner.setWordWrap(True)
-            banner.setStyleSheet("background:#FFF4CE;border:1px solid #E0B84C;border-radius:6px;padding:8px")
+            banner.setStyleSheet(f"background:{theme.c('#FFF4CE')};border:1px solid {theme.c('#E0B84C')};border-radius:6px;padding:8px")
             lay.addWidget(banner)
         steps = QLabel(
             "<b>① เปิดหน้าจอ</b> ใน Express (เช่น 4.สินค้า → PD) ค้างไว้ &nbsp;→&nbsp; "
             "<b>② ติ๊กใบ</b> ที่จะคีย์ทางซ้าย (ชนิดเดียวกับหน้าจอที่เปิด) &nbsp;→&nbsp; "
             "<b>③ กด เริ่มคีย์</b> – นับถอยหลัง 3 วิ ปล่อยเมาส์/แป้น โปรแกรมพิมพ์ให้ &nbsp;→&nbsp; "
             "<b>④ ตรวจในหน้าจอ</b> แล้วกดบันทึกใน Express เอง → กด <b>บันทึกใน Express แล้ว</b> → ใส่เลขที่ที่ Express ออกให้"
-            "<br><span style='color:#6B7A90'>ครั้งแรก: ลองกับ Notepad ก่อน แล้วลองใบเดียวกับ Express – ถ้าเคอร์เซอร์ไปผิดช่อง "
+            f"<br><span style='color:{theme.c('#6B7A90')}'>ครั้งแรก: ลองกับ Notepad ก่อน แล้วลองใบเดียวกับ Express – ถ้าเคอร์เซอร์ไปผิดช่อง "
             "แก้ลำดับการกดทางขวา (ผู้ดูแล) · หยุดทันที: เมาส์มุมซ้ายบนสุด / Pause / Ctrl+Alt+Q · "
             "โปรแกรมไม่เขียนไฟล์ข้อมูลของ Express – Express ตรวจทุกช่องเหมือนคนคีย์</span>")
         steps.setWordWrap(True)
@@ -757,7 +758,7 @@ class ExpressBotDialog(QDialog):
                 "① ตรวจในหน้าจอ Express: รหัส จำนวน คลัง ครบทุกบรรทัด<br>"
                 "② กด <b>บันทึก</b> ใน Express เอง (ปุ่มรูปแผ่นดิสก์)<br>"
                 "③ แล้วกดปุ่มด้านล่าง – Express ออกเลขที่ให้ (เช่น PD0000526) ใส่ในช่องที่ถามต่อ<br>"
-                "<span style='color:#6B7A90'>ปิด (×) = หยุดคีย์ · ลากแถบบนสุดย้ายหน้าต่างนี้ได้ถ้าบังหน้าจอ</span>")
+                f"<span style='color:{theme.c('#6B7A90')}'>ปิด (×) = หยุดคีย์ · ลากแถบบนสุดย้ายหน้าต่างนี้ได้ถ้าบังหน้าจอ</span>")
         prompt = OnTopPrompt("ตรวจแล้วบันทึกใน Express", body,
                              [("saved", "✓ บันทึกใน Express แล้ว", "primary"), ("skip", "ไม่บันทึก – ข้ามใบนี้", ""),
                               ("stop", "หยุดคีย์", "")], tone="check", focus=False, place="corner")
@@ -774,9 +775,9 @@ class ExpressBotDialog(QDialog):
         if self.practice:
             screen, tone = "โหมดฝึก: พิมพ์ลง <b>Notepad</b> (ใช้จริงต้องเป็นหน้าจอ " + _html.escape(hint) + ")", "go"
         elif shown and shown == want:
-            screen, tone = f"<span style='color:#15803D'>✓ เป็นหน้าจอ <b>{_html.escape(want)}</b> ถูกต้อง</span>", "go"
+            screen, tone = f"<span style='color:{theme.c('#15803D')}'>✓ เป็นหน้าจอ <b>{_html.escape(want)}</b> ถูกต้อง</span>", "go"
         else:
-            screen, tone = (f"<span style='color:#B42318'>⚠ ดูชื่อหน้าต่างไม่ออกว่าเป็นหน้าจอไหน – ตรวจด้วยตาว่าเป็น "
+            screen, tone = (f"<span style='color:{theme.c('#B42318')}'>⚠ ดูชื่อหน้าต่างไม่ออกว่าเป็นหน้าจอไหน – ตรวจด้วยตาว่าเป็น "
                             f"<b>{_html.escape(hint)}</b></span>"), "check"
         lines = ""
         if doc is not None:
@@ -792,7 +793,7 @@ class ExpressBotDialog(QDialog):
                 f"<b>① หน้าต่างที่จะพิมพ์:</b> {_html.escape(title)}<br>{screen}<br><br>"
                 "<b>② หน้าจอนี้ว่าง</b> – ไม่มีใบที่พิมพ์ค้างไว้ยังไม่บันทึก (มี: บันทึกหรือยกเลิกใน Express ก่อน) · "
                 "โปรแกรมจะเปิดใบใหม่เอง<br><br>"
-                f"<b>③ จะพิมพ์:</b> {lines}<br><span style='color:#6B7A90'>{_html.escape(question)}</span>")
+                f"<b>③ จะพิมพ์:</b> {lines}<br><span style='color:{theme.c('#6B7A90')}'>{_html.escape(question)}</span>")
         return tone, body
 
     def ask_confirm(self, doc_no: str, question: str) -> bool:
@@ -808,7 +809,7 @@ class ExpressBotDialog(QDialog):
         corner over Express, the keyboard left in Express (the cursor shows where the next key goes)."""
         body = (f"<b>{_html.escape(doc_no)}</b> · {_html.escape(where)}<br>"
                 f"ต่อไป: <b style='font-size:13pt'>{_html.escape(what)}</b><br>"
-                "<span style='color:#6B7A90'>ดูใน Express ว่าเคอร์เซอร์อยู่ช่องนี้ – ผิดช่อง: กด หยุด แล้วแก้ลำดับการกด</span>")
+                f"<span style='color:{theme.c('#6B7A90')}'>ดูใน Express ว่าเคอร์เซอร์อยู่ช่องนี้ – ผิดช่อง: กด หยุด แล้วแก้ลำดับการกด</span>")
         prompt = OnTopPrompt("ทดลองทีละขั้น", body,
                              [("one", "ทำขั้นนี้ ▶", "primary"), ("doc", "ทำต่อจนจบใบ ▶▶", ""), ("stop", "หยุด", "")],
                              tone="check", focus=False, place="corner", width=460)

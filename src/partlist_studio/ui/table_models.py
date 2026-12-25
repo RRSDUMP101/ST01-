@@ -360,5 +360,5 @@ class RequirementModel(QAbstractTableModel):
             font.setBold(True)
             return font
         if role == Qt.BackgroundRole and status in ("ขาด", "ไม่พบในสต็อก"):
-            return QColor("#FFF4F4") if status == "ขาด" else QColor("#F6F2FF")
+            return QColor(theme.c("#FFF4F4")) if status == "ขาด" else QColor(theme.c("#F6F2FF"))
         return None

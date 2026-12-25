@@ -36,20 +36,22 @@ TAB_3D, TAB_PHOTO, TAB_STUDIO = range(3)
 KEPT_SHOTS = 40  # pictures kept for parts that are opened again
 PHOTO_SIDE = 900  # px: the longer side of a photo kept in the model
 MEDIA_HEIGHT = 190
-STYLE = f"""
-#PartPopup {{ background: {theme.CARD}; border: 1px solid #8FA3BD; border-radius: 12px; }}
-#PopupTitle {{ font-size: 15px; font-weight: 700; color: {theme.NAVY_DEEP}; }}
+def _style() -> str:
+    return f"""
+#PartPopup {{ background: {theme.CARD}; border: 1px solid {theme.c('#8FA3BD')}; border-radius: 12px; }}
+#PopupTitle {{ font-size: 15px; font-weight: 700; color: {theme.TITLE_DEEP}; }}
 #PopupSub {{ color: {theme.MUTED}; }}
-#PopupGrip {{ color: #9FB0C6; font-size: 15px; font-weight: 700; padding: 2px 2px 0 0; }}
+#PopupGrip {{ color: {theme.c('#9FB0C6')}; font-size: 15px; font-weight: 700; padding: 2px 2px 0 0; }}
 #PopupKey {{ color: {theme.MUTED}; }}
-#PopupMedia {{ background: #EEF2F7; border: 1px solid {theme.BORDER}; border-radius: 8px; }}
-#PopupWarn {{ color: #B4411B; font-weight: 600; }}
-#PopupHeld {{ background: #FFF6DE; border: 1px solid #F0D9A0; border-radius: 6px; padding: 5px 7px; }}
+#PopupMedia {{ background: {theme.c('#EEF2F7')}; border: 1px solid {theme.BORDER}; border-radius: 8px; }}
+#PopupWarn {{ color: {theme.c('#B4411B')}; font-weight: 600; }}
+#PopupHeld {{ background: {theme.c('#FFF6DE')}; border: 1px solid {theme.c('#F0D9A0')}; border-radius: 6px; padding: 5px 7px; }}
 QPushButton#PopupClose {{ border: none; font-size: 18px; color: {theme.MUTED}; padding: 0; }}
-QPushButton#PopupClose:hover {{ color: {theme.NAVY_DEEP}; background: #E6EBF2; border-radius: 16px; }}
+QPushButton#PopupClose:hover {{ color: {theme.TITLE_DEEP}; background: {theme.c('#E6EBF2')}; border-radius: 16px; }}
 QPushButton#PopupTab {{ padding: 3px 12px; border-radius: 6px; }}
 QPushButton#PopupTab:checked {{ background: {theme.NAVY}; color: white; border-color: {theme.NAVY}; }}
 """
+
 
 
 def encode_photo(path: str) -> str:
@@ -109,7 +111,7 @@ class PartPopup(QFrame):
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setObjectName("PartPopup")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_style())
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.part_id = ""

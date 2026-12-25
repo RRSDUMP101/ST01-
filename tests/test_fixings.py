@@ -395,3 +395,24 @@ def test_a_picture_of_the_view_and_its_file(app, tab, tmp_path):
     assert _until(app, lambda: window.bar.isHidden()) and window._point in {p.id for p in fixings.fixings(tab.model)}
     tab.set_model(_hinged())  # another model: the window of the old one closes
     assert tab.studio is None
+
+
+def test_the_m12_bolts_are_as_long_as_rrs_uses_them():
+    """35 mm as a rule, 50 mm on Ford's rearmost mounts; what a person decided stays; a model that was kept takes them over."""
+    job = im.InstallJob(product="dump_body")
+    job.apply_product()
+    model = _model(*(_part(n, f"ขาเต้า {n}", "ขายึดแชสซี", 5, _plate((x, 400, 300), "z", 5.0, 6.5)) for n, x in ((1, 400), (2, 1200), (3, 2600))))
+    assert fixings.find(model, job) == 3
+    points = sorted(fixings.fixings(model), key=lambda p: p.fix["at"][0])
+    assert [(p.fix["size"], p.fix["length"]) for p in points] == [("M12", 35), ("M12", 35), ("M12", 50)] and "M12×50" in points[2].name
+    assert "ตามที่ RRS ใช้" in points[0].fix["warn"] and "ตามที่ RRS ใช้" not in points[2].fix["warn"]
+    for p in points:  # as they were kept before
+        p.fix["length"] = 45
+        fixings.refresh(p)
+    points[1].fix["confirmed"] = True
+    model.steps[6].torque = "M14 เกรด 10.9: 150–200 Nm"
+    assert fixings.settle(model, job) == 2 and model.steps[6].torque == "M12 เกรด 10.9: 95–125 Nm"
+    assert [p.fix["length"] for p in points] == [35, 45, 50] and "M12×35" in points[0].name
+    assert fixings.settle(model, job) == 0
+    fixings.find(model, job)
+    assert sorted(p.fix["length"] for p in fixings.fixings(model)) == [35, 45, 50]

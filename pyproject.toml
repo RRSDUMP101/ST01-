@@ -31,7 +31,7 @@ partlist-studio = "partlist_studio.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-partlist_studio = ["resources/*.png", "resources/mobile/*", "resources/mobile/*/*", "resources/mobile/*/*/*"]
+partlist_studio = ["resources/*.png", "resources/photo_sharp*", "resources/mobile/*", "resources/mobile/*/*", "resources/mobile/*/*/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

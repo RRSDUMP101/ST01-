@@ -14,7 +14,7 @@ from ..core.models import (COLUMN_KEYS, COLUMN_LABELS, COMMON_THICKNESS, NUMERIC
 from ..core.smart_search import Matcher, matcher_for
 from ..core.stock import STOCK_KEYS, STOCK_LABELS, STOCK_NUMERIC, REQUIREMENT_HEADERS, RequirementLine, StockItem, \
     StockList, requirement_row
-from . import theme
+from . import photos, theme
 
 
 def _display(value) -> str:
@@ -48,20 +48,9 @@ def qty_tooltip(part: Part) -> str:
     return text
 
 
-_THUMBS: dict[str, QPixmap] = {}
-
-
 def thumbnail(path: str, size: int = 26) -> QPixmap | None:
-    """Small picture of a part (cached)."""
-    if not path:
-        return None
-    key = f"{path}@{size}"
-    if key not in _THUMBS:
-        pix = QPixmap(path)
-        _THUMBS[key] = pix.scaled(size * 2, size, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not pix.isNull() \
-            else QPixmap()
-    pix = _THUMBS[key]
-    return None if pix.isNull() else pix
+    """Small picture of a part (kept by photos.py)."""
+    return photos.pixmap(path, size * 2, size)
 
 
 class PartTableModel(QAbstractTableModel):
@@ -120,7 +109,7 @@ class PartTableModel(QAbstractTableModel):
         if role == Qt.DecorationRole and key == "name" and part.image:
             return thumbnail(part.image)
         if role == Qt.ToolTipRole and key == "name" and part.image:
-            return f"<b>{part.name}</b><br><img src='{part.image}' width='320'>"
+            return f"<b>{part.name}</b><br>{photos.tip(part.image, 320)}"
         if role == Qt.ForegroundRole and key == "status":
             return theme.status_color(value)
         if role == Qt.FontRole and key == "status":

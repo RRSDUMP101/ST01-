@@ -9,7 +9,7 @@ const queue = [];
 let busy = false;
 const pause = () => new Promise((r) => { setTimeout(r, 0); });
 const blobOf = (canvas) => new Promise((resolve, reject) => {
-  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('no picture'))), 'image/jpeg', 0.86);
+  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('no picture'))), 'image/jpeg', 0.92);
 });
 
 async function take(stage, { model, look, w, h, dark, samples }) {

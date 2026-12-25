@@ -13,7 +13,7 @@ const WAIT = 130; // ms without a change before adding starts
 const LENS = 1.5; // mm, opening of a phone camera
 
 // how this phone copes with drawing while the part is turned; learned once for all pictures
-const tempo = { quick: false, slow: 1, fixed: false };
+const tempo = { quick: false, slow: 1, fixed: false, top: 3 }; // top: pixels of the picture per pixel of the page
 
 export function seedOf(text) {
   let h = 2166136261;
@@ -117,7 +117,7 @@ export class Viewer {
 
   measure() {
     this.width = Math.max(1, this.host.clientWidth); this.height = Math.max(1, this.host.clientHeight);
-    if (!this.ratio) this.ratio = Math.min(2, window.devicePixelRatio || 1);
+    if (!this.ratio) this.ratio = Math.min(tempo.top, window.devicePixelRatio || 1);
     if (this.camera) this.camera.foot = this.withDims ? Math.min(0.2, 32 / this.height) : 0;
   }
 
@@ -205,6 +205,12 @@ export class Viewer {
     this.count = this.stage.add((shift, lens) => this.camera.place(this.stage.w, this.stage.h, {
       shift, lens: this.look === 'photo' ? [lens[0] * LENS, lens[1] * LENS] : [0, 0],
     }));
+    if (this.count === 4) this.fourth = performance.now(); // the first ones only wait in line
+    if (this.count === 12 && this.ratio > 2 && performance.now() - this.fourth > 8 * 50) { // too many pixels for this phone
+      tempo.top = 2; this.ratio = 2; this.count = -1;
+      this.raf = requestAnimationFrame(this.tick);
+      return;
+    }
     if (this.count >= Math.min(FIRST, this.samples)) { this.stage.show(); this.report('draft'); }
     if (this.count >= this.samples || (this.count >= LEAST && performance.now() - this.begun > this.longest)) { this.report('done'); return; }
     this.raf = requestAnimationFrame(this.tick);

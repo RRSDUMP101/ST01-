@@ -9,7 +9,8 @@ import { Icon } from './icons.js';
 import { Button, Empty, Seg } from './ui.js';
 import { loadModel, Model3D } from './sim3d.js';
 import { Part3D, PartImage } from './view3d.js';
-import { feedback, html, store, toast, uid, useEffect, useState } from './lib.js';
+import { CLEARED, openZoom } from './zoom.js';
+import { feedback, html, store, toast, uid, useEffect, useState, useStore } from './lib.js';
 
 // what the model is from and what was assumed
 function ModelFacts({ code, sim }) {
@@ -34,8 +35,13 @@ function NearPicture({ code, near, height }) {
   return html`<div class="near-pic">
     <button class="link" onClick=${() => setOpen(!open)}>ดูรูปจริงของชิ้นใกล้เคียง: ${near.code} ${near.name} (${near.why})</button>
     ${open ? html`<div class="near-box"><span class="near-not">ไม่ใช่รหัสนี้ · ${near.code}</span>
-      <${PartImage} code=${code} near height=${height} /><p class="muted small">${near.source}</p></div>` : null}
+      <${PartImage} code=${code} near height=${height} title=${near.code} note=${`ไม่ใช่รหัส ${code} · ${near.source}`} /><p class="muted small">${near.source}</p></div>` : null}
   </div>`;
+}
+
+function Bigger({ item, sim, look }) {
+  return html`<button class="zoom-chip" aria-label="ขยายเต็มจอ" onClick=${() => openZoom({ kind: 'model', code: item.code, version: sim.version, look, title: item.code })}>
+    <${Icon} name="search" size=${16} stroke=${2.4} /> ขยาย</button>`;
 }
 
 export function PartTabs({ item, height = 220, onChanged }) {
@@ -46,6 +52,9 @@ export function PartTabs({ item, height = 220, onChanged }) {
   const [picked, setPicked] = useState(null); // {code, tab}: the choice is of this part, the next one opens on its own
   const setTab = (name) => setPicked({ code: item.code, tab: name });
   const tab = picked && picked.code === item.code ? picked.tab : first;
+  const [clear, setClear] = useState('');
+  const zoomed = useStore((s) => s.zoom); // the model in the big view: the one here gives its place in the graphics to it
+  const big = !!(zoomed && zoomed.kind === 'model' && zoomed.code === item.code);
   const canChange = ((store.state.device || {}).role || '') !== 'viewer';
   const take = () => {
     const { code } = item;
@@ -69,14 +78,16 @@ export function PartTabs({ item, height = 220, onChanged }) {
     ${tab === '2d' ? (item.has_outline ? html`<${Part3D} code=${item.outline_code || item.code} height=${height} flat />`
       : html`<${Empty} icon="cube" title="ไม่มีแบบ 2D ของชิ้นนี้" text="ยังไม่ได้นำเข้ารูปคลี่จากแบบ DWG / DXF ของรหัสนี้" />`)
     : tab === '3d' ? (sim ? html`<div class="sim-tab">
-        <${Model3D} code=${item.code} version=${sim.version} height=${height} look="model" />
+        <div class="sim-photo">${big ? html`<div class="view3d" style=${`height:${height}px`}></div>` : html`<${Model3D} code=${item.code} version=${sim.version} height=${height} look="model" />`}
+          <${Bigger} item=${item} sim=${sim} look="model" /></div>
         <${ModelFacts} code=${item.code} sim=${sim} /></div>`
       : html`<${Empty} icon="cube" title="ยังสร้างโมเดล 3D ไม่ได้" text="ชื่อชิ้นงานไม่บอกรูปทรง และยังไม่มีแบบ DWG ของรหัสนี้" />`)
     : html`<div class="real-photo">
-        ${photo.has ? html`<${PartImage} code=${item.code} height=${height} version=${photo.version} />
-          <p class="muted small"><${Icon} name=${photo.kind === 'taken' ? 'camera' : 'layers'} size=${14} /> ${photo.source}</p>`
+        ${photo.has ? html`<${PartImage} code=${item.code} height=${height} version=${photo.version} note=${photo.source} onState=${setClear} />
+          <p class="muted small"><${Icon} name=${photo.kind === 'taken' ? 'camera' : 'layers'} size=${14} /> ${[photo.source, CLEARED[clear]].filter(Boolean).join(' · ')}</p>`
         : sim ? html`<div class="sim-photo">
-            <${Model3D} code=${item.code} version=${sim.version} height=${Math.round(height * 1.15)} look="photo" />
+            ${big ? html`<div class="view3d" style=${`height:${Math.round(height * 1.15)}px`}></div>` : html`<${Model3D} code=${item.code} version=${sim.version} height=${Math.round(height * 1.15)} look="photo" />`}
+            <${Bigger} item=${item} sim=${sim} look="photo" />
             <span class="sim-label">ภาพจำลองเสมือนจริง – ไม่ใช่รูปถ่าย</span></div>
           <p class="muted small">ยังไม่มีรูปจริงของรหัสนี้${photo.note ? ` (${photo.note})` : ''} – ถ่ายรูปจริงแล้วรูปนั้นจะแสดงแทนภาพจำลอง</p>`
         : html`<${Empty} icon="camera" title="ไม่มีรูปจริง"

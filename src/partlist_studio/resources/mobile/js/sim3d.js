@@ -67,7 +67,7 @@ export function ModelStill({ code, height = 72, width = 0, look = 'photo', versi
     const make = async () => {
       const [m, { pictureOf }] = await Promise.all([model || loadModel(code, version), import('./sim/still.js')]);
       if (!live) return;
-      const k = Math.min(2, window.devicePixelRatio || 1);
+      const k = Math.min(3, window.devicePixelRatio || 1);
       const u = await pictureOf(m, { look, w: Math.round(w * k), h: Math.round(height * k), version, dark: matchMedia('(prefers-color-scheme: dark)').matches });
       if (live) setUrl(u);
     };

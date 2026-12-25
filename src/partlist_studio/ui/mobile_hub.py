@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal, Slot
 
 from ..core import tunnel as tunnels
 from ..core.mobile import MobileService
 from ..core.mobile_server import Busy, MobileServer
+from . import photos
 from .state import AppState
+
+
+CLEAR_AFTER = 40_000  # ms
 
 
 class MainThreadExecutor(QObject):
@@ -81,6 +85,14 @@ class MobileHub(QObject):
         self._warming.setInterval(120)
         self._warming.timeout.connect(self._warm)
         state.models_changed.connect(self._warm_soon)
+        photos.use(self.service.sharp)
+        self._clearing = QTimer(self)  # the real pictures are made clearer when the program has been open for a while
+        self._clearing.setSingleShot(True)
+        self._clearing.setInterval(CLEAR_AFTER)
+        self._clearing.timeout.connect(self._clear_all)
+        state.models_changed.connect(self._clearing.start)
+        self._clearing.start()
+        QCoreApplication.instance().aboutToQuit.connect(self.service.sharp.stop)
 
     @Slot()
     def _pc_changed(self) -> None:
@@ -95,6 +107,11 @@ class MobileHub(QObject):
     def _warm(self) -> None:
         if not self.running or self.service.warm_pictures():
             self._warming.stop()
+
+    @Slot()
+    def _clear_all(self) -> None:
+        threading.Thread(target=self.service.sharp.tidy, daemon=True, name="photo-tidy").start()
+        self.service.sharp.ask_all(self.service.real_pictures())
 
     def _on_event(self, kind: str, payload) -> None:
         self.event.emit(kind, payload)

@@ -37,6 +37,7 @@ SHEET_KIND_LABELS = {
     SHEET_UNKNOWN: "ไม่รู้จัก",
 }
 
+MAX_PICTURE = 1600  # pixels of the long side of a picture that is kept from a workbook
 BOM_HEADER = ["ลำดับ", "รหัส", "รายการ", "ภาพประกอบ", "ขนาด", "จำนวนที่ใช้", "หมายเหตุ"]
 
 
@@ -230,7 +231,7 @@ def _rels(z: zipfile.ZipFile, part: str) -> dict[str, str]:
     return out
 
 
-def extract_images(path: str | Path, out_dir: str | Path, max_px: int = 640) -> dict[str, dict[int, str]]:
+def extract_images(path: str | Path, out_dir: str | Path, max_px: int = MAX_PICTURE) -> dict[str, dict[int, str]]:
     """{sheet name: {row index (0-based): saved picture}} for pictures anchored in cells."""
     path, out_dir = Path(path), Path(out_dir)
     result: dict[str, dict[int, str]] = {}
@@ -261,18 +262,23 @@ def extract_images(path: str | Path, out_dir: str | Path, max_px: int = 640) -> 
 
 
 def _save_picture(data: bytes, dest: Path, max_px: int) -> Path:
-    """Saves a reduced JPEG copy (the workbook keeps full-size photos). Returns the file written."""
+    """The picture as it is in the workbook; a JPEG made smaller when it is bigger than a screen needs. Returns the file written."""
     try:
         from io import BytesIO
 
         from PIL import Image
 
-        img = Image.open(BytesIO(data))
-        img.thumbnail((max_px, max_px))
-        if img.mode not in ("RGB", "L"):
-            img = img.convert("RGB")
+        from .photo_sharp import upright
+
         jpg = dest.with_suffix(".jpg")
-        img.save(jpg, "JPEG", quality=85)
+        with Image.open(BytesIO(data)) as img:
+            as_it_is = img.format == "JPEG" and max(img.size) <= max_px and img.mode in ("RGB", "L") and img.getexif().get(274, 1) == 1
+        if as_it_is:  # saving it again would only make it worse
+            jpg.write_bytes(data)
+        else:
+            img = upright(data)
+            img.thumbnail((max_px, max_px), Image.LANCZOS)
+            img.save(jpg, "JPEG", quality=88)
         return jpg
     except Exception:  # noqa: BLE001 - keep the original bytes if Pillow cannot read it
         dest.write_bytes(data)

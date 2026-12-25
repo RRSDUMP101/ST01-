@@ -2,6 +2,7 @@
 import { api, auth, startEvents } from './api.js';
 import { Coach } from './assistant.js';
 import { CameraHost } from './camera.js';
+import { ZoomHost } from './zoom.js';
 import { Icon } from './icons.js';
 import { CountScreen } from './screens/count.js';
 import { BoardListScreen, BoardScreen } from './screens/board.js';
@@ -77,7 +78,7 @@ function App() {
   return html`<div class=${cls('app', full && 'app-full')}>
     ${!full ? html`<${TabBar} current=${tab} />` : null}
     <main class="content">${screenFor(route)}</main>
-    <${SheetHost} /><${Coach} /><${CameraHost} /><${VoiceHost} /><${ToastHost} />
+    <${SheetHost} /><${Coach} /><${ZoomHost} /><${CameraHost} /><${VoiceHost} /><${ToastHost} />
   </div>`;
 }
 

@@ -170,6 +170,8 @@ class MainWindow(QMainWindow):
         self.pages["drawings"] = DrawingsPage(self.state, self.actions)
         self.pages["parts"] = PartListPage(self.state, self.actions)
         self.pages["models"] = ModelsPage(self.state, self.actions)
+        self.pages["models"].sharp = self.mobile_hub.service.sharp
+        self.pages["models"].pictures_changed.connect(lambda: self.mobile_hub.service.bump("photo"))
         self.pages["production"] = ProductionPage(self.state, self.actions)
         self.pages["nesting"] = NestingPage(self.state, self.actions)
         self.pages["stock"] = StockPage(self.state, self.actions)

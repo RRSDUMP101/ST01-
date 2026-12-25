@@ -2,6 +2,7 @@
 
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -322,6 +323,106 @@ def test_zooming_a_picture(window, app, tmp_path, monkeypatch):
     assert view.zoom == 12  # another size of the window: as close as before
     QTest.keyClick(dlg, Qt.Key_Escape)
     assert not dlg.isVisible()
+
+
+def _plate(path, wide, high):
+    """A small real picture: a plate with holes on a floor."""
+    from PIL import Image, ImageDraw
+
+    im = Image.effect_noise((wide * 4, high * 4), 24).convert("RGB")
+    d = ImageDraw.Draw(im)
+    d.polygon([(wide * .8, high * 1.4), (wide * 3.2, high), (wide * 3.3, high * 2.6), (wide * .7, high * 2.8)], fill=(60, 66, 74))
+    for i in range(4):
+        x = wide * (1.1 + .55 * i)
+        d.ellipse((x, high * 1.8, x + wide * .16, high * 1.8 + wide * .16), fill=(15, 15, 18), outline=(170, 175, 180), width=2)
+    im.resize((wide, high), Image.LANCZOS).save(path, "JPEG", quality=80)
+    return str(path)
+
+
+def test_a_small_real_picture_is_made_clearer_and_the_first_is_a_button_away(window, app, tmp_path, monkeypatch):
+    page, small = _cards(window, app, "RRS-T-022-L-84")
+    path = _plate(tmp_path / "small.jpg", 240, 180)
+    before = Path(path).read_bytes()
+    monkeypatch.setattr(window.mobile_hub.service, "photo",
+                        lambda code, name: {"path": path, "kind": "standard", "source": "Part List มาตรฐาน", "note": ""})
+    page.pictures.forget()
+    item = _item(window, "RRS-T-022-L-84")
+    assert page.pictures.info(item)["clear"] == "wait" and page.pictures.info(item)["path"] == path  # shown at once as it is
+    dlg = page.panel.enlarge()
+    assert "กำลังปรับรูปให้คมชัด" in dlg.note.text() and dlg.first_btn.isHidden() and dlg.view.item.pixmap().width() == 240
+    dlg.view.zoom_to(2)
+    assert _wait(app, lambda: page.pictures.info(item)["clear"] == "made")
+    assert _wait(app, lambda: dlg.view.item.pixmap().width() == 960) and dlg.view.zoom == 2  # the clearer one, just as close
+    assert "ปรับให้คมชัดโดยโปรแกรม" in dlg.note.text() and "จำลอง" not in dlg.note.text() and dlg.first_btn.isVisible()
+    dlg.first_btn.click()
+    assert dlg.view.item.pixmap().width() == 240 and dlg.view.zoom == 2
+    dlg.first_btn.click()
+    assert dlg.view.item.pixmap().width() == 960
+    dlg.reject()
+    small.repaint()
+    assert _wait(app, lambda: (small.repaint(), "ปรับให้คมชัด" in page.panel.note.text())[1]) and page.pictures.info(item)["path"] != path
+    assert Path(path).read_bytes() == before  # the photo itself is never changed
+
+
+def test_bigger_pictures_from_the_first_workbook(window, app, tmp_path, monkeypatch):
+    import zipfile
+
+    from PIL import Image
+
+    from partlist_studio.core import company_files as models_file
+    from partlist_studio.ui import photos
+    from partlist_studio.ui.pages import models
+
+    page, state, service = window.pages["models"], window.state, window.mobile_hub.service
+    big = tmp_path / "big.jpg"
+    _plate(big, 1200, 900)
+    row = models_file.ModelRow(item_no="1", raw_code="RRS-A-901", codes=["RRS-A-901"], name="แผ่นเจาะรู", qty_text="2", qty=2)
+    state.set_models([models_file.ModelBOM("แบบทดลอง", rows=[row])])
+    row.image = str(tmp_path / "row.jpg")
+    im = Image.open(big)
+    im.thumbnail((260, 260), Image.LANCZOS)
+    im.save(row.image, "JPEG", quality=75)
+    page.list.setCurrentRow(0)
+    page._show(0)
+    with zipfile.ZipFile(tmp_path / "first.xlsx", "w") as z:
+        z.write(big, "xl/media/image7.jpeg")
+    said = []
+    monkeypatch.setattr(models.QMessageBox, "information", lambda _w, _t, text: said.append(text))
+    before = service.version
+    page.take_originals([str(tmp_path / "first.xlsx")])
+    assert _wait(app, lambda: said) and "ได้รูปขนาดใหญ่ 1 รูป" in said[0]
+    assert service.version > before and service._kinds[-1][1] == "photo"  # the phones fetch it again
+    assert Image.open(photos.best(row.image)).size == (1200, 900)
+    assert page.table.item(0, 0).toolTip().startswith("<img src='data:image/png")  # bigger when it is pointed at
+    said.clear()
+    page.take_originals([str(tmp_path / "first.xlsx")])
+    assert _wait(app, lambda: said) and "ได้รูปใหญ่ไว้แล้ว 1 รูป" in said[0]
+
+
+def test_the_second_line_of_a_name_is_not_cut(app):
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QFont, QImage, QPainter
+
+    from partlist_studio.ui.stock_cards import CardDelegate
+
+    def ink(text, wide, high, lines=1):
+        image = QImage(260, 160, QImage.Format_Grayscale8)
+        image.fill(255)
+        p = QPainter(image)
+        font = QFont()
+        font.setPointSize(10)
+        p.setFont(font)
+        CardDelegate._name(p, text, font, QRectF(5, 20, wide, high))
+        p.end()
+        return sum(255 - v for v in bytes(image.constBits()))
+
+    one, two = "หน้าโปรคอกสูง", "ปู่ญู่ฎุ84"
+    alone = ink(one, 250, 60) + ink(two, 250, 60)
+    both = ink(f"{one} {two}", 110, 60)  # wraps between the words
+    assert abs(both - alone) < .02 * alone
+    assert ink("", 110, 60) == 0
+    much = ink("เสาหน้า " * 30, 110, 60)  # more than two lines: … at the end
+    assert 0 < much < 3 * ink("เสาหน้า " * 2, 250, 60)
 
 
 def test_a_double_click_on_a_card_opens_its_picture(window, app):

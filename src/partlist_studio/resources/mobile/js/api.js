@@ -98,13 +98,16 @@ export const api = {
     for (const key of this.blobs.keys()) if (key.startsWith('image?')) this.blobs.delete(key);
     store.set({ photosAt: Date.now() });
   },
-  async blobUrl(path) {
-    if (this.blobs.has(path)) return this.blobs.get(path);
-    const res = await fetch(`api/${path}`, { headers: { Authorization: `Bearer ${auth.token}` } });
+  // a real picture of a part: {url, state}; state is what the PC says it is (core/photo_sharp.py): 'wait' = its clearer copy is being
+  // made - fine asks for that one and comes back when it is there
+  async picture(params, fine = false, signal = undefined) {
+    const key = `image?${new URLSearchParams(params)}`;
+    if (this.blobs.has(key)) return this.blobs.get(key);
+    const res = await fetch(`api/${key}${fine ? '&fine=1' : ''}`, { headers: { Authorization: `Bearer ${auth.token}` }, signal });
     if (!res.ok) throw new ApiError(res.status, 'ไม่มีรูป');
-    const url = URL.createObjectURL(await res.blob());
-    this.blobs.set(path, url);
-    return url;
+    const pic = { url: URL.createObjectURL(await res.blob()), state: res.headers.get('X-Picture') || '' };
+    if (pic.state !== 'wait') this.blobs.set(key, pic);
+    return pic;
   },
 };
 

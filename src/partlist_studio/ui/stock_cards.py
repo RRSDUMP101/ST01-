@@ -2,7 +2,9 @@
 cards the item chosen, big, with เบิก / รับ / นับ / ขอซื้อ. No prices.
 
 The pictures are those of the phones (MobileService.photo): taken on the shop floor, else of the standard Part Lists; when
-there is none, the simulated picture (core/still.py), marked as such. Nothing of it is looked up while painting: what the
+there is none, the simulated picture (core/still.py), marked as such. A real picture that is small or blurred is shown in its
+clearer copy (core/photo_sharp.py), the picture as it was taken until that is made. Everything is made as big as it is drawn, in
+the pixels of the screen (photos.py). Nothing of it is looked up while painting: what the
 screen asks for is fetched a few at a time between two events, the simulated pictures are drawn in threads - first those on the
 screen, then those that come next. A click on the big one opens it as big as the window (picture_viewer.py)."""
 
@@ -11,15 +13,17 @@ from __future__ import annotations
 import logging
 import threading
 from collections import OrderedDict, deque
+from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QTextOption
+from PySide6.QtCore import QObject, QPointF, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QTextLayout, QTextOption
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QGridLayout, QLabel, QListView, QScrollArea, QStyle,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from ..core import still, still_room
+from ..core.photo_sharp import FULL, MADE, WAIT
 from ..core.stock import _key
-from . import theme
+from . import photos, theme
 from .picture_viewer import PictureDialog
 from .table_models import StockTableModel
 from .widgets import FlowLayout, button, run_quiet
@@ -28,7 +32,9 @@ log = logging.getLogger(__name__)
 SIM = "sim"  # kind of a simulated picture, beside those of MobileService.photo: taken, standard
 SIM_TEXT = "ภาพเสมือนจริง"
 SIM_NOTE = "ภาพจำลองเสมือนจริง – ไม่ใช่รูปถ่าย"
-KEEP_FILES, KEEP_BIG = 4000, 80
+KEEP_FILES, KEEP_BIG = 4000, 240
+CLEARED = {MADE: "ปรับให้คมชัดโดยโปรแกรม", FULL: "รูปขนาดเต็มจากไฟล์ต้นฉบับ"}
+STAY = 700  # ms an item is looked at before its simulated picture is drawn finer for the panel
 PREPARE = 15_000  # ms after the start: the steel and the floor of the simulated pictures, when this computer has not made them yet
 NARROW, WIDE = 1.34, 2.4  # a simulated picture fills boxes of these shapes (width / height): the part is in the middle of it
 
@@ -51,6 +57,14 @@ def _draw_big(path, model):
     return big
 
 
+def _when(path: str) -> int:
+    """When a picture was written: another one may take its place under the same name."""
+    try:
+        return Path(path).stat().st_mtime_ns if path else 0
+    except OSError:
+        return 0
+
+
 def _low(fn, *args):
     """fn in this thread, after everything else the computer has to do."""
     thread = QThread.currentThread()
@@ -64,12 +78,15 @@ def _low(fn, *args):
 
 class Pictures(QObject):
     ready = Signal()
+    cleared = Signal(str)  # this real picture was looked at: its clearer copy is there, or it needs none
     _made = Signal(str, str, bool)  # from the threads: this one is drawn (or cannot be)
+    _sharp = Signal(str)
 
     def __init__(self, service, parent=None):
         super().__init__(parent)
         self.service = service
         self._known: dict[str, dict] = {}  # key → {path, kind, note}
+        self._shown: OrderedDict[str, tuple] = OrderedDict()  # key → (first path, picture): until the one of another size is there
         self._pix: OrderedDict[tuple, QPixmap | None] = OrderedDict()
         self._want: OrderedDict[tuple, object] = OrderedDict()  # (key, w, h) → item, the last asked for first
         self._to_draw: OrderedDict[str, tuple] = OrderedDict()  # key → (path, model), the last asked for first
@@ -78,6 +95,13 @@ class Pictures(QObject):
         self._threads = 0
         self._now: set[str] = set()  # being drawn
         self._made.connect(self._drawn)
+        self._sharp.connect(self._clearer)
+        service.sharp.listeners.append(self._sharp.emit)
+        self._finer: tuple | None = None  # (key, item) to be drawn finer
+        self._stay = QTimer(self)
+        self._stay.setSingleShot(True)
+        self._stay.setInterval(STAY)
+        self._stay.timeout.connect(self._draw_finer)
         self._closing = False
         still_room.keep_in(service.data_dir / "stills" / "room")
         QTimer.singleShot(PREPARE, self, self.prepare)
@@ -109,13 +133,19 @@ class Pictures(QObject):
         with self._lock:
             self._to_draw.clear()
 
-    def info(self, item) -> dict:
-        """{path, kind: taken / standard / sim / '', note, waiting: being drawn}"""
+    def info(self, item, soon: bool = True) -> dict:
+        """{path, kind: taken / standard / sim / '', note, waiting: being drawn; first: a real picture as it was taken, clear: what
+        `path` is (photo_sharp)}; soon: somebody looks at it now."""
         key = self.key(item)
         if key not in self._known:
             found = self.service.photo(item.code, item.name) if item.code else {"path": "", "kind": "", "source": "", "note": ""}
-            known = {"path": found["path"], "kind": found["kind"], "note": found["source"] or found["note"], "waiting": False}
-            if not known["path"]:
+            known = {"path": found["path"], "kind": found["kind"], "note": found["source"] or found["note"], "waiting": False,
+                     "first": found["path"], "clear": "", "asked": soon}
+            if known["path"]:
+                known["path"], known["clear"] = self.service.sharp.best(known["first"])
+                if known["clear"] == WAIT:
+                    self.service.sharp.ask(known["first"], soon)
+            else:
                 found = self.service.still(item)
                 if found is not None:
                     path, model = found
@@ -123,18 +153,22 @@ class Pictures(QObject):
                     if known["waiting"]:
                         with self._lock:
                             self._to_draw[key] = found
+            known["when"] = _when(known["first"])
             self._known[key] = known
         return self._known[key]
 
-    def get(self, item, size: QSize) -> tuple[QPixmap | None, dict | None]:
-        """(picture, info); (None, None) = asked for just now, (None, info) with `waiting` = being drawn: `ready` tells when to
-        paint again."""
+    def get(self, item, size: QSize, fine: bool = False) -> tuple[QPixmap | None, dict | None]:
+        """(picture, info), size in pixels of the screen; (None, None) = asked for just now, (None, info) with `waiting` = being
+        drawn: `ready` tells when to paint again. fine: a simulated picture may be drawn once more for it."""
         key = self.key(item)
         known = self._known.get(key)
         if known is not None and not known["waiting"]:
-            at = (known["path"], size.width(), size.height())
             if not known["path"]:
                 return None, known
+            if known["clear"] == WAIT and not known["asked"]:  # was only to come next, now it is on the screen
+                known["asked"] = True
+                self.service.sharp.ask(known["first"])
+            at = (self._source(known, item, size, fine), known["when"], size.width(), size.height())
             if at in self._pix:
                 self._pix.move_to_end(at)
                 return self._pix[at], known
@@ -148,7 +182,41 @@ class Pictures(QObject):
             with self._lock:  # on the screen: before those that are not any more
                 if key in self._to_draw:
                     self._to_draw.move_to_end(key)
-        return None, known
+        before = self._shown.get(key) if known is not None and not known["waiting"] else None
+        return (before[1] if before is not None and before[0] == (known["kind"], known["first"]) else None), known
+
+    def _source(self, known: dict, item, size: QSize, fine: bool) -> str:
+        """The file for this size: a simulated picture has a fine one as well, for the big window."""
+        if known["kind"] != SIM or size.height() <= still.SIZE[1]:
+            return known["path"]
+        big = _big_of(Path(known["path"]))
+        if "big" not in known:
+            known["big"] = big.is_file()
+        if known["big"]:
+            return str(big)
+        if fine and size.height() > 1.25 * still.SIZE[1] and (self._finer is None or self._finer[0] != self.key(item)):
+            self._finer = (self.key(item), item)
+            self._stay.start()
+        return known["path"]
+
+    def _draw_finer(self) -> None:
+        key, item = self._finer
+        found = self.service.still(item)
+
+        def done(_path) -> None:
+            if (known := self._known.get(key)) is not None and known["path"] == str(found[0]):
+                known["big"] = True
+                self.ready.emit()
+
+        if found is not None and not self._closing:
+            run_quiet(_low, done, lambda _why: None, _draw_big, *found)
+
+    def _clearer(self, first: str) -> None:
+        for known in self._known.values():
+            if known["first"] == first and first:
+                known["path"], known["clear"] = self.service.sharp.best(first)
+        self.cleared.emit(first)
+        self.ready.emit()
 
     def prepare(self) -> None:
         """Once on each computer: what every simulated picture needs, before somebody opens the cards."""
@@ -172,27 +240,30 @@ class Pictures(QObject):
                 continue
             done = True
             if known["path"]:
-                self._load(known, QSize(w, h))
+                self._load(key, known, item, QSize(w, h))
         for at, item in waiting:
             self._want[at] = item
         if done:
             self.ready.emit()
         elif self._later and len(self._to_draw) < 2:
-            self.info(self._later.popleft())
+            self.info(self._later.popleft(), soon=False)
             done = True
         self._draw()
         if not done or (not self._want and not self._later):
             self._timer.stop()  # goes on when a picture is drawn, or something is asked for
 
-    def _load(self, known: dict, size: QSize) -> None:
-        reader = QImageReader(known["path"])
-        reader.setAutoTransform(True)
-        full = reader.size()
-        if full.isValid():
-            box = cover(full, size) if known["kind"] == SIM else full.scaled(size, Qt.KeepAspectRatio)
-            reader.setScaledSize(box)
-        image = reader.read()
-        self._pix[(known["path"], size.width(), size.height())] = None if image.isNull() else QPixmap.fromImage(image)
+    def _load(self, key: str, known: dict, item, size: QSize) -> None:
+        def filled(w: int, h: int) -> tuple[int, int]:
+            box = cover(QSize(w, h), size)
+            return box.width(), box.height()
+
+        path = self._source(known, item, size, False)
+        image = photos.load(path, filled if known["kind"] == SIM else photos.inside(size.width(), size.height(), 99))
+        pix = self._pix[(path, known["when"], size.width(), size.height())] = None if image is None else QPixmap.fromImage(image)
+        self._shown[key] = ((known["kind"], known["first"]), pix)
+        self._shown.move_to_end(key)
+        while len(self._shown) > 60:
+            self._shown.popitem(last=False)
         while len(self._pix) > 400:
             self._pix.popitem(last=False)
 
@@ -244,21 +315,17 @@ class Pictures(QObject):
         if not known["path"]:
             return None
         dlg = PictureDialog("  ·  ".join(x for x in (item.code, item.name) if x), known["note"], parent)
+        if known["kind"] != SIM:
+            self._open_real(dlg, known["first"], known["note"])
+            dlg.open()
+            return dlg
         dlg.setAttribute(Qt.WA_DeleteOnClose)
         there = {"open": True}
         dlg.destroyed.connect(lambda *_: there.update(open=False))
 
         def show(path) -> None:
-            if not there["open"]:
-                return
-            reader = QImageReader(str(path))
-            reader.setAutoTransform(True)
-            image = reader.read()
-            if image.isNull():
-                dlg.view.message = "เปิดไฟล์รูปนี้ไม่ได้"
-                dlg.view.viewport().update()
-            else:
-                dlg.view.set_picture(QPixmap.fromImage(image))
+            if there["open"]:
+                dlg.view.set_file(str(path))
 
         def finer(path) -> None:
             show(path)
@@ -269,7 +336,7 @@ class Pictures(QObject):
             if there["open"]:
                 dlg.set_note(known["note"])
 
-        found = self.service.still(item) if known["kind"] == SIM else None
+        found = self.service.still(item)
         if found is None:
             show(known["path"])
         elif _big_of(found[0]).is_file():
@@ -281,6 +348,24 @@ class Pictures(QObject):
             run_quiet(_draw_big, finer, failed, *found)
         dlg.open()
         return dlg
+
+    def _open_real(self, dlg: PictureDialog, first: str, note: str) -> None:
+        """A real picture in the big window: the clearest there is, the clearer copy as soon as it is made; the picture as it was
+        taken is one button away."""
+        sharp = self.service.sharp
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+
+        def show(path: str) -> None:
+            if path != first:
+                return
+            shown, state = sharp.best(first)
+            dlg.set_real(first, shown)
+            dlg.set_note(" · ".join(x for x in (note, CLEARED.get(state, "")) if x), "กำลังปรับรูปให้คมชัด…" if state == WAIT else "")
+
+        self.cleared.connect(show)
+        dlg.finished.connect(lambda _r: self.cleared.disconnect(show))
+        show(first)
+        sharp.ask(first)
 
     def tidy(self) -> None:
         """The pictures of drawings that were changed since, and those drawn another way, are left over: the oldest go."""
@@ -315,11 +400,16 @@ def draw_picture(p: QPainter, rect: QRect, pix: QPixmap | None, info: dict | Non
     p.setClipPath(_rounded(QRectF(rect), radius))
     p.fillRect(rect, QColor(*still.FLOOR_TONE) if sim and pix is not None else QColor("#EEF2F7"))
     if pix is not None:
-        size = pix.size()
-        size = cover(size, rect.size()) if sim else size.scaled(rect.size(), Qt.KeepAspectRatio)
+        size = cover(pix.size(), rect.size()) if sim else pix.size().scaled(rect.size(), Qt.KeepAspectRatio)
+        ratio = p.deviceTransform().m11()
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        p.drawPixmap(QRect(rect.x() + (rect.width() - size.width()) // 2, rect.y() + (rect.height() - size.height()) // 2,
-                           size.width(), size.height()), pix)
+        if abs(pix.width() - size.width() * ratio) < 3 and abs(pix.height() - size.height() * ratio) < 3:  # made for this box
+            pix.setDevicePixelRatio(ratio)
+            photos.draw_exact(p, rect.x() + (rect.width() - pix.width() / ratio) / 2,
+                              rect.y() + (rect.height() - pix.height() / ratio) / 2, pix)
+        else:  # for another one: until the right one is there
+            p.drawPixmap(QRect(rect.x() + (rect.width() - size.width()) // 2, rect.y() + (rect.height() - size.height()) // 2,
+                               size.width(), size.height()), pix)
     else:
         p.setPen(QColor(theme.MUTED))
         p.drawText(rect, Qt.AlignCenter | Qt.TextWordWrap, "กำลังเปิดรูป…" if info is None else "กำลังสร้างภาพ…" if info["waiting"] else "ยังไม่มีรูป")
@@ -388,15 +478,12 @@ class CardDelegate(QStyledItemDelegate):
         y += line + 1
         p.setFont(base)
         p.setPen(QColor(theme.TEXT))
-        two = QTextOption(Qt.AlignLeft | Qt.AlignTop)  # two lines of the name
-        two.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
-        p.drawText(QRectF(inner.x(), y, inner.width(), 2 * QFontMetrics(base).height() + 2),
-                   QFontMetrics(base).elidedText(item.name, Qt.ElideRight, round(inner.width() * 1.8)), two)
         # the last line: what is free (big), and where it lies
         big = QFont(base)
         big.setPointSizeF(base.pointSizeF() + 5)
         big.setBold(True)
         foot = QRect(inner.x(), inner.bottom() - QFontMetrics(big).height() + 2, inner.width(), QFontMetrics(big).height())
+        self._name(p, item.name, base, QRectF(inner.x(), y, inner.width(), foot.top() - y))
         text = f"{n['free']:,g}" if abs(n["free"]) < 1e6 else f"{n['free']:.0f}"
         p.setFont(big)
         p.setPen(QColor("#C23030" if n["free"] < 0 else theme.TEXT))
@@ -412,6 +499,30 @@ class CardDelegate(QStyledItemDelegate):
             p.drawText(foot.adjusted(x, 0, 0, -2), Qt.AlignRight | Qt.AlignBottom,
                        QFontMetrics(small).elidedText(n["place"], Qt.ElideMiddle, foot.width() - x))
         p.restore()
+
+    @staticmethod
+    def _name(p, text: str, font: QFont, room: QRectF) -> None:
+        """The name in two lines. Thai letters often come from another font than the one that is set, with higher lines than it says:
+        the lines are as high as they are, or as the room lets them - never cut."""
+        layout = QTextLayout(text, font)
+        option = QTextOption(Qt.AlignLeft)
+        option.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        first = layout.createLine()
+        if not first.isValid():
+            return
+        first.setLineWidth(room.width())
+        layout.endLayout()
+        layout.draw(p, room.topLeft())
+        rest = text[first.textStart() + first.textLength():].strip()
+        if rest:
+            down = min(first.height(), room.height() / 2)
+            second = QTextLayout(QFontMetrics(font).elidedText(rest, Qt.ElideRight, int(room.width())), font)
+            second.beginLayout()
+            second.createLine().setLineWidth(room.width() + 50)
+            second.endLayout()
+            second.draw(p, room.topLeft() + QPointF(0, down))
 
     @staticmethod
     def _badge(p, box: QRect, status: str) -> None:
@@ -515,7 +626,7 @@ class _Picture(QWidget):
         pix = None
         if self.item is not None:
             ratio = self.devicePixelRatioF()
-            pix, info = self.pictures.get(self.item, QSize(round(self.width() * ratio), round(self.height() * ratio)))
+            pix, info = self.pictures.get(self.item, QSize(round(self.width() * ratio), round(self.height() * ratio)), fine=True)
             draw_picture(p, self.rect(), pix, info, 10)
         self._set_there(pix is not None)
         if pix is not None:
@@ -671,4 +782,9 @@ class ItemPanel(QScrollArea):
         if self.item is None:
             return
         known = self.pictures._known.get(self.pictures.key(self.item))
-        self.note.setText("" if known is None else known["note"] or ("" if known["path"] else "ยังไม่มีรูป – ถ่ายรูปจริงได้จากมือถือ"))
+        if known is None:
+            self.note.setText("")
+        else:
+            doing = "กำลังปรับรูปให้คมชัด…" if known["clear"] == WAIT else CLEARED.get(known["clear"], "")
+            self.note.setText(" · ".join(x for x in (known["note"], doing) if x) or
+                              ("" if known["path"] else "ยังไม่มีรูป – ถ่ายรูปจริงได้จากมือถือ"))

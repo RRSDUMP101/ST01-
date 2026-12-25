@@ -3,7 +3,8 @@
 import { api } from './api.js';
 import { Icon } from './icons.js';
 import { ModelStill } from './sim3d.js';
-import { html, num, useEffect, useRef, useState, useStore } from './lib.js';
+import { html, num, useEffect, useRef, useState } from './lib.js';
+import { openZoom, usePicture } from './zoom.js';
 
 function signedArea(loop) {
   let a = 0;
@@ -242,20 +243,19 @@ export function Part3D({ code, height = 220, auto = true, compact = false, flat 
   </div>`;
 }
 
-// near: the real picture of the nearest other part, for a code that has none itself
-export function PartImage({ code, height = 200, version = '', near = false }) {
-  const [url, setUrl] = useState('');
-  const at = useStore((s) => s.photosAt);
-  useEffect(() => {
-    let live = true;
-    setUrl('');
-    const mark = version || at || '';  // a new photo: not the picture kept before
-    const v = mark ? `&v=${encodeURIComponent(mark)}` : '';
-    api.blobUrl(`image?code=${encodeURIComponent(code)}${v}${near ? '&near=1' : ''}`).then((u) => live && setUrl(u)).catch(() => {});
-    return () => { live = false; };
-  }, [code, version, near, version ? '' : at]);
-  return url ? html`<div class="part-img" style=${`height:${height}px`}><img src=${url} alt="รูปชิ้นงาน" /></div>`
-    : html`<div class="part-img loading" style=${`height:${height}px`}><span class="spinner"></span></div>`;
+// near: the real picture of the nearest other part, for a code that has none itself. A tap makes it as big as the screen.
+export function PartImage({ code, height = 200, version = '', near = false, title = '', note = '', onState = null }) {
+  const small = height <= 100;
+  const pic = usePicture({ code, version, near, side: small ? 400 : 1200 });
+  const state = pic ? pic.state : '';
+  useEffect(() => { if (onState) onState(state); }, [state]);
+  if (!pic) return html`<div class="part-img loading" style=${`height:${height}px`}><span class="spinner"></span></div>`;
+  const img = html`<img src=${pic.url} alt="รูปชิ้นงาน" />`;
+  if (small) return html`<div class="part-img" style=${`height:${height}px`}>${img}</div>`;
+  return html`<button class="part-img" data-clear=${state} style=${`height:${height}px`} aria-label="ขยายรูปเต็มจอ"
+    onClick=${() => openZoom({ kind: 'photo', code, version, near, title: title || code, note, url: pic.url })}>${img}
+    ${state === 'wait' ? html`<span class="clearing"><span class="spinner"></span> กำลังปรับรูปให้คมชัด…</span>` : null}
+    <span class="zoom-chip"><${Icon} name="search" size=${16} stroke=${2.4} /> ขยาย</span></button>`;
 }
 
 // the 3D plate when the drawing has a flat pattern, else the real picture, else the simulated one with its mark

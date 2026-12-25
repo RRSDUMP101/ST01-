@@ -25,7 +25,7 @@ from PySide6.QtGui import (
 
 from ..core.catalog import ShelfLabel, Ticket
 from ..core.qr import qr_matrix
-from . import theme
+from . import photos, theme
 
 DPI = 300
 LABEL_W, LABEL_H, LABEL_COLS, LABEL_ROWS = 70.0, 297.0 / 8, 3, 8
@@ -170,9 +170,10 @@ def _dim(v: float) -> str:
 
 
 def _draw_image(p: QPainter, rect: QRectF, path: str) -> bool:
-    image = QImage(path)
+    image = QImage(photos.best(path))
     if image.isNull():
         return False
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
     scaled = image.size().scaled(int(rect.width()), int(rect.height()), Qt.KeepAspectRatio)
     target = QRectF(rect.x() + (rect.width() - scaled.width()) / 2, rect.y() + (rect.height() - scaled.height()) / 2,
                     scaled.width(), scaled.height())

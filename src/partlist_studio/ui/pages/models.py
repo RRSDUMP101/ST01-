@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QListWidget, QListWidgetItem, QMenu, QMessageBox, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -13,18 +13,33 @@ from ...core.company_files import export_models, models_from_partlist, read_comp
 from ...core.production import job_from_parts
 from ...core.stock import find_by_code
 from ..state import AppState
+from .. import photos
 from ..table_models import thumbnail
-from ..widgets import PageHeader, button, run_async
+from ..widgets import PageHeader, button, run_async, run_quiet
 from ..work_dialogs import VariantDialog
 
 COLS = ["ภาพ", "ลำดับ", "รหัส", "รายการ", "ขนาด", "จำนวนที่ใช้", "ยอดคงเหลือ", "หมายเหตุ"]
 
 
+class _PictureCell(QTableWidgetItem):
+    """The picture of a row; pointed at, it is shown bigger."""
+
+    def __init__(self, path: str):
+        super().__init__()
+        self.path = path
+
+    def data(self, role):
+        return photos.tip(self.path) if role == Qt.ToolTipRole and self.path else super().data(role)
+
+
 class ModelsPage(QWidget):
+    pictures_changed = Signal()  # bigger pictures were found: whoever shows them fetches again
+
     def __init__(self, state: AppState, actions, parent=None):
         super().__init__(parent)
         self.state = state
         self.actions = actions
+        self.sharp = None  # core/photo_sharp.PhotoSharpener, given by the main window
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 16)
         lay.setSpacing(12)
@@ -34,6 +49,10 @@ class ModelsPage(QWidget):
         b = header.add_action(button("นำเข้าไฟล์ Parts List All Model", "primary",
                                      "อ่านทุกแบบกระบะ พร้อมรูปประกอบ จากไฟล์ Excel ของบริษัท"))
         b.clicked.connect(self.import_workbook)
+        clear = header.add_action(button("รูปคมชัดจากไฟล์ต้นฉบับ…", tooltip=(
+            "เลือกไฟล์ Parts List All Model ต้นฉบับ (หรือรูปที่ถ่ายไว้) ที่รูปยังใหญ่เต็มขนาด\n"
+            "โปรแกรมจับคู่กับรูปเล็กที่ใช้อยู่ แล้วแสดงรูปใหญ่แทน – รหัสและจำนวนในแบบกระบะไม่เปลี่ยน")))
+        clear.clicked.connect(lambda: self.take_originals())
         exp = header.add_action(button("ส่งออก ▾", tooltip="ส่งแบบกระบะออกเป็น Excel รูปแบบบริษัท"))
         menu = QMenu(exp)
         menu.addAction("แบบที่เลือก (รูปแบบเดียวกับไฟล์บริษัท พร้อมรูป)…", lambda: self._export(selected=True))
@@ -130,11 +149,10 @@ class ModelsPage(QWidget):
         stock = self.state.stock
         self.table.setRowCount(len(model.rows))
         for r, mr in enumerate(model.rows):
-            pic = QTableWidgetItem()
+            pic = _PictureCell(mr.image)
             pix = thumbnail(mr.image, 60)
             if pix:
                 pic.setIcon(pix)
-                pic.setToolTip(f"<img src='{mr.image}' width='420'>")
             self.table.setItem(r, 0, pic)
             found = [find_by_code(c, stock) for c in mr.codes]
             found = [f for f in found if f]
@@ -166,8 +184,52 @@ class ModelsPage(QWidget):
             self.state.notify("นำเข้า: " + " · ".join(bits))
             if not book.models and not book.stocks:
                 self.actions.error("ไม่พบข้อมูล", "ไม่พบแท็บที่มีหัวตาราง ลำดับ / รหัส / รายการ / จำนวนที่ใช้")
+            elif book.models:  # the pictures of earlier imports may be bigger than those of this workbook
+                self._look_for([self.state.image_dir(), path], lambda _r: None, lambda _e: None, run_quiet)
 
         run_async(read_company_workbook, done, lambda e: self.actions.error("อ่านไฟล์ไม่ได้", e), path, image_dir)
+
+    def take_originals(self, files: list[str] | None = None) -> None:
+        """The photos in full size from the workbook the small ones were made of, or from the photos themselves. Only pictures are
+        taken from it."""
+        if self.sharp is None:
+            return
+        if not files:
+            files, _ = QFileDialog.getOpenFileNames(self, "เลือกไฟล์ต้นฉบับที่มีรูปขนาดใหญ่", self.state.settings.get("last_dir"),
+                                                    "Excel หรือรูปถ่าย (*.xlsx *.xlsm *.jpg *.jpeg *.png)")
+        if not files:
+            return
+        self.state.settings.set("last_dir", str(Path(files[0]).parent))
+        self.state.notify("กำลังหารูปขนาดใหญ่ที่ตรงกับรูปในแบบกระบะ…")
+
+        def done(r: dict) -> None:
+            if not r["pictures"]:
+                text = "ยังไม่มีรูปในแบบกระบะให้จับคู่ – นำเข้าไฟล์ Parts List All Model ก่อน"
+            elif not r["looked"]:
+                text = "ไฟล์ที่เลือกไม่มีรูปอยู่ข้างใน"
+            elif not r["found"]:
+                text = (f"ดูรูปในไฟล์ {r['looked']} รูปแล้ว ไม่มีรูปที่ใหญ่กว่ารูปที่ใช้อยู่"
+                        + (f" (ได้รูปใหญ่ไว้แล้ว {r['already']} รูป)" if r["already"] else ""))
+            else:
+                text = f"ได้รูปขนาดใหญ่ {r['found']} รูป จากรูปในแบบกระบะ {r['pictures']} รูป – การ์ด รูปขยาย และมือถือใช้รูปใหม่แล้ว"
+            self.state.notify(text)
+            QMessageBox.information(self, "รูปคมชัดจากไฟล์ต้นฉบับ", text)
+            self._show(self.list.currentRow())
+
+        self._look_for(files, done, lambda e: self.actions.error("อ่านรูปจากไฟล์ไม่ได้", e))
+
+    def _look_for(self, sources: list, done, failed, run=run_async) -> None:
+        if self.sharp is None:
+            return
+        rows = [r for m in self.state.models for r in m.rows] + [p for j in self.state.jobs for p in j.parts]
+        known = [r.image for r in rows if r.image]
+
+        def told(r: dict) -> None:
+            if r["found"]:
+                self.pictures_changed.emit()
+            done(r)
+
+        run(self.sharp.add_originals, told, failed, sources, known)
 
     def _use(self) -> None:
         """Part List from the model: variant dialog -> Express codes -> × beds."""

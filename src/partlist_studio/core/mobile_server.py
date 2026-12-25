@@ -28,9 +28,11 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import certs
 from .mobile import MobileError, MobileService, lan_addresses
+from .photo_sharp import WAIT, smaller
 
 STATIC = Path(__file__).resolve().parents[1] / "resources" / "mobile"
 MAX_BODY = 2 * 1024 * 1024
+MAX_PHOTO_BODY = 6 * 1024 * 1024  # a photo of a part is sent as text (base64)
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".json": "application/json", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm",
@@ -310,7 +312,7 @@ class _Base(BaseHTTPRequestHandler):
             length = max(0, int(self.headers.get("Content-Length") or 0))
         except ValueError:
             length = 0
-        if length > MAX_BODY:
+        if length > (MAX_PHOTO_BODY if urlsplit(self.path).path == "/api/photo" else MAX_BODY):
             self.close_connection = True
             self._body = b""
             raise MobileError("ข้อมูลใหญ่เกินไป", 413)
@@ -430,14 +432,26 @@ class _Handler(_Base):
             path = call(s.near_path if q.get("near") == "1" else s.image_path, q.get("code", ""))
             if not path:
                 raise MobileError("ไม่มีรูป", 404)
-            file = Path(path)
-            ctype = TYPES.get(file.suffix.lower(), "application/octet-stream")
-            self.send_bytes(200, file.read_bytes(), ctype, {"Cache-Control": "private, max-age=600"})
+            self._image(s.sharp, path, q)
             return
         body = self.read_json() if method == "POST" else {}
         rid = self.headers.get("X-Request-Id", "")[:64]
         answer = self._call(method, name, q, body, device, rid)
         self.send_json(200, answer)
+
+    def _image(self, sharp, path: str, q: dict) -> None:
+        """A real picture: the clearest copy there is now (X-Picture says what it is, core/photo_sharp.py). fine=1 waits until the
+        clear one is made, orig=1 is the picture as it was taken, s=600 one that is not longer than that."""
+        shown, state = path, "original"
+        if q.get("orig") != "1":
+            shown, state = sharp.wait(path, 20.0) if q.get("fine") == "1" else sharp.best(path)
+            if state == WAIT:
+                sharp.ask(path)
+        side = int(q["s"]) if q.get("s", "").isdigit() else 0
+        data = smaller(shown, max(64, side)) if side else None
+        ctype = TYPES[".jpg"] if data else TYPES.get(Path(shown).suffix.lower(), "application/octet-stream")
+        self.send_bytes(200, data or Path(shown).read_bytes(), ctype,
+                        {"Cache-Control": "no-store" if state == WAIT else "private, max-age=600", "X-Picture": state})
 
     def _call(self, method: str, name: str, q: dict, b: dict, device, rid: str):
         s = self.hub.service

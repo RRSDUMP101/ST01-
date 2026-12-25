@@ -56,6 +56,7 @@ from .movements import DocLine, StockDoc, lines_from_parts
 from .part_picture import PhotoHashes, PictureFinder, sign_of
 from .part_sim import Model as SimModel
 from .part_sim import analyse
+from .photo_sharp import PhotoSharpener
 from .production import CLOSED, DONE, FROM_STOCK, SCRAP, STEPS, Job, mark_document
 from .qr import parse_payload
 from .stock import _key
@@ -88,6 +89,7 @@ DEFAULT_OPTIONS = {"port": 8443, "http_port": 8080, "autostart": False, "pair_mi
                    "remote_pair": False, "online_short": True,
                    # นับรายการนี้: a count confirmed on the phone changes the balance at once (off: it waits in the inbox)
                    "count_direct": True}
+MAX_PHOTO = 4_000_000  # bytes of a photo taken by a phone
 KEEP_CLOSED = 400  # closed inbox entries kept
 
 
@@ -317,6 +319,7 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         self._cache: dict = {}
         self._seen_saved = datetime.now()
         self._alias_cache: tuple | None = None
+        self.sharp = PhotoSharpener(self.data_dir / "sharp")  # clearer copies of the real pictures
         self._finder: PictureFinder | None = None  # the real pictures of the parts (core/part_picture.py)
         self._hashes = PhotoHashes(self.data_dir / "photo_hashes.json")  # what those pictures show
         self.online_url = ""  # the link from outside the factory while the tunnel is on (core/tunnel.py)
@@ -654,6 +657,12 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         return {"path": found["path"], "kind": "standard" if found["path"] else "", "source": found["source"],
                 "note": found["note"]}
 
+    def real_pictures(self) -> list[str]:
+        """Every real picture the program has: of the Part Lists, of the jobs, taken with the phones."""
+        rows = [r for m in getattr(self.state, "models", []) for r in m.rows] + [p for j in self.state.jobs for p in j.parts]
+        taken = [str(self.data_dir / "photos" / t["file"]) for t in self.data.photos.values()]
+        return list(dict.fromkeys(x for x in taken + [getattr(r, "image", "") for r in rows] if x))
+
     def _name_of(self, code: str) -> str:
         item = self._find()(code)
         if item is not None and item.name:
@@ -705,8 +714,8 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
             ext = ".png"
         else:
             raise MobileError("รับเฉพาะรูป JPEG / PNG")
-        if len(raw) > 1_500_000:
-            raise MobileError("รูปใหญ่เกินไป (เกิน 1.5 MB)")
+        if len(raw) > MAX_PHOTO:
+            raise MobileError(f"รูปใหญ่เกินไป (เกิน {MAX_PHOTO // 1_000_000} MB)")
         folder = self.data_dir / "photos"
         folder.mkdir(parents=True, exist_ok=True)
         key = _key(code)
@@ -719,6 +728,7 @@ class MobileService(StoreWork, StoreCare, StoreBoard):
         if old and old.get("file") != name:
             (folder / old["file"]).unlink(missing_ok=True)
         self._event("photo", {"code": code, "by": device.name})
+        self.sharp.ask(str(folder / name))
         return {"ok": True, "photo": self.photo_json(code)}
 
     def save_count_sample(self, device: Device, data: str, info: dict | None = None) -> dict:

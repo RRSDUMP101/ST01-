@@ -183,32 +183,7 @@ jobs:
         if: runner.os == 'Windows'
         timeout-minutes: 10
         shell: pwsh
-        run: |
-          $dir = "$env:LOCALAPPDATA\RRS-setup-test"
-          $setup = "dist\installer\RRS-PartListStudio-Setup.exe"
-          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER","/DIR=$dir" -Wait
-          $exe = "$dir\RRS Part List Studio.exe"
-          if (-not (Test-Path $exe)) { throw "not installed" }
-          $p = Start-Process $exe -PassThru
-          Start-Sleep 12
-          Set-Content "$dir\_internal\old-marker.txt" "old"; (Get-Item $exe).LastWriteTime = "2020-01-01"
-          $other = Start-Process $exe -PassThru  # a second window: Setup must wait for that one too
-          $s = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/SP-","/NOCLOSEAPPLICATIONS","/WAITPID=$($p.Id)","`"/TARGET=$exe`"","/REOPEN=1","/LOG=$env:RUNNER_TEMP\setup.log" -PassThru
-          Start-Sleep 8
-          if ($s.HasExited) { throw "Setup did not wait for the program" }
-          Stop-Process -Id $p.Id
-          Start-Sleep 5
-          if ($s.HasExited -or $other.HasExited) { throw "Setup did not wait for the second window" }
-          Stop-Process -Id $other.Id
-          $s.WaitForExit(240000) | Out-Null
-          Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 25
-          Start-Sleep 12
-          if ((Get-Item $exe).LastWriteTime.Year -eq 2020) { throw "the program was not replaced" }
-          $now = Get-Process "RRS Part List Studio" -ErrorAction SilentlyContinue
-          if (-not $now) { throw "the program was not opened again" }
-          $now | Stop-Process
-          $left = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce" -ErrorAction SilentlyContinue
-          if ($left."RRS Part List Studio Update") { throw "the repair entry was left behind" }
+        run: ./tools/setup_e2e.ps1
       - name: Portable in a zip with a password (Windows) - browsers that block an unsigned .exe cannot look inside
         if: runner.os == 'Windows'
         shell: pwsh

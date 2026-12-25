@@ -45,7 +45,32 @@ def fail(text: str) -> None:
         if file.is_file() and file.stat().st_size < 50_000:
             print(f"--- {file.name}\n{file.read_text(encoding='utf-8', errors='replace')}", flush=True)
     print("---", [str(p) for p in FOLDER.path.rglob("*")][:40], flush=True)
+    if MAC:
+        tell_about_mac()
     sys.exit(1)
+
+
+def tell_about_mac() -> None:
+    """Which program is there, where it stands, and what macOS said about it."""
+    def show(*cmd: str, lines: int = 60) -> str:
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=90, check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            out = subprocess.CompletedProcess(cmd, 1, "", str(e))
+        text = out.stdout + out.stderr
+        print("--- " + " ".join(cmd)[:120], *text.splitlines()[-lines:], sep="\n", flush=True)
+        return out.stdout
+
+    for line in show("ps", "-axo", "pid=,ppid=,stat=,etime=,args=", lines=0).splitlines():
+        if "RRS" in line:
+            print(line, flush=True)
+            show("sample", line.split()[0], "2", "-mayDie", lines=150)
+    for file in (BASE / "RRS" / "RRS Part List Studio").glob("program.lock"):
+        print("--- program.lock", file.read_bytes()[:300], flush=True)
+    show("sh", "-c", "ls -t ~/Library/Logs/DiagnosticReports | head -5; "
+                     "head -c 6000 \"$(ls -t ~/Library/Logs/DiagnosticReports/*RRS* | head -1)\"", lines=120)
+    show("log", "show", "--last", "6m", "--style", "compact", "--predicate",
+         'eventMessage CONTAINS "RRS Part List" AND NOT process CONTAINS "RRS"', lines=80)
 
 
 def wait(what: str, test, seconds: float = 240) -> None:

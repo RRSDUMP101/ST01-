@@ -232,9 +232,10 @@ class PcClient:
             raise Refused(answer.status, data)
         return data
 
-    def find(self) -> str:
+    def find(self, missed: Callable[[], None] = lambda: None) -> str:
         """Try the addresses it had, then its name; the first where the main PC answers goes to the front. Slow when it
-        is off: not on the thread of the window."""
+        is off (Windows looks for a name for many seconds): not on the thread of the window. missed() is called as soon
+        as nobody answers at the address that worked last."""
         host = self.info.host.strip().split(".")[0]
         tries = list(dict.fromkeys([*self.info.addresses, *([f"{host}.local", host] if host else [])]))
         error: Exception | None = None
@@ -247,6 +248,8 @@ class PcClient:
                     error = e
                     if isinstance(e, ssl.SSLCertVerificationError):
                         strange.append(address)
+                    elif address == tries[0]:
+                        missed()
                     continue
                 if self.info.addresses[:1] != [address]:
                     self.info.addresses = [address, *(a for a in self.info.addresses if a != address)][:8]

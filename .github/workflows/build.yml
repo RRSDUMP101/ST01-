@@ -33,8 +33,40 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
 
+  several-pcs:  # real programs that share their data over HTTPS, on the systems of the factory
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: runner.os == 'Windows'
+        run: pip install -r requirements-dev.txt
+      - if: runner.os == 'macOS'
+        run: sh scripts/macos_deps.sh
+      - run: pip install pytest-timeout  # a test that hangs shows where it stands, and ends
+      - name: The tests, each file by itself
+        shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          code=0
+          for t in one_program cancelled_docs shelf pages_shared pc_api pc_link multi_pc; do
+            echo "::group::$t"
+            python -m pytest -v --timeout=240 --timeout-method=thread --durations=5 "tests/test_$t.py" || { code=1; echo "::error::test_$t.py"; }
+            echo "::endgroup::"
+          done
+          exit $code
+
   build:
-    needs: test
+    needs: [test, several-pcs]
     strategy:
       fail-fast: false
       matrix:
@@ -80,14 +112,6 @@ jobs:
       - name: Build LibreDWG dwg2dxf (macOS) so .dwg opens without ODA File Converter
         if: runner.os == 'macOS'
         run: scripts/build_libredwg_unix.sh "$LIBREDWG_VERSION"
-      - name: Several PCs with the same data, as real programs on this system (Windows, macOS)
-        timeout-minutes: 25
-        run: >-
-          python -m pytest -q --durations=10 tests/test_multi_pc.py tests/test_pc_link.py tests/test_pc_api.py
-          tests/test_shelf.py tests/test_one_program.py tests/test_pages_shared.py tests/test_cancelled_docs.py
-        env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHONUTF8: "1"
       - name: Build with PyInstaller
         run: pyinstaller --noconfirm packaging/partlist_studio.spec
       - name: Check the app opens on older macOS and its signature is valid (macOS)

@@ -14,6 +14,7 @@ for its number, and it is sent again under the same number when it never arrived
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -281,12 +282,21 @@ class PcLink(QObject):
 
     # ---- the thread that listens ----
     def _listen(self, client: PcClient) -> None:
+        with contextlib.suppress(RuntimeError):  # the program closes: the object behind the signal is gone
+            self._listen_on(client)
+
+    def _missed(self) -> None:
+        """Nobody at the address that worked last: said at once, the search goes on. (A reason that is known stays.)"""
+        if self.mode in (ONLINE, CONNECTING):
+            self._heard.emit(OFFLINE, None)
+
+    def _listen_on(self, client: PcClient) -> None:
         rev, tries, here = "", 0, False
         while not self._stop.is_set():
             try:
                 word = client.session = self.client.session  # who is signed in when this question leaves
                 if not here:
-                    client.find()
+                    client.find(self._missed)
                     hello = client.get("pc/hello", timeout=15)
                     if hello.get("lib_id") != self.info.lib_id:
                         self._heard.emit(OTHER, None)
@@ -328,8 +338,6 @@ class PcLink(QObject):
                     self._pause(self.waits[min(tries, len(self.waits) - 1)])
                     tries += 1
                 here = False
-            except RuntimeError:  # the program closes: the object behind the signal is gone
-                return
 
     def _pause(self, seconds: float) -> None:
         self._hurry.wait(seconds)

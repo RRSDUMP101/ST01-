@@ -77,7 +77,8 @@ def test_only_one_program_has_the_data(app, tmp_path):
 
 def lock_file(folder, pid="99999999", host="PC-STORE", machine="0123", boot="0"):
     folder.mkdir(exist_ok=True)
-    (folder / one_program.LOCK).write_text(f"{pid}\nprogram\n{host}\n{machine}\n{boot}\n", encoding="utf-8")
+    (folder / one_program.LOCK).write_bytes(  # as Qt writes it, on Windows too
+        f"{pid}\nprogram\n{host}\n{machine}\n{boot}\n".encode())
 
 
 def test_a_crashed_program_leaves_no_lock(app, tmp_path):

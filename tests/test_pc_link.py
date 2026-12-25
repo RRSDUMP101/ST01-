@@ -404,6 +404,31 @@ def test_without_the_main_pc_it_only_looks(main, pc):
     assert main.saved()["stock_sources"][SRC]["items"][0]["location"] == "Y"
 
 
+def test_it_is_said_at_once_while_the_search_goes_on(main, pc, monkeypatch):
+    """Windows looks for the name of a PC that is off for many seconds."""
+    looking, go = threading.Event(), threading.Event()
+    connect = pc_client.PcClient._connect
+
+    def slow(self, address):
+        if address != "127.0.0.1":
+            looking.set()
+            go.wait(30)
+            raise OSError("no such name")
+        connect(self, address)
+
+    pc.link.info.host = "STORE"
+    monkeypatch.setattr(pc_client.PcClient, "_connect", slow)
+    try:
+        main.off()
+        until(looking.is_set)
+        until(lambda: not pc.link.online, 2)
+        assert "ดูได้อย่างเดียว" in pc.link.why_not and not pc.can(Perm.PLAN)
+    finally:
+        go.set()
+    main.open()
+    until(lambda: pc.link.online)
+
+
 def test_opened_without_the_main_pc_it_shows_its_copy(main, pcs, tmp_path):
     (tmp_path / "pc").mkdir()
     pc = pcs(main, tmp_path / "pc")

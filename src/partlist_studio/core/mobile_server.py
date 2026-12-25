@@ -17,6 +17,7 @@ import html
 import json
 import mimetypes
 import socket
+import socketserver
 import ssl
 import sys
 import threading
@@ -80,7 +81,10 @@ class _Server(ThreadingHTTPServer):
     def server_bind(self):
         if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # not HTTPServer.server_bind: it asks the network for the full name of this PC, which takes many seconds on a Mac
+        # whose network does not know it, and nothing here uses the name
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = str(self.server_address[0]), self.server_address[1]
 
     def finish_request(self, request, client_address):
         conn = request

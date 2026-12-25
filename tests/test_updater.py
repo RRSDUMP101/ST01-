@@ -585,18 +585,17 @@ def test_the_program_comes_back_when_the_hand_over_fails(window, feed, tmp_path,
 @posix
 def test_a_program_that_was_opened_under_its_real_path_is_found(tmp_path):
     """macOS 'open' starts /var/x as /private/var/x: it was taken for closed, and stayed open beside the new one."""
-    import shutil
-
     real, link = tmp_path / "จริง ๆ", tmp_path / "link"
     real.mkdir()
     link.symlink_to(real)
-    shutil.copy(shutil.which("sleep"), real / "Program A")
-    proc = subprocess.Popen([str(real / "Program A"), "30"])
+    (real / "Program A").touch()
+    # a shell under that name (a copy of 'sleep' does not run everywhere: it may be one program for many commands)
+    proc = subprocess.Popen([str(real / "Program A"), "-c", "read x"], executable="/bin/sh", stdin=subprocess.PIPE)
     try:
         for target in (link / "Program A", real / "Program A"):
             assert up.running(target) == [proc.pid] and up.in_use(target, [])
         assert up.running(link / "Another program") == []
     finally:
         proc.kill()
-        proc.wait()
+        proc.communicate()
     assert up.running(link / "Program A") == []

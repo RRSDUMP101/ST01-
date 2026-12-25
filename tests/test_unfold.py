@@ -220,3 +220,27 @@ def test_the_model_over_the_whole_screen(tab):
     tab.stop_play()
     tab.toggle_full()
     assert tab.full is None and "เต็มจอ" in tab.full_btn.text()
+
+
+def test_the_words_at_the_bends_stay_in_the_picture(tab):
+    from PySide6.QtCore import QPointF, QRectF
+
+    from partlist_studio.ui.flat_view import FlatView
+
+    long = [(0, 0), (5700, 0), (5700, 180), (0, 180)]  # a long rail whose ends are folded up
+    ends = [unfold.Bend((x, 0), (x, 180), 90, 5, True) for x in (20, 5680)]
+    view = FlatView()
+    view.resize(560, 420)  # a narrow window
+    view.show_flat(unfold.Flat([long], ends, 3))
+    view.grab()
+    assert min(r.left() for r in view.labels) > 20  # clear of the number at the left
+    assert len(view.labels) == 2 and all(QRectF(view.rect()).contains(r) for r in view.labels) and not view.labels[0].intersects(view.labels[1])
+    view.zoom, view.move_by = 8.0, QPointF(0, 0)  # the middle from close by: the ends are out of sight, and so are their words
+    view.grab()
+    assert not view.labels
+
+
+def test_an_empty_view_says_what_it_opens():
+    from partlist_studio.ui.assembly_view import NO_MODEL
+
+    assert all(kind in NO_MODEL for kind in ("STEP", "IGES", "ZW3D", "OBJ", "STL", "ZIP"))

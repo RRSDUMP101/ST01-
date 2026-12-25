@@ -28,6 +28,7 @@ FAST_FACES = 1200000  # more faces than this: while the mouse moves, big importe
 SMOOTH_FACES = 900000  # up to so many faces a picture at rest is drawn at twice the size and scaled down (smooth edges)
 SOLO_STEP = 0.02  # a part played by itself travels for 50 frames (1.5 s) …
 SOLO_HOLD = 45  # … and its place stays marked for so many frames after (1.3 s)
+NO_MODEL = "ยังไม่มีโมเดล 3 มิติ\nกด นำเข้าโมเดล หรือลากไฟล์มาวาง: STEP · IGES · ZW3D · OBJ · STL · 3MF · PLY · GLB · ZIP"
 FINE = 0.045  # s: a picture with everything in it that takes no longer is drawn while the model is turned too …
 FINE_FLYING = 0.028  # … and while the parts of a step fly in (a picture every 30 ms)
 DETAIL_PIXELS = 8.0  # a part drawn as a box shows its real shape once its longest side is this long on the screen:
@@ -747,7 +748,7 @@ class Assembly3DView(QWidget):
         self.detailed = set()
         if not self.model or not self.model.parts:
             painter.setPen(QColor(theme.MUTED))
-            painter.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, "ยังไม่มีโมเดล 3 มิติ – กด นำเข้าโมเดล (OBJ / STL)…")
+            painter.drawText(QRectF(12, 0, w - 24, h), int(Qt.AlignCenter | Qt.TextWordWrap), NO_MODEL)
             return
         painter.setRenderHint(QPainter.Antialiasing, True)
         r, u, d = self._basis()

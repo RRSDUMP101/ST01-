@@ -45,6 +45,7 @@ class FlatView(QWidget):
         self.text = ""  # what stands there instead of a pattern
         self.zoom, self.move_by = 1.0, QPointF(0, 0)
         self._grab: QPointF | None = None
+        self.labels: list[QRectF] = []  # where the words at the bends stand
         self.setMinimumSize(120, 90)
         self.setCursor(Qt.PointingHandCursor if small else Qt.OpenHandCursor)
 
@@ -110,7 +111,7 @@ class FlatView(QWidget):
             painter.drawLine(at(b.a), at(b.b))
         painter.restore()
         if not self.small:
-            self._bend_labels(painter, at, colour, unit)
+            self._bend_labels(painter, at, colour, unit, room)
         # ---- how long and how high
         painter.setPen(QPen(muted, 1.0 * unit))
         low, left = at((0, 0)), at((0, 0)).x() - line * 0.75
@@ -130,10 +131,12 @@ class FlatView(QWidget):
             painter.setPen(QColor(colour("#B4610F")) if flat.warn else ink)
             painter.drawText(strip, int(Qt.AlignCenter), painter.fontMetrics().elidedText(short(flat), Qt.ElideRight, int(strip.width() - 8)))
 
-    def _bend_labels(self, painter: QPainter, at, colour, unit: float) -> None:
-        """The angle and the radius at each bend, as far as they do not lie on one another."""
-        taken: list[QRectF] = []
+    def _bend_labels(self, painter: QPainter, at, colour, unit: float, room: QRectF) -> None:
+        """The angle and the radius at each bend, as far as they do not lie on one another; at the end of a long part
+        a label moves in from the edge of the picture."""
+        taken = self.labels = []
         metrics = painter.fontMetrics()
+        inside = room.adjusted(metrics.height() * 1.9, 3 * unit, -3 * unit, -3 * unit)  # on the left stands how high it is
         for b in sorted(self.flat.bends, key=lambda b: -math.dist(b.a, b.b)):
             text = bend_words(b)
             p, q = at(b.a), at(b.b)
@@ -141,6 +144,10 @@ class FlatView(QWidget):
             for share in (0.5, 0.25, 0.75, 0.12, 0.88):
                 box = QRectF(p.x() + (q.x() - p.x()) * share - size.width() / 2 - 5 * unit, p.y() + (q.y() - p.y()) * share - size.height() / 2,
                              size.width() + 10 * unit, size.height())
+                if not room.contains(box.center()):
+                    continue  # zoomed in: this place of the bend is out of sight
+                box.moveLeft(max(min(box.left(), inside.right() - box.width()), inside.left()))
+                box.moveTop(max(min(box.top(), inside.bottom() - box.height()), inside.top()))
                 if not any(box.intersects(o) for o in taken):
                     taken.append(box)
                     ink = QColor(colour("#2E9D5B" if b.up else "#D64545"))

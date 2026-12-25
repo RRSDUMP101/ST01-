@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from mobile_demo import DemoState, build_demo  # noqa: E402
 
-from partlist_studio.core import certs  # noqa: E402
+from partlist_studio.core import certs, mobile  # noqa: E402
 from partlist_studio.core.mobile import (  # noqa: E402
     CONFIRMED,
     OPEN,
@@ -259,6 +259,37 @@ def test_requests_done_once_and_long_poll(demo):
     t0 = time.monotonic()
     ans = s.wait_version(v, timeout=5)
     assert ans["version"] > v and "pc" in ans["kinds"] and time.monotonic() - t0 < 2
+
+
+@pytest.mark.parametrize("name", ["sjc20-bb655-e294ee4f-df1c-4fd9-90db-8028a1b2c3d4.example.internal", "คอมห้องสโตร์ของโรงงานเครื่องที่สอง", ""])
+def test_a_pc_with_a_long_or_thai_name_has_a_certificate(tmp_path, monkeypatch, name):
+    from cryptography import x509
+    monkeypatch.setattr(certs.socket, "gethostname", lambda: name)
+    chain, _key = certs.ensure_server_cert(tmp_path, ["192.168.1.20"])
+    ca = x509.load_pem_x509_certificate((tmp_path / "ca.pem").read_bytes())
+    common = ca.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)[0].value
+    assert common.startswith(f"{certs.CA_NAME} ({name[:5] or 'PC'}") and len(common.encode()) <= 64
+    mtime = chain.stat().st_mtime_ns
+    assert certs.ensure_server_cert(tmp_path, ["192.168.1.20"])[0].stat().st_mtime_ns == mtime  # kept
+
+
+def test_a_slow_answer_about_the_name_of_the_pc_is_not_waited_for(monkeypatch):
+    go, asked = threading.Event(), []
+
+    def slow(*_a):
+        asked.append(1)
+        go.wait(20)
+        return [(0, 0, 0, "", ("192.168.77.5", 0))]
+
+    monkeypatch.setattr(mobile, "_name_lookup", None)
+    monkeypatch.setattr(mobile, "_NAME_WAIT", 0.2)
+    monkeypatch.setattr(mobile.socket, "getaddrinfo", slow)
+    t0 = time.monotonic()
+    assert "192.168.77.5" not in mobile.lan_addresses() + mobile.lan_addresses()
+    assert time.monotonic() - t0 < 3 and len(asked) == 1  # nobody waits for it twice
+    go.set()
+    mobile._name_lookup[0].join(5)
+    assert "192.168.77.5" in mobile.lan_addresses()
 
 
 # ---- certificates -----------------------------------------------------------------------------------------------

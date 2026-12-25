@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, macos-15-intel]
+        os: [windows-latest, macos-15-intel]  # Apple silicon: in its own build, which may fail without stopping a release
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -56,14 +56,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
           PYTHONUNBUFFERED: "1"
-        run: |
-          code=0
-          for t in one_program cancelled_docs shelf pages_shared pc_api pc_link multi_pc; do
-            echo "::group::$t"
-            python -m pytest -v --timeout=240 --timeout-method=thread --durations=5 "tests/test_$t.py" || { code=1; echo "::error::test_$t.py"; }
-            echo "::endgroup::"
-          done
-          exit $code
+        run: bash scripts/several_pcs_tests.sh
 
   build:
     needs: [test, several-pcs]
@@ -90,6 +83,16 @@ jobs:
       - name: Install Python packages built for macOS 11+ (macOS)
         if: runner.os == 'macOS'
         run: sh scripts/macos_deps.sh
+      - name: The tests of several PCs (Apple silicon)
+        if: matrix.part == 'macos-arm64'
+        timeout-minutes: 45
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          pip install pytest-timeout
+          bash scripts/several_pcs_tests.sh
       - name: Bundle LibreDWG dwg2dxf (Windows) so .dwg opens without ODA File Converter
         if: runner.os == 'Windows'
         shell: pwsh

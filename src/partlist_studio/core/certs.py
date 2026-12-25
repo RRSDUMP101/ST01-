@@ -75,7 +75,9 @@ def ensure_ca(folder: str | Path) -> tuple[x509.Certificate, rsa.RSAPrivateKey]:
         except (ValueError, TypeError):
             pass
     key = _key()
-    host = socket.gethostname()[:40] or "PC"
+    # a common name holds 64 bytes, also when the name of the PC is long (some Macs) or Thai
+    room = 64 - len(f"{CA_NAME} ()".encode())
+    host = socket.gethostname().encode("utf-8", "ignore")[:room].decode("utf-8", "ignore") or "PC"
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{CA_NAME} ({host})"),
                       x509.NameAttribute(NameOID.ORGANIZATION_NAME, "RRS")])
     ski = x509.SubjectKeyIdentifier.from_public_key(key.public_key())
@@ -109,6 +111,8 @@ def ensure_server_cert(folder: str | Path, ips: list[str], host: str | None = No
     ca, ca_key = ensure_ca(folder)
     cert_path, key_path = folder / "server.pem", folder / "server.key"
     host = (host or socket.gethostname() or "").strip().lower()
+    if not host.isascii():  # a Thai name cannot be in a certificate; the addresses are enough
+        host = ""
     want_ips = {str(ipaddress.ip_address(ip)) for ip in [*ips, "127.0.0.1"] if ip}
     want_dns = {"localhost"} | ({host, f"{host.split('.')[0]}.local"} if host else set())
     if cert_path.is_file() and key_path.is_file():

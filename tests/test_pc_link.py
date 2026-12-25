@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -589,7 +590,8 @@ def test_people_sign_in_at_the_main_pc(main, pcs, tmp_path):
     assert pc.signin_on and pc.actor == access.VIEWER and not pc.can(Perm.PLAN)
     assert {u.id for u in pc.users.users} == {"boss", "store1"}
     everything = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in (tmp_path / "pc").rglob("*.json"))
-    assert "pin" not in everything.lower().replace("pinned", "") and "salt" not in everything
+    keys = {k.lower() for k in re.findall(r'"(\w+)"\s*:', everything)}  # not the text: a certificate may contain "pin"
+    assert "users" in keys and not [k for k in keys if "salt" in k or ("pin" in k and "pinned" not in k)]
     with pytest.raises(UserError):
         pc.users.check("boss", "111111")
     user = pc.users.check("boss", "482913")

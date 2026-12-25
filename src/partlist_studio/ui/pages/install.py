@@ -105,7 +105,7 @@ class InstallPage(QWidget):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 24, 18)
-        head = PageHeader("คู่มือการประกอบและติดตั้ง",
+        head = PageHeader("Assembly & Installation Manual",
                           "กระบะดั้มพ์ / พื้นเรียบ / ตู้ทึบ / หางลาก / สินค้าใหม่ บนรถทุกยี่ห้อ: ประกอบทีละขั้นด้วยภาพ 3 มิติ ตรวจกับคู่มือรถ และบันทึกค่าที่วัด")
         for text, slot, kind, tip in (
                 ("งานใหม่", self.new_job, "", "เริ่มงานติดตั้งคันใหม่"),

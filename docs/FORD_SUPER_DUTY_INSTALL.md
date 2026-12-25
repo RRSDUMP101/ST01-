@@ -1,7 +1,7 @@
 # ระบบคู่มือติดตั้ง (Installation Instruction) – Ford Ranger Super Duty
 
 ร่างระบบ (draft) สำหรับงานติดตั้งผลิตภัณฑ์ RRS บนรถ **Ford Ranger Super Duty**
-หน้าโปรแกรม: **⚒ คู่มือการประกอบและติดตั้ง** · โค้ด: `core/install_manual.py` (กฎ + ขั้นตอน), `core/assembly3d.py` (ประกอบ 3D) และ `ui/pages/install.py` (หน้าจอ)
+หน้าโปรแกรม: **⚒ Assembly Manual** · โค้ด: `core/install_manual.py` (กฎ + ขั้นตอน), `core/assembly3d.py` (ประกอบ 3D) และ `ui/pages/install.py` (หน้าจอ)
 
 ## 1. ไฟล์ที่ได้รับ – อะไรใช้ อะไรนำออก
 
@@ -132,7 +132,7 @@ CCV ก่อนส่งมอบ ≥ 12.50 V
 
 ## 6. ประกอบ 3D – ชิ้นส่วนแยกกลุ่ม + สาธิตการประกอบทีละขั้น
 
-แท็บ **ประกอบ 3D** ในหน้า ⚒ คู่มือการประกอบและติดตั้ง · โค้ด `core/assembly3d.py` (โมเดล/ขั้นตอน), `ui/assembly_view.py` (ภาพ 3 มิติ),
+แท็บ **ประกอบ 3D** ในหน้า ⚒ Assembly Manual · โค้ด `core/assembly3d.py` (โมเดล/ขั้นตอน), `ui/assembly_view.py` (ภาพ 3 มิติ),
 `ui/pages/assembly3d.py` (หน้าจอ)
 
 ### 6.1 ช่าง / เจ้าหน้าที่ประกอบ ใช้อย่างไร
@@ -487,7 +487,7 @@ duratray ตะแกรงห้นา1 → ตะแกรงหน้า (ก
 ## 7. อ่านไฟล์ ZW3D (`.Z3 .Z3PRT .Z3ASM`) โดยไม่ต้องเปิด ZW3D
 
 โค้ด `core/z3_reader.py` · บรรทัดคำสั่ง `python tools/z3_list.py <ไฟล์หรือโฟลเดอร์> [--tree] [--objects] [--bom CSV] [--previews DIR] [--out DIR]`
-· ในโปรแกรม: หน้า ⚒ คู่มือการประกอบและติดตั้ง → แท็บ **ไฟล์ ZW3D** (`ui/pages/z3_files.py`) – **เปิดไฟล์ ZW3D (.Z3)…** แสดงภาพตัวอย่าง
+· ในโปรแกรม: หน้า ⚒ Assembly Manual → แท็บ **ไฟล์ ZW3D** (`ui/pages/z3_files.py`) – **เปิดไฟล์ ZW3D (.Z3)…** แสดงภาพตัวอย่าง
 ข้อมูลไฟล์ โครงสร้างชุดประกอบแบบต้นไม้ และใบรายการ (เฉพาะชิ้นของไฟล์นี้ / รวมไฟล์ที่อ้างถึง) → **ส่งออก CSV…** หรือ **เพิ่มเข้า Part List**
 
 ### 7.1 อ่านอะไรได้

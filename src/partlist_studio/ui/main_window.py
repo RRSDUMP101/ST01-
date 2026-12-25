@@ -47,7 +47,7 @@ NAV_GROUPS = [
         ("nesting", "④   ตัดเลเซอร์"),
         ("stock", "⑤   สโตร์ / พร้อมประกอบ"),
         ("movements", "⑥   เบิก / รับ สต็อก"),
-        ("install", "⚒   คู่มือการประกอบและติดตั้ง"),
+        ("install", "⚒   Assembly Manual"),
     ]),
     ("ข้อมูลหลัก & เชื่อมต่อ", [
         ("models", "▣   แบบกระบะมาตรฐาน"),
@@ -57,6 +57,7 @@ NAV_GROUPS = [
         ("settings", "⚙   ตั้งค่า"),
     ]),
 ]
+IN_THAI = {"install": "คู่มือการประกอบและติดตั้ง"}  # an entry with an English name: found by the Thai one too (Ctrl+K), and says it
 NAV = [entry for _title, entries in NAV_GROUPS for entry in entries]
 STEP_KEYS = ["dashboard", "drawings", "parts", "production", "nesting", "stock", "movements"]  # Ctrl+0 … Ctrl+6
 HELP_TEXT = """<h3>ทำงานตามขั้นตอน 1 → 6</h3>
@@ -137,6 +138,8 @@ class MainWindow(QMainWindow):
                 item.setSizeHint(QSize(200, 35))  # all 12 fit a 1366 x 768 screen without scrolling
                 if key in STEP_KEYS:
                     item.setToolTip(f"{label.split('   ', 1)[-1]}  (Ctrl+{STEP_KEYS.index(key)})")
+                elif key in IN_THAI:
+                    item.setToolTip(IN_THAI[key])
                 self.nav.addItem(item)
         sl.addWidget(self.nav, 1)
         self.foot = QLabel(f"v{__version__}")
@@ -413,7 +416,7 @@ class MainWindow(QMainWindow):
         titles = {key: label.split("   ", 1)[-1] for key, label in NAV}
         for key, title in titles.items():
             n = STEP_KEYS.index(key) if key in STEP_KEYS else -1
-            out.append(Command(f"ไปหน้า {title}", "หน้า", lambda k=key: self.go(k), f"Ctrl+{n}" if n >= 0 else ""))
+            out.append(Command(f"ไปหน้า {title}", "หน้า", lambda k=key: self.go(k), f"Ctrl+{n}" if n >= 0 else "", detail=IN_THAI.get(key, "")))
 
         def walk(menu, path):
             for act in menu.actions():

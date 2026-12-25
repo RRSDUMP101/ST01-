@@ -236,7 +236,9 @@ def test_a_drawing_of_another_product_changes_the_job_when_wanted(window, monkey
 def test_the_name_of_the_page_its_form_and_how_far_the_job_is(window):
     from partlist_studio.ui.main_window import NAV
 
-    assert dict(NAV)["install"].endswith("คู่มือการประกอบและติดตั้ง")
+    assert dict(NAV)["install"].endswith("Assembly Manual")
+    page = next(c for c in window.commands() if c.where == "หน้า" and "Assembly Manual" in c.title)
+    assert "คู่มือการประกอบและติดตั้ง" in page.detail  # Ctrl+K finds it by its Thai name too
     page = window.pages["install"]
     shown = lambda: {t for t, b in page.boxes.items() if not b.isHidden()}  # noqa: E731
     assert "กระบะดั้มพ์" not in shown() and "การยึด" in shown()

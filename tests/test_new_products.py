@@ -413,7 +413,7 @@ def test_the_form_for_another_vehicle(window):
 
     page = window.pages["install"]
     title = next(x for x in page.findChildren(QLabel) if x.objectName() == "PageTitle")
-    assert title.text() == "คู่มือการประกอบและติดตั้ง"  # no make of vehicle in the head of the page: the job says which it is
+    assert title.text() == "Assembly & Installation Manual"  # no make of vehicle in the head of the page: the job says which it is
     box = page.inputs["cab"]
     assert page.inputs["vehicle"].isHidden()
     box.setCurrentIndex(box.findData(im.OTHER))

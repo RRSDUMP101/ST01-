@@ -576,7 +576,8 @@ def test_wrong_pins_lock_the_name_once_for_all_pcs(main):
     tried = [r for r in main.state.audit.records() if r["action"] == "user.sign_in_failed"]
     assert len(tried) == 6 and {r["host"] for r in tried} == {"PC-2", "PC-3"}  # written down as at the main PC itself
     assert all(r["obj"]["id"] == user.id and r["actor"]["kind"] == "system" and r["reason"] for r in tried)
-    assert "1111" not in json.dumps(tried) and "4826" not in json.dumps(tried) and main.state.audit.verify() == []
+    said = json.dumps([{k: v for k, v in r.items() if k not in ("hash", "prev", "ts", "obj")} for r in tried])  # not what is random
+    assert "1111" not in said and "4826" not in said and main.state.audit.verify() == []
 
 
 def test_phones_tunnel_and_removed_pcs(main):

@@ -55,6 +55,7 @@ from .mobile_care import BUY_ROLES, StoreCare
 from .mobile_store import CONFIRM_ROLES, PLACE_ROLES, REJECT_REASONS, StoreWork
 from .models import Part
 from .movements import DocLine, StockDoc, lines_from_parts
+from .names import look_up
 from .part_picture import PhotoHashes, PictureFinder, sign_of
 from .part_sim import Model as SimModel
 from .part_sim import analyse
@@ -260,31 +261,6 @@ class MobileData:
         fileio.atomic_write_text(path, json.dumps(self.to_dict(), ensure_ascii=False, indent=1))
 
 
-_NAME_WAIT = 2.0  # s; a Mac whose name no DNS server knows answers after half a minute
-_name_lookup: tuple[threading.Thread, list[str]] | None = None
-
-
-def _addresses_of_this_name(wait: float | None = None) -> list[str]:
-    """What the network says about the name of this PC, without waiting long for it. A lookup that is still on its way
-    is not asked again, so nobody waits for it twice."""
-    global _name_lookup
-    if _name_lookup and _name_lookup[0].is_alive():
-        return list(_name_lookup[1])
-    found: list[str] = []
-
-    def ask() -> None:
-        try:
-            found.extend([info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)])
-        except (OSError, UnicodeError):
-            pass
-
-    thread = threading.Thread(target=ask, name="name-of-this-pc", daemon=True)
-    _name_lookup = (thread, found)
-    thread.start()
-    thread.join(_NAME_WAIT if wait is None else wait)
-    return list(found)
-
-
 def lan_addresses() -> list[str]:
     """IPv4 addresses of this PC on the local network (192.168…, 10…, 172.16-31…) - the one with the default
     route first."""
@@ -295,7 +271,8 @@ def lan_addresses() -> list[str]:
             found.append(s.getsockname()[0])
     except OSError:
         pass
-    found += _addresses_of_this_name()
+    name = socket.gethostname()
+    found += look_up([name])[name]
 
     def private(ip: str) -> bool:
         a = [int(x) for x in ip.split(".")]

@@ -7,10 +7,12 @@ import os
 import queue
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -405,29 +407,42 @@ def test_without_the_main_pc_it_only_looks(main, pc):
     assert main.saved()["stock_sources"][SRC]["items"][0]["location"] == "Y"
 
 
-def test_it_is_said_at_once_while_the_search_goes_on(main, pc, monkeypatch):
-    """Windows looks for the name of a PC that is off for many seconds."""
-    looking, go = threading.Event(), threading.Event()
-    connect = pc_client.PcClient._connect
+def test_a_name_nobody_knows_holds_up_nothing(main, pc, monkeypatch):
+    """A Mac looks half a minute for the name of a PC that is off, Windows many seconds."""
+    looking, go, real = threading.Event(), threading.Event(), socket.getaddrinfo
 
-    def slow(self, address):
-        if address != "127.0.0.1":
-            looking.set()
-            go.wait(30)
-            raise OSError("no such name")
-        connect(self, address)
+    def slow(host, *args, **kw):
+        if "STORE" not in str(host):
+            return real(host, *args, **kw)
+        looking.set()
+        go.wait(60)
+        raise socket.gaierror("no such name")
 
-    pc.link.info.host = "STORE"
-    monkeypatch.setattr(pc_client.PcClient, "_connect", slow)
+    pc.link.info.host = "STORE-NAME.example"
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
     try:
         main.off()
-        until(looking.is_set)
-        until(lambda: not pc.link.online, 2)
+        until(lambda: not pc.link.online, 5)
         assert "ดูได้อย่างเดียว" in pc.link.why_not and not pc.can(Perm.PLAN)
+        until(looking.is_set, 5)
+        main.open()
+        until(lambda: pc.link.online, 15)  # found at its old address, while the names are still looked for
+        assert not go.is_set()
     finally:
         go.set()
-    main.open()
-    until(lambda: pc.link.online)
+
+
+def test_the_main_pc_with_a_new_address_is_found_by_its_name(main, pc, monkeypatch):
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo",
+                        lambda host, *a, **k: real("127.0.0.1" if str(host).startswith("STORE") else host, *a, **k))
+    info = pc.link.info
+    for addresses in (["127.9.9.9"], ["STORE-7"]):  # an old address; a name somebody typed
+        there = PcClient(replace(info, addresses=list(addresses), host="STORE", port=main.port), connect_s=0.5)
+        try:
+            assert there.find() == "127.0.0.1" and there.info.addresses == ["127.0.0.1", *addresses]
+        finally:
+            there.drop()
 
 
 def test_opened_without_the_main_pc_it_shows_its_copy(main, pcs, tmp_path):

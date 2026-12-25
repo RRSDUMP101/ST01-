@@ -24,6 +24,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from .digits import arabic
 from .joining import LinkInfo
+from .names import WAIT_S, is_ip, look_up
 
 APP = "RRS Part List Studio"
 CONNECT_S = 3.0
@@ -232,28 +233,43 @@ class PcClient:
             raise Refused(answer.status, data)
         return data
 
-    def find(self, missed: Callable[[], None] = lambda: None) -> str:
-        """Try the addresses it had, then its name; the first where the main PC answers goes to the front. Slow when it
-        is off (Windows looks for a name for many seconds): not on the thread of the window. missed() is called as soon
-        as nobody answers at the address that worked last."""
+    def find(self, missed: Callable[[], None] = lambda: None, name_s: float = WAIT_S) -> str:
+        """Try the addresses it had, then its name; the first where the main PC answers goes to the front. missed() is
+        called as soon as nobody answers at the address that worked last. The network gets name_s to answer for the
+        names; what it says later is tried the next time, so a main PC that is back is found at its old address at once."""
         host = self.info.host.strip().split(".")[0]
-        tries = list(dict.fromkeys([*self.info.addresses, *([f"{host}.local", host] if host else [])]))
+        known = list(self.info.addresses)
+        names = [*(a for a in known if not is_ip(a)), *([f"{host}.local", host] if host else [])]
         error: Exception | None = None
         strange = []  # somebody answers there with another certificate
+        tried = set()
+
+        def answers(address: str) -> bool:
+            nonlocal error
+            tried.add(address)
+            try:
+                self._connect(address)
+            except (OSError, ValueError) as e:
+                error = e
+                if isinstance(e, ssl.SSLCertVerificationError):
+                    strange.append(address)
+                return False
+            if self.info.addresses[:1] != [address]:
+                self.info.addresses = [address, *(a for a in self.info.addresses if a != address)][:8]
+            return True
+
         with self._lock:
-            for address in tries:
-                try:
-                    self._connect(address)
-                except (OSError, ValueError) as e:
-                    error = e
-                    if isinstance(e, ssl.SSLCertVerificationError):
-                        strange.append(address)
-                    elif address == tries[0]:
-                        missed()
-                    continue
-                if self.info.addresses[:1] != [address]:
-                    self.info.addresses = [address, *(a for a in self.info.addresses if a != address)][:8]
-                return address
+            for n, address in enumerate(a for a in known if is_ip(a)):
+                if answers(address):
+                    return address
+                if n == 0 and address not in strange:
+                    missed()
+            if names:
+                for address in (a for found in look_up(names, name_s).values() for a in found):
+                    if address not in tried and answers(address):
+                        return address
+            if not strange:
+                missed()
         for address in strange:
             try:
                 if ping(address, self.info.port).main:
@@ -383,7 +399,7 @@ def ask_there(info: LinkInfo, address: str, port: int) -> dict:
     there = replace(info, addresses=[address], port=port, host="")
     client = PcClient(there)
     try:
-        client.find()  # also tells a new certificate from nobody there
+        client.find(name_s=20.0)  # also tells a new certificate from nobody there
         hello = client.get("pc/hello", timeout=15)
     finally:
         client.drop()

@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from mobile_demo import DemoState, build_demo  # noqa: E402
 
-from partlist_studio.core import certs, mobile  # noqa: E402
+from partlist_studio.core import certs, mobile, names  # noqa: E402
 from partlist_studio.core.mobile import (  # noqa: E402
     CONFIRMED,
     OPEN,
@@ -276,20 +276,22 @@ def test_a_pc_with_a_long_or_thai_name_has_a_certificate(tmp_path, monkeypatch, 
 def test_a_slow_answer_about_the_name_of_the_pc_is_not_waited_for(monkeypatch):
     go, asked = threading.Event(), []
 
-    def slow(*_a):
-        asked.append(1)
+    def slow(name, *_a):
+        asked.append(name)
         go.wait(20)
         return [(0, 0, 0, "", ("192.168.77.5", 0))]
 
-    monkeypatch.setattr(mobile, "_name_lookup", None)
-    monkeypatch.setattr(mobile, "_NAME_WAIT", 0.2)
-    monkeypatch.setattr(mobile.socket, "getaddrinfo", slow)
+    monkeypatch.setattr(names, "_asked", {})
+    monkeypatch.setattr(names.socket, "getaddrinfo", slow)
     t0 = time.monotonic()
-    assert "192.168.77.5" not in mobile.lan_addresses() + mobile.lan_addresses()
-    assert time.monotonic() - t0 < 3 and len(asked) == 1  # nobody waits for it twice
+    assert "192.168.77.5" not in mobile.lan_addresses()
+    waited = time.monotonic() - t0
+    assert "192.168.77.5" not in mobile.lan_addresses()
+    assert waited < 5 and time.monotonic() - t0 - waited < 1 and len(asked) == 1  # nobody waits for it twice
     go.set()
-    mobile._name_lookup[0].join(5)
-    assert "192.168.77.5" in mobile.lan_addresses()
+    next(iter(names._asked.values()))[0].join(5)
+    assert "192.168.77.5" in mobile.lan_addresses() and len(asked) == 1 and not names._asked
+    assert names.look_up(["a", "b"]) == {"a": ["192.168.77.5"], "b": ["192.168.77.5"]}
 
 
 # ---- certificates -----------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 import { api, auth, startEvents } from './api.js';
 import { Coach } from './assistant.js';
 import { CameraHost } from './camera.js';
+import './digits.js';
 import { ZoomHost } from './zoom.js';
 import { Icon } from './icons.js';
 import { CountScreen } from './screens/count.js';

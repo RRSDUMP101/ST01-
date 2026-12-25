@@ -13,6 +13,8 @@ import json
 import re
 from pathlib import Path
 
+from .digits import arabic
+
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.file"]
 
 _KEY_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
@@ -96,7 +98,7 @@ class SheetsClient:
             ws = sheet.worksheet(worksheet) if worksheet else sheet.sheet1
         except Exception as exc:  # noqa: BLE001
             raise SheetsError(f"ไม่พบแท็บ '{worksheet}' ใน Google Sheet") from exc
-        return [row for row in ws.get_all_values() if any(str(c).strip() for c in row)]
+        return [[arabic(c) for c in row] for row in ws.get_all_values() if any(str(c).strip() for c in row)]
 
     def write_rows(self, url_or_key: str, worksheet: str, rows: list[list]) -> str:
         """Replace the content of a tab (created when missing). Returns the sheet URL."""
@@ -121,4 +123,4 @@ def _cell(value):
         return ""
     if isinstance(value, float) and value.is_integer():
         return int(value)
-    return value
+    return arabic(value)

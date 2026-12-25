@@ -23,6 +23,9 @@ def main(argv: list[str] | None = None) -> int:
     from .ui import theme
     from .ui.main_window import MainWindow
 
+    from .ui.digits import use_arabic_digits
+
+    use_arabic_digits(app)
     app.setStyle("Fusion")  # same look on Windows and macOS
     app.setFont(theme.app_font())
     app.setStyleSheet(theme.STYLE_SHEET)

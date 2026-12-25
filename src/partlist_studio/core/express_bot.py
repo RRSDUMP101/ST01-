@@ -30,6 +30,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 
+from .digits import arabic
 from .express import thai_date
 from .movements import StockDoc
 
@@ -337,7 +338,7 @@ def template_warnings(doc_type: str, parts: dict[str, str]) -> list[str]:
 
 def fix_text(text: str) -> tuple[str, list[str]]:
     """The text Express can store (Thai code page 874): NFC, known replacements; returns (text, characters left out)."""
-    text = unicodedata.normalize("NFC", text)
+    text = unicodedata.normalize("NFC", arabic(text))
     text = "".join(" " if ch in "\t\r\n" else CP874_FIXES.get(ch, ch) for ch in text)
     text = "".join(ch for ch in text if ch >= " " and ch != "\x7f")  # a control character would act as a key
     bad = sorted({ch for ch in text if not _cp874(ch)})

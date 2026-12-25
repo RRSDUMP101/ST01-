@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path, PurePosixPath
 
+from .digits import arabic
 from .mapping import normalize
 from .models import Part, PartList, to_number
 from .stock import StockItem, StockList, RequirementLine, ST_MISSING
@@ -46,7 +47,7 @@ def _clean(value) -> str:
         return ""
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    return re.sub(r"\s+", " ", str(value).replace("\xa0", " ")).strip()
+    return re.sub(r"\s+", " ", arabic(str(value)).replace("\xa0", " ")).strip()
 
 
 # --------------------------------------------------------------------------
@@ -423,11 +424,11 @@ def _raw_rows(path: Path, sheet: str) -> list[list]:
         import xlrd
 
         ws = xlrd.open_workbook(str(path)).sheet_by_name(sheet)
-        return [ws.row_values(i) for i in range(ws.nrows)]
+        return [[arabic(c) for c in ws.row_values(i)] for i in range(ws.nrows)]
     import openpyxl
 
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    rows = [list(r) for r in wb[sheet].iter_rows(values_only=True)]
+    rows = [[arabic(c) for c in r] for r in wb[sheet].iter_rows(values_only=True)]
     wb.close()
     return rows
 
@@ -447,7 +448,7 @@ def read_company_workbook(path: str | Path, image_dir: str | Path | None = None)
         book.kinds[name] = kind
         source = f"{path.name} / {name}"
         if kind == SHEET_BOM:
-            model = parse_bom_sheet(name, rows, images.get(name))
+            model = parse_bom_sheet(arabic(name), rows, images.get(name))
             model.source = source
             if model.rows:
                 book.models.append(model)

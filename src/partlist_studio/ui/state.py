@@ -17,6 +17,7 @@ from ..core.cad_fix import GAP_TOL
 from ..core.catalog import Catalog, code_finder
 from ..core.company_files import ModelBOM
 from ..core.cycle_count import CountBook
+from ..core.digits import arabic, load_json
 from ..core.dwg_io import DEFAULT_DENSITIES, DrawingData, find_converter
 from ..core.laser import CutQueue, FlatLibrary, LaserParams
 from ..core.models import PartList
@@ -233,7 +234,7 @@ class AppState(QObject):
         tries = [file] + fileio.backups(file)
         for i, path in enumerate(tries):
             try:
-                self._read_library(json.loads(path.read_text(encoding="utf-8")))
+                self._read_library(load_json(path.read_text(encoding="utf-8")))
             except (ValueError, TypeError, KeyError, AttributeError, OSError) as e:
                 if i == 0:
                     try:
@@ -336,6 +337,7 @@ class AppState(QObject):
         self.stock_changed.emit()
 
     def add_stock_source(self, name: str, stock: StockList, activate: bool = True) -> None:
+        name = arabic(name)  # a file name
         self.stock_sources[name] = stock
         if activate and name not in self.active_sources:
             self.active_sources.append(name)

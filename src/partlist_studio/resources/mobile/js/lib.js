@@ -64,7 +64,12 @@ export const local = {
 export function num(v, digits = 2) {
   const x = Number(v || 0);
   if (!Number.isFinite(x)) return '0';
-  return x.toLocaleString('th-TH', { maximumFractionDigits: digits });
+  return x.toLocaleString('en-US', { maximumFractionDigits: digits }); // 0-9 also on a phone set to Thai digits
+}
+
+// 0-9 for Thai digits
+export function arabic(text) {
+  return String(text === null || text === undefined ? '' : text).replace(/[\u0e50-\u0e59]/g, (d) => String(d.charCodeAt(0) - 0x0e50));
 }
 
 export function pct(v) {

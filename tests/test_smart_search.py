@@ -50,6 +50,6 @@ def test_the_side_of_the_name_wins_over_the_code():
 def test_empty_and_odd_queries():
     assert len(find("", ROWS)) == len(ROWS) and len(find("  - () ", ROWS)) == len(ROWS)
     assert words("เสาหน้า(ขวา) 60") == ["เสาหน้า", "ขวา", "60"]
-    for odd in ("[", "\\", "*", "..", "๑๒", "\u0e49", "a" * 300, "ก" * 200):
+    for odd in ("[", "\\", "*", "..", "\u0e51\u0e52", "\u0e49", "a" * 300, "ก" * 200):
         find(odd, ROWS)
     assert Matcher("60")(()) == 0 and Matcher("60")(("", None)) == 0

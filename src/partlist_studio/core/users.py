@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import fileio
 from .access import ROLES
+from .digits import arabic, load_json, thai
 
 ITERATIONS = 200_000
 MAX_TRIES = 5
@@ -34,6 +35,7 @@ def _hash(pin: str, salt: str) -> str:
 
 
 def check_pin_format(pin: str) -> None:
+    pin = arabic(pin)
     if not (pin.isdigit() and 4 <= len(pin) <= 8):
         raise UserError("PIN ต้องเป็นตัวเลข 4–8 หลัก")
     if len(set(pin)) == 1 or pin in "0123456789" or pin in "9876543210":
@@ -70,7 +72,7 @@ class UserStore:
         store = cls(path)
         if not path.is_file():
             return store
-        data = json.loads(path.read_text(encoding="utf-8"))  # a broken file is an error, never "no users"
+        data = load_json(path.read_text(encoding="utf-8"))  # a broken file is an error, never "no users"
         store.users = [User(**{k: v for k, v in u.items() if k in User.__dataclass_fields__})
                        for u in data.get("users", [])]
         store.recovery_hash = data.get("recovery_hash", "")
@@ -97,7 +99,7 @@ class UserStore:
 
     def add(self, name: str, roles, pin: str, now: datetime | None = None) -> tuple[User, str]:
         """A new user; the first one must be an admin and gets the recovery code (returned once, else '')."""
-        name = " ".join((name or "").split())
+        name = " ".join(arabic(name or "").split())
         if not name:
             raise UserError("ใส่ชื่อผู้ใช้")
         if any(u.name.lower() == name.lower() for u in self.users):
@@ -121,7 +123,7 @@ class UserStore:
 
     def _set_pin(self, user: User, pin: str) -> None:
         user.pin_salt = secrets.token_hex(16)
-        user.pin_hash = _hash(pin, user.pin_salt)
+        user.pin_hash = _hash(arabic(pin), user.pin_salt)
         user.failed, user.locks, user.locked_until = 0, 0, ""
 
     def set_pin(self, user_id: str, pin: str, must_change: bool = False) -> None:
@@ -175,7 +177,9 @@ class UserStore:
         left = self.locked_for(user, now)
         if left:
             raise UserError(f"ล็อกอยู่ – ลองใหม่ใน {int(left.total_seconds()) // 60 + 1} นาที")
-        if user.pin_hash and hmac.compare_digest(_hash(pin, user.pin_salt), user.pin_hash):
+        # a PIN set before with Thai digits is still that PIN, whichever digits the keyboard gives now
+        if user.pin_hash and any(hmac.compare_digest(_hash(p, user.pin_salt), user.pin_hash)
+                                 for p in (arabic(pin), thai(arabic(pin)))):
             user.failed, user.locks, user.locked_until = 0, 0, ""
             user.last_login = now.isoformat(timespec="seconds")
             self.save()

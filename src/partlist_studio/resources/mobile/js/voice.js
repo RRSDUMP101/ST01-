@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { Icon } from './icons.js';
 import { Button } from './ui.js';
-import { cls, feedback, html, local, store, useEffect, useRef, useStore } from './lib.js';
+import { arabic, cls, feedback, html, local, store, useEffect, useRef, useStore } from './lib.js';
 
 const Recognition = () => window.SpeechRecognition || window.webkitSpeechRecognition;
 const SILENT = 12000; // ms without any word: this browser does not hear (seen on iPhone home-screen apps)
@@ -49,7 +49,7 @@ function listen() {
   r.onresult = (e) => {
     clearTimeout(timer);
     const last = e.results[e.results.length - 1];
-    const words = Array.from(e.results).map((x) => x[0].transcript).join(' ').trim();
+    const words = Array.from(e.results).map((x) => arabic(x[0].transcript)).join(' ').trim();
     put({ words });
     if (last.isFinal) {
       final = e.results.length === 1 ? Array.from(last).map((x) => x.transcript) : [words, ...Array.from(last).map((x) => x.transcript)];

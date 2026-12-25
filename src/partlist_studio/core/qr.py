@@ -14,11 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .digits import arabic
+
 PREFIX = "RRS1"
 
 
 def _clean(text) -> str:
-    return str(text or "").replace("|", "/").strip()
+    return arabic(str(text or "")).replace("|", "/").strip()
 
 
 def ticket_payload(job_no: str, line: int, code: str, qty: float, *details: str) -> str:
@@ -51,7 +53,7 @@ class Scan:
 
 
 def parse_payload(text: str) -> Scan:
-    raw = (text or "").strip()
+    raw = arabic(text or "").strip()
     parts = raw.split("|")
     if len(parts) >= 4 and parts[0].upper() == PREFIX and parts[1].upper() == "J":
         try:

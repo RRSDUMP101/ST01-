@@ -6,6 +6,8 @@ import csv
 import io
 from pathlib import Path
 
+from .digits import arabic
+
 TABLE_SUFFIXES = {".csv", ".txt", ".tsv", ".xlsx", ".xlsm", ".xls"}
 
 # Thai Windows exports from ZWCAD/Excel are often cp874 (TIS-620) rather than UTF-8.
@@ -13,6 +15,10 @@ _ENCODINGS = ["utf-8-sig", "cp874", "cp1252"]
 
 
 def decode_bytes(raw: bytes) -> str:
+    return arabic(_decode(raw))
+
+
+def _decode(raw: bytes) -> str:
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16")
     for enc in _ENCODINGS:
@@ -60,7 +66,7 @@ def _trim(rows: list[list]) -> list[list]:
     """Drop empty rows and trailing empty cells."""
     out = []
     for row in rows:
-        cells = list(row)
+        cells = [arabic(c) for c in row]
         while cells and (cells[-1] is None or str(cells[-1]).strip() == ""):
             cells.pop()
         if cells:
@@ -78,9 +84,7 @@ def write_table(path: str | Path, header: list[str], rows: list[list], title_row
     delimiter = "\t" if path.suffix.lower() in (".txt", ".tsv") else ","
     with path.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.writer(fh, delimiter=delimiter)
-        writer.writerows(title_rows or [])
-        writer.writerow(header)
-        writer.writerows(rows)
+        writer.writerows([arabic(c) for c in row] for row in [*(title_rows or []), header, *rows])
 
 
 class Sheet:
@@ -101,21 +105,21 @@ def write_workbook(path: str | Path, sheets: list[Sheet]) -> None:
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
     for sheet in sheets:
-        ws = wb.create_sheet(sheet.title[:31])
+        ws = wb.create_sheet(arabic(sheet.title)[:31])
         for row in sheet.title_rows:
-            ws.append(row)
+            ws.append([arabic(c) for c in row])
         if sheet.title_rows:
             ws.cell(1, 1).font = Font(bold=True, size=14)
             if sheet.blank_after_title:
                 ws.append([])
-        ws.append(sheet.header)
+        ws.append([arabic(c) for c in sheet.header])
         header_row = ws.max_row
         for cell in ws[header_row]:
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="1F4E79")
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         for row in sheet.rows:
-            ws.append(row)
+            ws.append([arabic(c) for c in row])
         ws.freeze_panes = ws.cell(header_row + 1, 1)
         for i, col in enumerate(ws.iter_cols(min_row=header_row, max_row=ws.max_row), start=1):
             width = max(len(str(c.value)) if c.value is not None else 0 for c in col)

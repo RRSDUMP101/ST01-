@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .digits import arabic
 from .mobile_care import BUY_ROLES
 
 
@@ -316,7 +317,7 @@ _CODE = re.compile(r"[a-z]{1,4}[-\s]?[a-z]?[-\s]?\d{2,}[\w-]*|\d{2,}-[a-z]\d+[\w
 
 def plain(text: str) -> str:
     """Letters and digits only, no tone marks: 'เบิก ของ' = 'เบิกของ', 'สต็อก' = 'สตอก'."""
-    return re.sub(r"[^0-9a-zก-๙]+", "", str(text or "").lower().translate(_TONES).replace("สตอค", "สตอก"))
+    return re.sub(r"[^0-9a-zก-๙]+", "", arabic(str(text or "")).lower().translate(_TONES).replace("สตอค", "สตอก"))
 
 
 def _has(phrase: str, question: str) -> int:

@@ -16,6 +16,8 @@ import re
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
+from .digits import arabic
+
 THAI = "\u0e00-\u0e7f"
 SIDES = {"ซ้าย": "l", "ขวา": "r"}
 _ABOVE = "\u0e31\u0e34-\u0e3a\u0e47-\u0e4e"  # vowels and marks that hang on the letter before
@@ -28,7 +30,7 @@ _JUNK = re.compile(rf"[^0-9a-z.{THAI}]+")
 
 def clean(text: str) -> str:
     """Lower case, one way to write × , inches and millimetres."""
-    t = str(text or "").lower().replace("\u0e4d\u0e32", "\u0e33").replace("\xa0", " ")
+    t = arabic(str(text or "")).lower().replace("\u0e4d\u0e32", "\u0e33").replace("\xa0", " ")
     t = re.sub(r"(?<=\d)\s*[*×]\s*(?=\d)", "x", t)
     t = re.sub(r"(?<=\d)\s*(?:\"|”|″|'')", " นิ้ว ", t)
     t = re.sub(r"มิลลิเมตร|มิล(?!ล)|มม\.?|(?<=\d)\s*mm\b\.?", "มม", t)

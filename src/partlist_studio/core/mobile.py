@@ -49,6 +49,7 @@ from .catalog import (
     part_stock,
     side_of,
 )
+from .digits import load_json
 from .mobile_care import BUY_ROLES, StoreCare
 from .mobile_store import CONFIRM_ROLES, PLACE_ROLES, REJECT_REASONS, StoreWork
 from .models import Part
@@ -235,7 +236,7 @@ class MobileData:
     @classmethod
     def load(cls, path: Path) -> MobileData:
         try:
-            return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+            return cls.from_dict(load_json(Path(path).read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return cls()
 

@@ -42,6 +42,7 @@ from io import BytesIO
 from pathlib import Path
 
 from .catalog import MADE_TYPES, item_type
+from .digits import arabic, thai
 from .express_codes import _PART_WORDS, ST_AUTO, ST_EXACT, Context, _tokens, model_context, resolve_row
 from .part_match import _LETTER_BRAND, ALL_BRANDS, BRAND_LETTERS, split_code
 from .stock import StockList, _key
@@ -199,7 +200,6 @@ _HEADS = ("เหล็ก", "ตัว", "แผ่น", "ชุด", "โค�
 _PLACES = ({"ข้าง", "หน้า", "กลาง", "ท้าย"}, {"บน", "ล่าง"}, {"ใน", "นอก"})  # a part is at one of them
 _PLACE_ENDS = ("หน้า", "หลัง", "ท้าย", "กลาง", "ข้าง")
 _THINGS = frozenset(_PART_WORDS)
-_THAI_DIGITS = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
 
 
 @dataclass(frozen=True)
@@ -222,7 +222,7 @@ class Name:
 @lru_cache(maxsize=8192)
 def read_name(text: str, frame: str = "") -> Name:
     """frame: เฟรมบน / เฟรมล่าง when the name stands in the Part List of a frame (ปิดท้าย = ท้ายเฟรมบน)."""
-    t = text or ""
+    t = arabic(text or "")
     for a, b in _SPELLING:
         t = t.replace(a, b)
     t = _EVERY_MODEL.sub(" ", t.upper())
@@ -238,9 +238,9 @@ def read_name(text: str, frame: str = "") -> Name:
         return " "
 
     t = _PIECE.sub(pieces, t)
-    # numbers that belong to what the part is: ราง 4 คู่, 5 มิล
-    t = re.sub(r"ราง\s*(\d)\s*คู่", lambda m: f"ราง{m[1].translate(_THAI_DIGITS)}คู่", t)
-    t = re.sub(r"(\d+)\s*มิล(?!ลิ)", lambda m: f"{m[1].translate(_THAI_DIGITS)}มิล", t)
+    # numbers that belong to what the part is (ราง 4 คู่, 5 มิล), kept as letters of the word; never shown so
+    t = re.sub(r"ราง\s*(\d)\s*คู่", lambda m: f"ราง{thai(m[1])}คู่", t)
+    t = re.sub(r"(\d+)\s*มิล(?!ลิ)", lambda m: f"{thai(m[1])}มิล", t)
     rails = _RAILS.search(t)
     t = _RAILS.sub(lambda m: " " if m.string[:m.start()].strip() else "ราว", t)  # 3ราวฝาท้าย / ราวบน 3 ราว
     models = {f"20{y[1]}" if y[1] else y[0] for y in _YEAR.findall(t)} | set(re.findall(r"\bP\d\b", t))
@@ -662,7 +662,7 @@ class PictureFinder:
             nonlocal far
             far += weight
             if text:
-                why.append((weight, text))
+                why.append((weight, arabic(text)))
 
         if not a.kind:
             return None
@@ -699,7 +699,7 @@ class PictureFinder:
             text = " ".join(sorted(its - mine))
             if not text or part.special - shown.special:  # ข้างเฟรม NEW for the one of a crane
                 text += (" " if text else "") + _not_words(part.special - shown.special or mine - its)
-            why.append((4 if part.special != shown.special else 1, f"คนละรุ่น ({text})"))
+            why.append((4 if part.special != shown.special else 1, arabic(f"คนละรุ่น ({text})")))
         if shown.brand and part.brand != shown.brand:
             if shown.brand == ALL_BRANDS:
                 differs(1, "" if shown.models else "แบบใช้ทุกยี่ห้อ")

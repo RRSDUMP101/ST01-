@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field, fields
 from datetime import date
 from pathlib import Path
 
+from .digits import load_json
+
 # Canonical columns of the part table. The key is used internally and in
 # saved project files; the Thai label is what the user sees in the UI.
 COLUMNS: list[tuple[str, str]] = [
@@ -184,7 +186,7 @@ class PartList:
 
     @classmethod
     def load(cls, path: str | Path) -> PartList:
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls.from_dict(load_json(Path(path).read_text(encoding="utf-8")))
 
 
 def _dataclass_from(cls, data: dict):

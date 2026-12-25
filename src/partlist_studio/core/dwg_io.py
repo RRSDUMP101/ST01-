@@ -32,6 +32,7 @@ from pathlib import Path
 from . import cad_fix
 from .cad_fix import (BEND_TOUCH, FIX_BEND, FIX_DUP_LOOP, FIX_GLYPH, FIX_OPEN, FIX_OPEN_IN_PART, FIX_OVERSHOOT,
                       FIX_STRAY, FIX_TEXT, GAP_TOL, GLYPH_MAX, UNFIXED, Fix, GlyphItem, Piece)
+from .digits import arabic
 from .mapping import CAD_HEADERS, match_header, normalize
 from .models import COLUMN_KEYS, COLUMN_LABELS, Part, PartList, parse_thickness, strip_thickness, to_number
 from .partlist_io import TableImport, prepare_rows
@@ -89,7 +90,7 @@ DRAWING_KEYS = {key for key in TITLE_TAGS if key not in PART_LABEL_KEYS}
 # Part codes written on a flat pattern: RRS-T-001, RRS-TB-001, STD-M10-30 (letters, then dash groups, some digit).
 _CODE_RE = re.compile(r"(?<![\w-])([A-Za-z]{2,6}(?:-[A-Za-z0-9]+){1,6})(?![\w-])")
 _NUM = r"(\d{1,3}(?:,\d{3})+|\d+)"
-# Quantity of a part: '16 ชิ้น', '16ชิ้น', 'จำนวน 16', 'QTY: 4', '8 pcs', '1,000 ชิ้น' (Thai digits '๑๖ ชิ้น' too).
+# Quantity of a part: '16 ชิ้น', '16ชิ้น', 'จำนวน 16', 'QTY: 4', '8 pcs', '1,000 ชิ้น' (Thai digits too).
 _QTY_RE = re.compile(rf"(?:\bqty|\bq'ty|จำนวน)\s*[:=.]?\s*{_NUM}|{_NUM}\s*(?:ชิ้น|pcs?\b|ea\b)", re.IGNORECASE)
 # Material written after the quantity: 'M=Steel', 'M=Aluminium', 'M="SUS304"', 'MAT: SS400', 'วัสดุ=อลูมิเนียม'.
 _MAT_RE = re.compile(r"(?<![A-Za-z0-9])(?:material|matl|mat|m|วัสดุ)\s*[=:]\s*[\"'“”]?"
@@ -593,7 +594,7 @@ def _is_closed(entity, p) -> bool:
 
 
 def _clean_text(text) -> str:
-    text = "" if text is None else str(text)
+    text = "" if text is None else arabic(str(text))
     text = text.replace("%%c", "Ø").replace("%%C", "Ø").replace("%%d", "°").replace("%%p", "±")
     text = re.sub(r"\\[A-Za-z][^;\\]*;|\\P|[{}]", " ", text)  # MTEXT inline codes
     return re.sub(r"\s+", " ", text).strip()
@@ -1223,7 +1224,7 @@ def _owners(t: TextItem, grid: _BoxGrid, boxes, profiles: list[Profile], contain
 
 def parse_qty(text) -> float:
     """'16 ชิ้น', '16ชิ้น', 'จำนวน 16', 'QTY: 4', '8 pcs', '1,000 ชิ้น' -> the quantity; 0 when the text gives none."""
-    match = _QTY_RE.search("" if text is None else str(text))
+    match = _QTY_RE.search("" if text is None else arabic(str(text)))
     return to_number(match.group(1) or match.group(2)) if match else 0
 
 

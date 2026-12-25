@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayou
 
 from ..core import access
 from ..core.access import ROLES, WHO, Perm
+from ..core.digits import arabic_data
 from ..core.users import UserError
 from .widgets import button, fit_to_screen
 
@@ -244,7 +245,7 @@ class UsersDialog(QDialog):
                                    u.last_login.replace("T", " "), u.id]):
                 self.table.setItem(r, c, QTableWidgetItem(v))
         lines = []
-        for rec in self.state.audit.records(300)[::-1]:
+        for rec in arabic_data(self.state.audit.records(300)[::-1]):
             who = (rec.get("actor") or {}).get("name", "")
             obj = rec.get("obj") or {}
             extra = " ".join(x for x in (str(rec.get("before", "")) and f"{rec.get('before')} →",

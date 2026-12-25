@@ -22,6 +22,8 @@ from __future__ import annotations
 import re
 from dataclasses import asdict, dataclass, field
 
+from .digits import arabic
+
 SIDES = {"L": "ซ้าย", "R": "ขวา"}
 
 
@@ -81,7 +83,7 @@ class Slot:
 
 
 def norm(text: str) -> str:
-    return re.sub(r"\s+", "", str(text or "")).upper().strip("-")
+    return re.sub(r"\s+", "", arabic(str(text or ""))).upper().strip("-")
 
 
 _TAIL = re.compile(r"^(?P<rack>.+?)-(?:(?P<level>\d)-)?(?P<slot>\d+)$")  # P-POST-04, P-POST-2-04 (level 2)

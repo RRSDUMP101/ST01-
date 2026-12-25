@@ -285,7 +285,10 @@ def test_a_phone_gets_the_clear_picture_and_may_ask_for_the_first(phone):
     first = Path(row.image).read_bytes()
     status, head, data = _get(server, token, f"code={code}")
     assert (status, head["X-Picture"], head["Cache-Control"], data) == (200, "wait", "no-store", first)  # at once what there is
-    status, head, data = _get(server, token, f"code={code}&fine=1")
+    for _ in range(8):  # a busy computer says "wait" again and the phone asks again (js/zoom.js)
+        status, head, data = _get(server, token, f"code={code}&fine=1")
+        if head["X-Picture"] != "wait":
+            break
     assert head["X-Picture"] == "made" and Image.open(io.BytesIO(data)).size == (1280, 960)
     status, head, data = _get(server, token, f"code={code}&s=600")
     assert head["X-Picture"] == "made" and max(Image.open(io.BytesIO(data)).size) == 600

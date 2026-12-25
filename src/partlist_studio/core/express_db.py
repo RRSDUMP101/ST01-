@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
+from .digits import arabic
+
 ENCODING = "cp874"
 COMPANY_FILE = "ISINFO.DBF"
 
@@ -77,7 +79,7 @@ class DbfTable:
     def _decode(self, f: Field, raw: bytes, nulls: int | None):
         t = f.type
         if t in ("C", "V"):
-            return raw.decode(ENCODING, "replace").replace("\0", "").rstrip()
+            return arabic(raw.decode(ENCODING, "replace").replace("\0", "").rstrip())
         if t in ("N", "F"):
             text = raw.decode("ascii", "replace").strip()
             if not text or text.strip("*") == "":
@@ -162,8 +164,8 @@ class DbfTable:
 
 
 def clean(text: str) -> str:
-    """For comparing what Express stored with what was typed: NFC, NBSP and runs of spaces to one space."""
-    text = unicodedata.normalize("NFC", text or "").replace("\xa0", " ")
+    """For comparing what Express stored with what was typed: NFC, 0-9, NBSP and runs of spaces to one space."""
+    text = unicodedata.normalize("NFC", arabic(text or "")).replace("\xa0", " ")
     return " ".join(text.split())
 
 

@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import certs
+from .digits import arabic, load_json
 from .mobile import MobileError, MobileService, lan_addresses
 from .photo_sharp import WAIT, smaller
 
@@ -324,7 +325,7 @@ class _Base(BaseHTTPRequestHandler):
         if not raw:
             return {}
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = load_json(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise MobileError("ข้อมูลไม่ถูกต้อง") from None
         if not isinstance(data, dict):
@@ -352,7 +353,7 @@ class _Handler(_Base):
     def _route(self, method: str) -> None:
         url = urlsplit(self.path)
         path = url.path
-        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        query = {k: arabic(v[-1]) for k, v in parse_qs(url.query).items()}
         if hasattr(self, "_body"):
             del self._body  # a new request on a kept connection
         try:

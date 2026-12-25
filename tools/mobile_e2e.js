@@ -32,10 +32,10 @@ async function waitFor(page, fn, ms = 12000) {
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${args.video}`],
   });
   const errors = [];
-  const open = async ({ width = 390, height = 844, dark = false, token = true } = {}) => {
+  const open = async ({ width = 390, height = 844, dark = false, token = true, locale = 'th-TH' } = {}) => {
     const ctx = await browser.newContext({
       viewport: { width, height }, deviceScaleFactor: 2, isMobile: width < 900, hasTouch: true, ignoreHTTPSErrors: true,
-      permissions: ['camera'], locale: 'th-TH', colorScheme: dark ? 'dark' : 'light',
+      permissions: ['camera'], locale, colorScheme: dark ? 'dark' : 'light',
     });
     if (token) await ctx.addInitScript((t) => { localStorage.setItem('rrs.token', JSON.stringify(t)); }, info.token);
     const page = await ctx.newPage();
@@ -46,6 +46,37 @@ async function waitFor(page, fn, ms = 12000) {
   const shot = async (page, name) => { if (shots) await page.screenshot({ path: path.join(shots, `${name}.png`) }); };
   const go = async (page, route, wait = 1500) => { await page.evaluate((r) => { location.hash = r; }, `#/${route}`); await sleep(wait); };
   const texts = (page, sel) => page.$$eval(sel, (els) => els.map((e) => `${e.className} :: ${e.innerText.replace(/\s+/g, ' ').trim()}`));
+
+  // a phone set to Thai digits, with a Thai keyboard: 0-9 everywhere all the same
+  const thai = (s) => s.replace(/\d/g, (d) => String.fromCharCode(0x0e50 + Number(d)));
+  const digits = async () => {
+    const { ctx, page } = await open({ locale: 'th-TH-u-nu-thai' });
+    await page.goto(`${info.app}#/stock`);
+    await waitFor(page, () => document.querySelectorAll('.item-row').length > 3);
+    check(await page.evaluate(() => /[\u0e50-\u0e59]/.test((1234.5).toLocaleString('th-TH-u-nu-thai'))), 'digits: this browser can write Thai digits');
+    for (const route of ['home', 'stock', 'board', 'prod', 'docs', 'today', 'orders', 'pick', 'count', 'settings']) {
+      await go(page, route, 700);
+      check(!/[\u0e50-\u0e59]/.test(await page.innerText('body')), `digits: 0-9 on ${route}`);
+    }
+    await go(page, 'stock');
+    await page.click('.search input');
+    await page.keyboard.insertText(thai('A-033'));
+    check(await page.inputValue('.search input') === 'A-033', 'digits: a Thai digit typed in a search is 0-9');
+    check(await waitFor(page, () => /RRS-A-033/.test((document.querySelector('.item-row') || {}).innerText || '')), 'digits: … and finds the code');
+    const typed = await page.evaluate((words) => {
+      const box = Object.assign(document.createElement('input'), { type: 'number' });
+      document.body.append(box);
+      box.focus();
+      const go2 = box.dispatchEvent(new InputEvent('beforeinput', { data: words, inputType: 'insertText', bubbles: true, cancelable: true }));
+      const { value } = box;
+      box.remove();
+      return [go2, value];
+    }, thai('25'));
+    check(!typed[0] && typed[1] === '25', 'digits: a number box takes them too');
+    const found = await page.evaluate((q) => fetch(`/api/items?q=${encodeURIComponent(q)}`, { headers: { Authorization: `Bearer ${JSON.parse(localStorage.getItem('rrs.token'))}` } }).then((r) => r.text()), thai('A-033'));
+    check(/RRS-A-033/.test(found), 'digits: the PC reads them as 0-9 as well');
+    await ctx.close();
+  };
 
   // แดชบอร์ดสโตร์ and ค้นหาด้วยเสียง (a speech recognition of our own: what it "hears" is set by the test)
   const hear = (page, guesses, error = '') => page.evaluate(([g, e]) => { window.testSaid = { g, e }; }, [guesses, error]);
@@ -159,6 +190,12 @@ async function waitFor(page, fn, ms = 12000) {
     await shot(bare.page, 'm33_board_dark');
     await bare.ctx.close();
   };
+  if (args.part === 'digits') {
+    await digits();
+    await browser.close();
+    check(!errors.length, `no errors in the page ${[...new Set(errors)].slice(0, 5).join(' | ')}`);
+    process.exit(failures.length ? 1 : 0);
+  }
   if (args.part === 'board') {
     await boardAndVoice();
     await browser.close();
@@ -166,6 +203,7 @@ async function waitFor(page, fn, ms = 12000) {
     process.exit(failures.length ? 1 : 0);
   }
   await boardAndVoice();
+  await digits();
 
   const { ctx, page } = await open();
   await page.goto(`${info.app}#/home`);

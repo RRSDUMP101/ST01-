@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core import steel
+from ...core.digits import arabic
 from ...core.movements import DocLine
 from ...core.stock import _key
 from ...core.smart_search import find as find_rows
@@ -153,8 +154,9 @@ class SteelTab(QWidget):
             self.actions.error("ไม่พบรายการ", "ไฟล์นี้ไม่มีตารางที่มีหัวคอลัมน์ รหัสสินค้า / ชื่อสินค้า")
             return
         self.state.settings.set("last_dir", str(Path(path).parent))
-        self.state.add_stock_source(steel.SOURCE_PREFIX + Path(path).name, stock)
-        lines = [s for s in self.lines if s.source == steel.SOURCE_PREFIX + Path(path).name]
+        name = arabic(steel.SOURCE_PREFIX + Path(path).name)
+        self.state.add_stock_source(name, stock)
+        lines = [s for s in self.lines if s.source == name]
         plates = sum(1 for s in lines if s.form == steel.FORM_SHEET)
         self.state.notify(f"นำเข้าสต็อกเหล็ก {len(stock.items)} รายการ (แผ่น {plates})"
                           + ("" if stock.has_quantities else " · ไฟล์ไม่มียอดคงเหลือ: ใช้ยอดจาก Express / ไฟล์นับสต๊อค "

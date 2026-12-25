@@ -573,7 +573,9 @@ def in_use(target: Path, pids: list[int]) -> bool:
 
 def running(target: Path) -> list[int]:
     """macOS / Linux: the processes started from target, without this one."""
-    program = unicodedata.normalize("NFC", str(program_of(target)))
+    # 'open' starts it under the real path: /private/var/... for /var/..., the folder behind a link
+    program = program_of(target)
+    names = {unicodedata.normalize("NFC", str(p)) for p in (program, os.path.realpath(program))}
     # a program opened from the Dock has no language set, and ps then writes Thai letters as codes
     env = {**os.environ, "LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
     try:
@@ -584,7 +586,7 @@ def running(target: Path) -> list[int]:
     for line in unicodedata.normalize("NFC", out).splitlines():
         pid, _, args = line.strip().partition(" ")
         if pid.isdigit() and int(pid) not in (os.getpid(), os.getppid()) \
-                and (args.strip() == program or args.strip().startswith(program + " ")):
+                and any(args.strip() == name or args.strip().startswith(name + " ") for name in names):
             found.append(int(pid))
     return found
 

@@ -580,3 +580,23 @@ def test_the_program_comes_back_when_the_hand_over_fails(window, feed, tmp_path,
     u.go()
     assert opened == [exe] and "disk full" in up.take_result(folder)["why"]
     assert up.read_json(folder.healthy)["version"] == "0.1.5"  # closed before the 3 seconds: its window was there all the same
+
+
+@posix
+def test_a_program_that_was_opened_under_its_real_path_is_found(tmp_path):
+    """macOS 'open' starts /var/x as /private/var/x: it was taken for closed, and stayed open beside the new one."""
+    import shutil
+
+    real, link = tmp_path / "จริง ๆ", tmp_path / "link"
+    real.mkdir()
+    link.symlink_to(real)
+    shutil.copy(shutil.which("sleep"), real / "Program A")
+    proc = subprocess.Popen([str(real / "Program A"), "30"])
+    try:
+        for target in (link / "Program A", real / "Program A"):
+            assert up.running(target) == [proc.pid] and up.in_use(target, [])
+        assert up.running(link / "Program") == []
+    finally:
+        proc.kill()
+        proc.wait()
+    assert up.running(link / "Program A") == []

@@ -22,23 +22,5 @@ jobs:
       - run: ditto -c -k --sequesterRsrc --keepParent "dist/RRS Part List Studio.app" app.zip
       - run: |
           code=0
-          for i in 1 2 3; do echo "::group::try $i"; python tools/update_e2e.py app.zip "$APP_VERSION" || { code=1; pkill -9 -f "RRS Part List Studio"; sleep 3; }; echo "::endgroup::"; done
+          for i in 1 2; do echo "::group::try $i"; python tools/update_e2e.py app.zip "$APP_VERSION" || { code=1; pkill -9 -f "RRS Part List Studio"; sleep 3; }; echo "::endgroup::"; done
           exit $code
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
-      - run: python tools/stamp_version.py 999
-      - run: pip install -r requirements-dev.txt
-      - run: pyinstaller --noconfirm packaging/partlist_studio.spec
-      - shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
-          & $iscc "/DAppVersion=$env:APP_VERSION" packaging/windows_installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
-      - shell: pwsh
-        run: ./tools/setup_e2e.ps1

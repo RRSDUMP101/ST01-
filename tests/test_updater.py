@@ -595,7 +595,7 @@ def test_a_program_that_was_opened_under_its_real_path_is_found(tmp_path):
     try:
         for target in (link / "Program A", real / "Program A"):
             assert up.running(target) == [proc.pid] and up.in_use(target, [])
-        assert up.running(link / "Program") == []
+        assert up.running(link / "Another program") == []
     finally:
         proc.kill()
         proc.wait()

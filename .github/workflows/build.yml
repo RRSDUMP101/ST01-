@@ -332,7 +332,7 @@ jobs:
       - name: The address the programs ask gives the new version
         if: steps.feed.outputs.publish == 'true'
         run: |
-          for _ in 1 2 3 4 5 6 7 8; do
+          for _ in $(seq 40); do  # GitHub may give the file of the release before for some minutes
             curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/update.json" -o live.json && cmp live.json out/update.json && exit 0
             sleep 15
           done

@@ -1250,6 +1250,29 @@ API void rrs_shot_screen(const Shot *s, double *out, int64_t from, int64_t to) {
     }
 }
 
+/* core/unfold.py: from points along their directions to the next of n triangles: how far, and which (-1: none). */
+API void rrs_through(const double *tri, int64_t n, const double *at, const double *way, int64_t from, int64_t to, double *far_, int64_t *which) {
+    for (int64_t i = from; i < to; i++) {
+        const double *o = at + 3 * i, *d = way + 3 * i;
+        double best = HUGE_VAL;
+        int64_t hit = -1;
+        for (int64_t k = 0; k < n; k++) {
+            const double *p = tri + 9 * k;
+            const double a[3] = {p[3] - p[0], p[4] - p[1], p[5] - p[2]}, b[3] = {p[6] - p[0], p[7] - p[1], p[8] - p[2]};
+            const double h[3] = {d[1] * b[2] - d[2] * b[1], d[2] * b[0] - d[0] * b[2], d[0] * b[1] - d[1] * b[0]};
+            const double det = ddot(a, h);
+            if (!(fabs(det) > 1e-9)) continue;
+            const double s[3] = {o[0] - p[0], o[1] - p[1], o[2] - p[2]}, u = ddot(s, h) / det;
+            if (!(u > -1e-4 && u < 1.0001)) continue;
+            const double q[3] = {s[1] * a[2] - s[2] * a[1], s[2] * a[0] - s[0] * a[2], s[0] * a[1] - s[1] * a[0]}, v = ddot(d, q) / det;
+            if (!(v > -1e-4 && u + v < 1.0001)) continue;
+            const double t = ddot(b, q) / det;
+            if (t > 0.05 && t < best) best = t, hit = k;
+        }
+        far_[i] = best, which[i] = hit;
+    }
+}
+
 /* For the check that Python and C mean the same by an Item, a Camera, a Shot, a Light, a Seen, a Run. */
 API int64_t rrs_size(int32_t which) {
     const size_t sizes[6] = {sizeof(Item), sizeof(Camera), sizeof(Shot), sizeof(Light), sizeof(Seen), sizeof(Run)};

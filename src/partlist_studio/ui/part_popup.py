@@ -1,4 +1,4 @@
-"""การ์ดรายละเอียดชิ้นส่วน: แตะชิ้นในภาพ 3 มิติ → หัวข้อ · รูป (โมเดล 3 มิติหมุนได้ / รูปจริง) · สเปก · ปุ่มดำเนินการ · ปิด."""
+"""การ์ดรายละเอียดชิ้นส่วน: แตะชิ้นในภาพ 3 มิติ → หัวข้อ · รูป (โมเดล 3 มิติหมุนได้ / ภาพเสมือนจริง / รูปคลี่ 2D / รูปจริง) · สเปก · ปุ่มดำเนินการ · ปิด."""
 
 from __future__ import annotations
 
@@ -23,16 +23,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shiboken6 import isValid
+
 from ..core import assembly3d as a3
-from ..core import fixings, pictures, torque_log
+from ..core import fitting, fixings, pictures, torque_log, unfold
 from . import theme
 from .assembly_view import Assembly3DView
+from .flat_view import FlatView
 from .shop_names_dialog import NameBox
 from .studio_view import Darkroom, picture
 from .torque import TorqueBox
-from .widgets import FlowLayout, button
+from .widgets import FlowLayout, button, run_async
 
-TAB_3D, TAB_PHOTO, TAB_STUDIO = range(3)
+TAB_3D, TAB_PHOTO, TAB_STUDIO, TAB_FLAT = range(4)
 KEPT_SHOTS = 40  # pictures kept for parts that are opened again
 PHOTO_SIDE = 900  # px: the longer side of a photo kept in the model
 MEDIA_HEIGHT = 190
@@ -48,7 +51,7 @@ def _style() -> str:
 #PopupHeld {{ background: {theme.c('#FFF6DE')}; border: 1px solid {theme.c('#F0D9A0')}; border-radius: 6px; padding: 5px 7px; }}
 QPushButton#PopupClose {{ border: none; font-size: 18px; color: {theme.MUTED}; padding: 0; }}
 QPushButton#PopupClose:hover {{ color: {theme.TITLE_DEEP}; background: {theme.c('#E6EBF2')}; border-radius: 16px; }}
-QPushButton#PopupTab {{ padding: 3px 12px; border-radius: 6px; }}
+QPushButton#PopupTab {{ padding: 3px 8px; border-radius: 6px; }}
 QPushButton#PopupTab:checked {{ background: {theme.NAVY}; color: white; border-color: {theme.NAVY}; }}
 """
 
@@ -102,6 +105,7 @@ class PartPopup(QFrame):
     remove_photo = Signal(str)
     open_drawing = Signal(str, bool)  # part id, choose another file
     open_torque = Signal(str)  # part id: the window with the torque of all bolts that hold it
+    open_flat = Signal(str)  # part id: its flat pattern big
     open_studio = Signal(str)  # part id: the big picture with the list of its bolts
     closed = Signal()
 
@@ -168,7 +172,9 @@ class PartPopup(QFrame):
         self.tab_photo = self._tab("รูปจริง", TAB_PHOTO)
         self.tab_studio = self._tab("ภาพเสมือนจริง", TAB_STUDIO)
         self.tab_studio.setToolTip("ภาพจำลองจากแบบ CAD พร้อมน็อต โบลต์ สกรู ที่ใช้ยึดชิ้นนี้แต่ละจุด – คลิกที่ภาพ = ภาพใหญ่")
-        for tab in (self.tab_3d, self.tab_studio, self.tab_photo):
+        self.tab_flat = self._tab("รูปคลี่ 2D", TAB_FLAT)
+        self.tab_flat.setToolTip("แผ่นเหล็กก่อนพับ: ขนาดคลี่ รู และเส้นพับ – จากแบบ 2 มิติในคลังรูปคลี่ ถ้าไม่มีก็คำนวณจากโมเดล 3 มิติ\nคลิกที่รูป = ภาพใหญ่ และบันทึกเป็น DXF")
+        for tab in (self.tab_3d, self.tab_studio, self.tab_flat, self.tab_photo):
             tabs.addWidget(tab)
         tabs.addStretch(1)
         lay.addLayout(tabs)
@@ -194,11 +200,19 @@ class PartPopup(QFrame):
         self.room.failed.connect(lambda key, message: self.studio.setText(f"ทำภาพไม่สำเร็จ: {message}") if key == self._shot_key else None)
         self._shots: dict = {}  # what a picture was made of → the picture
         self._shot_key = None
-        self._prefer_studio = False  # the tab that was chosen last: the next part opens with it
+        self._prefer = TAB_3D  # the tab that was chosen last: the next part opens with it
+        self.flat = FlatView(small=True)
+        self.flat.setToolTip("คลิก = ภาพใหญ่ พร้อมรายการรู รอยพับ และบันทึกเป็น DXF")
+        self.flat.clicked.connect(lambda: self.open_flat.emit(self.part_id) if self.flat.flat else None)
+        self.drawn_flat = lambda _part: None  # from the page: the pattern of the 2D drawing, where there is one
+        self.k_factor = lambda: unfold.K  # … and that of the press brake of the workshop
+        self._flats: dict = {}  # (part, K) → its pattern, or why there is none
+        self._flat_key = None
         self._model: a3.AssemblyModel | None = None
         self.media.addWidget(self.mini)
         self.media.addWidget(self.photo)
         self.media.addWidget(self.studio)
+        self.media.addWidget(self.flat)
         lay.addWidget(self.media)
 
         # ---- what the workshop calls it: always in sight, typed over at any time
@@ -295,13 +309,60 @@ class PartPopup(QFrame):
 
     def _choose(self, index: int) -> None:
         """A tab was tapped."""
-        self._prefer_studio = index == TAB_STUDIO
+        self._prefer = index if index in (TAB_STUDIO, TAB_FLAT) else TAB_3D
         self._open_tab(index)
 
     def _open_tab(self, index: int) -> None:
         self.media.setCurrentIndex(index)
         if index == TAB_STUDIO:
             self._develop()
+        elif index == TAB_FLAT:
+            self._unfold()
+
+    # ---- the flat pattern ---------------------------------------------------------
+    def _unfold(self) -> None:
+        """The flat pattern of the part: that of its 2D drawing, else worked out from its shape in the background."""
+        part = self._model.part(self.part_id) if self._model else None
+        if part is None:
+            return
+        drawn = self.drawn_flat(part)
+        if drawn is not None:
+            self._flat_key = None
+            self.flat.show_flat(drawn)
+            return
+        k = self.k_factor()
+        key = self._flat_key = (id(self._model), part.id, len(part.mesh), len(part.detail), k)
+        if key in self._flats:
+            self._show_flat(key)
+            return
+        self.flat.show_flat(None, "กำลังคลี่…")
+
+        def work():
+            try:
+                return unfold.unfold(fitting.Shapes().tri(part.detailed()), k)
+            except unfold.NotSheet as why:
+                return str(why)
+
+        def done(result) -> None:
+            if not isValid(self):
+                return
+            self._flats[key] = result
+            while len(self._flats) > 200:
+                self._flats.pop(next(iter(self._flats)))
+            self._show_flat(key)
+
+        run_async(work, done, lambda message: isValid(self) and key == self._flat_key and self.flat.show_flat(None, f"คลี่ไม่สำเร็จ: {message}"), quiet=True)
+
+    def show_again(self) -> None:
+        """Another K factor: the pattern in the open card follows it."""
+        if not self.isHidden() and self.media.currentIndex() == TAB_FLAT:
+            self._unfold()
+
+    def _show_flat(self, key) -> None:
+        if key != self._flat_key:
+            return  # another part is open meanwhile
+        got = self._flats[key]
+        self.flat.show_flat(None, got) if isinstance(got, str) else self.flat.show_flat(got)
 
     # ---- the simulated picture ----------------------------------------------------
     def _develop(self) -> None:
@@ -403,9 +464,12 @@ class PartPopup(QFrame):
         self.remove_btn.setVisible(not pixmap.isNull())
         self.photo_btn.setText("เปลี่ยนรูปจริง…" if not pixmap.isNull() else "แนบรูปจริง…")
         self._model = model
-        self._shot_key = None
+        self._shot_key = self._flat_key = None
         # a real photo first when there is one; else the tab that was looked at last
-        index = media if media is not None else TAB_PHOTO if not pixmap.isNull() else TAB_STUDIO if self._prefer_studio else TAB_3D
+        index = media if media is not None else TAB_PHOTO if not pixmap.isNull() else self._prefer
+        self.tab_flat.setVisible(not part.fix)  # a bolt is not folded
+        if part.fix and index == TAB_FLAT:
+            index = TAB_3D
         self.studio_btn.setText("แก้ / ยืนยันสเปก…" if part.fix else "ภาพใหญ่ + น็อต โบลต์…")
         self.media_tabs.button(index).setChecked(True)
         self._open_tab(index)

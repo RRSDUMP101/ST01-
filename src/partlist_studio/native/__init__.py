@@ -81,6 +81,7 @@ _CALLS = {
     "rrs_shot_screen": (None, _A, _A, _L, _L),
     "rrs_corner_normals": (_L, _A, _A, _L, _D, _A, _A),
     "rrs_crease_edges": (_L, _A, _A, _L, _D, _A),
+    "rrs_through": (None, _A, _L, _A, _A, _L, _L, _A, _A),
     "rrs_turn": (_L, _A, _L, _A, _I, _I, _A, _A),
 }
 
@@ -156,6 +157,16 @@ def rows(height: int, work, least: int = 24, share: int = 3) -> None:
     count = max(1, min(HANDS * share, height // least))
     cuts = [height * k // count for k in range(count + 1)]
     spread(lambda k: work(cuts[k], cuts[k + 1]), count)
+
+
+def through(tri: np.ndarray, at: np.ndarray, way: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """unfold._through."""
+    tri, at, way = (np.ascontiguousarray(a, dtype=np.float64) for a in (tri, at, way))
+    far, which = np.empty(len(at)), np.empty(len(at), np.int64)
+    count = max(1, min(HANDS * 3, len(at) // 50))
+    cuts = [len(at) * k // count for k in range(count + 1)]
+    spread(lambda k: LIB.rrs_through(ptr(tri), len(tri), ptr(at), ptr(way), cuts[k], cuts[k + 1], ptr(far), ptr(which)), count)
+    return far, which
 
 
 def turn(tri: np.ndarray, matrix: np.ndarray, shift, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:

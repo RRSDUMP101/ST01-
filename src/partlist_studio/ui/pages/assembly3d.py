@@ -9,17 +9,18 @@ from pathlib import Path
 from struct import error as struct_error
 
 from PySide6.QtCore import QEventLoop, QObject, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QProgressDialog, QScrollArea, QSizePolicy, QSpinBox,
                                QPlainTextEdit, QSlider, QSplitter, QStyle, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ...core import assembly3d as a3
-from ...core import cad_import, catalogue, fixings, intake, sequences, shop_names, torque_log
+from ...core import cad_import, catalogue, fitting, fixings, intake, sequences, shop_names, torque_log, unfold
 from ...core import install_manual as im
 from ...core.library import Library, ReadBefore, Whose, owner_of
 from ...core import z3_model
 from ..assembly_view import Assembly3DView, prepare
+from ..flat_view import K_SETTING, FlatDialog
 from ..manual_pdf import Manual, Photographer, write_manual
 from ..part_popup import PartPopup, encode_photo
 from ..state import AppState
@@ -85,6 +86,58 @@ class _TextRoom(QScrollArea):
     _wide = 0  # the width that the height was asked for
 
 
+class _FullView(QWidget):
+    """The 3D picture over the whole screen: the panel of the page itself, so everything works as it does there, and over it a
+    bar to go through the steps."""
+
+    closed = Signal()
+
+    def __init__(self, tab: AssemblyTab):
+        super().__init__(tab.window(), Qt.Window)
+        self.setWindowTitle("โมเดล 3 มิติ – เต็มหน้าจอ")
+        self.setObjectName("Content")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self._tab = tab
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        row = QHBoxLayout()
+        self.words = QLabel()
+        self.words.setObjectName("CardTitle")
+        row.addWidget(self.words, 1)
+        self.play = button(tab.play_btn.text(), "accent", "เล่นการประกอบทุกขั้นต่อเนื่อง")
+        self.play.clicked.connect(tab.toggle_play)
+        for text, slot, tip in (("ภาพรวม", lambda: tab.go(0), "ทุกชิ้นส่วน"), ("◀ ก่อนหน้า", lambda: tab.go(tab.step - 1), "ขั้นก่อนหน้า"),
+                                ("ถัดไป ▶", lambda: tab.go(tab.step + 1), "ขั้นถัดไป (ชิ้นส่วนเลื่อนเข้าตำแหน่ง)")):
+            b = button(text, tooltip=tip)
+            b.clicked.connect(lambda _c=False, f=slot: f())
+            row.addWidget(b)
+        row.addWidget(self.play)
+        self.back = button("✕ ออกจากเต็มจอ (Esc)", "primary", "กลับไปหน้าเดิม (Esc หรือ F11)")
+        self.back.clicked.connect(self.close)
+        row.addWidget(self.back)
+        lay.addLayout(row)
+        lay.addWidget(tab.view_panel, 1)
+        tab.view_panel.show()
+        QShortcut(QKeySequence("F11"), self, activated=self.close)
+
+    def show_step(self, number: str, title: str) -> None:
+        self.words.setText(f"{number}  ·  {title}")
+        self.play.setText(self._tab.play_btn.text())
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if event.key() == Qt.Key_Escape:
+            self.close()
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        """However it is closed (Esc, Alt+F4): the panel goes home before this window is gone."""
+        super().closeEvent(event)
+        if self._tab.full is self:
+            self.closed.emit()
+            self.deleteLater()
+
+
 class AssemblyTab(QWidget):
     product_wanted = Signal(str)  # the CAD file is of another product than the job, and the user wants the job changed
     torque_saved = Signal()  # a torque was written into the job: the page keeps the job
@@ -144,9 +197,10 @@ class AssemblyTab(QWidget):
         self.note.setWordWrap(True)
         lay.addWidget(self.note)
 
-        split = QSplitter(Qt.Horizontal)
+        split = self.split = QSplitter(Qt.Horizontal)
         split.addWidget(self._parts_panel())
-        split.addWidget(self._view_panel())
+        self.view_panel = self._view_panel()
+        split.addWidget(self.view_panel)
         split.addWidget(self._step_panel())
         split.setSizes([300, 640, 360])
         split.setStretchFactor(1, 1)
@@ -244,6 +298,10 @@ class AssemblyTab(QWidget):
         self.popup.remove_photo.connect(lambda part_id: self.attach_photo(part_id, remove=True))
         self.popup.open_drawing.connect(lambda part_id, change: self.open_drawing(part_id, change=change))
         self.popup.open_studio.connect(self.open_studio)
+        self.popup.open_flat.connect(lambda part_id: self.open_flat(part_id))
+        self.popup.drawn_flat = self.drawn_flat
+        self.popup.k_factor = self.k_factor
+        self.full: _FullView | None = None  # the picture over the whole screen
         self.studio: StudioDialog | None = None
         bar_box = QWidget()
         bar = FlowLayout(bar_box, h_spacing=6)  # wraps on a narrow window instead of making the page wider
@@ -261,6 +319,10 @@ class AssemblyTab(QWidget):
         self.studio_btn = button("ภาพเสมือนจริง…", "accent", "ถ่ายภาพจำลองเสมือนจริงของสิ่งที่เห็นในภาพ 3 มิติตอนนี้ (ขั้น มุม และกลุ่มที่เลือก) – บันทึกเป็นไฟล์ได้")
         self.studio_btn.clicked.connect(lambda: self.open_studio_view())
         bar.addWidget(self.studio_btn)
+        self.full_btn = button("⛶ เต็มจอ", tooltip="โมเดล 3 มิติเต็มหน้าจอ พร้อมปุ่มเดินขั้น (F11) – กด Esc หรือ F11 เพื่อกลับ")
+        self.full_btn.clicked.connect(lambda: self.toggle_full())
+        bar.addWidget(self.full_btn)
+        QShortcut(QKeySequence("F11"), self, activated=self.toggle_full, context=Qt.WidgetWithChildrenShortcut)
         lay.addWidget(bar_box)
         lay.addWidget(self.view, 1)
         bar = QHBoxLayout()
@@ -316,6 +378,80 @@ class AssemblyTab(QWidget):
         hint.setObjectName("Hint")
         lay.addWidget(hint)
         return w
+
+    # ---- over the whole screen ----------------------------------------------
+    def over(self) -> QWidget:
+        """The window that lies on top: what is opened belongs over it."""
+        return self.full or self.window()
+
+    def toggle_full(self) -> None:
+        """The picture with its buttons fills the screen, and goes back to its place."""
+        if self.full is not None:
+            self.full.close()
+            return
+        self.popup.put_away()
+        self._sizes = self.split.sizes()
+        self.view_panel.setMinimumWidth(0)
+        self.full = _FullView(self)
+        self.full.closed.connect(self._full_closed)
+        self.full.show_step(self.step_no.text(), self.step_title.text())
+        self.full_btn.setText("⛶ ย่อกลับ")
+        screen = self.window().screen()
+        if screen is not None:
+            self.full.setGeometry(screen.geometry())  # the screen the program is on, where there are two
+        self.full.showFullScreen()
+        self.view.setFocus(Qt.OtherFocusReason)
+
+    def _full_closed(self) -> None:
+        self.popup.put_away()
+        self.popup.setParent(self.view)  # not to go with the window it floated over
+        self.popup.hide()
+        for dialog in self.full.findChildren(QDialog, options=Qt.FindDirectChildrenOnly):  # what was opened there stays open
+            shown = dialog.isVisible()
+            dialog.setParent(self.window(), dialog.windowFlags())
+            dialog.setVisible(shown)
+        self.split.insertWidget(1, self.view_panel)
+        self.view_panel.show()
+        self.split.setSizes(self._sizes)
+        self.split.setStretchFactor(1, 1)
+        self.full = None
+        self.full_btn.setText("⛶ เต็มจอ")
+        self.view.setFocus(Qt.OtherFocusReason)
+
+    # ---- the flat pattern of a part -----------------------------------------
+    def k_factor(self) -> float:
+        try:
+            return min(max(float(self.state.settings.get(K_SETTING, str(unfold.K))), 0.25), 0.5)
+        except ValueError:
+            return unfold.K
+
+    def drawn_flat(self, part: a3.Part3D) -> unfold.Flat | None:
+        """The pattern of the 2D drawing with the Part No. of this part (คลังรูปคลี่), which goes before one worked out."""
+        got = self.state.flats.get(part.part_no, self.state.xref.lookup) if part.part_no else None
+        return unfold.from_library(got) if got is not None and got.outline else None
+
+    def open_flat(self, part_id: str) -> FlatDialog | None:
+        part = self.model.part(part_id) if self.model else None
+        if part is None:
+            return None
+        drawn, again = self.drawn_flat(part), None
+        flat = drawn
+        if drawn is None:
+            tri = fitting.Shapes().tri(part.detailed())
+
+            def again(k: float) -> unfold.Flat:
+                self.state.settings.set(K_SETTING, f"{k:.2f}")
+                self.popup.show_again()
+                return unfold.unfold(tri, k)
+
+            try:
+                flat = unfold.unfold(tri, self.k_factor())
+            except unfold.NotSheet as why:
+                self.state.notify(str(why))
+                return None
+        window = FlatDialog(self.over(), fixings.plain_name(part.name), flat, again)
+        window.show()
+        return window
 
     def _step_panel(self) -> QWidget:
         w = QWidget()
@@ -715,7 +851,7 @@ class AssemblyTab(QWidget):
     def open_names(self) -> ShopNamesDialog:
         self.names.by = getattr(self.state.actor, "name", "") or ""
         self.popup.put_away()
-        window = ShopNamesDialog(self.window(), self.names, self._model)
+        window = ShopNamesDialog(self.over(), self.names, self._model)
         window.setAttribute(Qt.WA_DeleteOnClose, True)
         window.changed.connect(self._names_changed)
         window.open()
@@ -806,7 +942,7 @@ class AssemblyTab(QWidget):
             self.find_fixings()  # a sample has its bolts; the points of a real one are read from its holes
         part = self.model.part(part_id) if part_id else None
         self.popup.put_away()
-        window = TorqueDialog(self.window(), self.get_job(), self.model, self.measurer(), self.state.settings, self.state.data_dir(), self.other_jobs,
+        window = TorqueDialog(self.over(), self.get_job(), self.model, self.measurer(), self.state.settings, self.state.data_dir(), self.other_jobs,
                               fixings.plain_name(part.name) if part else "")
         window.setAttribute(Qt.WA_DeleteOnClose, True)
 
@@ -991,7 +1127,7 @@ class AssemblyTab(QWidget):
     # ---- simulated pictures -------------------------------------------------
     def _studio_window(self) -> StudioDialog:
         if self.studio is None:
-            self.studio = StudioDialog(self.window(), self.model, self.zooms)
+            self.studio = StudioDialog(self.over(), self.model, self.zooms)
             self.studio.form.names = self.names
             self.studio.changed.connect(self.change_fixing)
             self.studio.destroyed.connect(self._studio_gone)
@@ -1231,6 +1367,8 @@ class AssemblyTab(QWidget):
         self.done.setChecked(n in done)
         self.progress.setText(f"ประกอบแล้ว {len(done)} / {total} ขั้น" if model else "")
         self._loading = False
+        if self.full is not None:
+            self.full.show_step(self.step_no.text(), self.step_title.text())
 
     # ---- the parts of the step ---------------------------------------------
     def _fill_step_list(self) -> None:
@@ -1622,13 +1760,18 @@ class AssemblyTab(QWidget):
             self.stop_play()
         elif self.model and self.model.steps:
             self._playing = True
-            self.play_btn.setText("■ หยุด")
+            self._play_words("■ หยุด")
             self.go(1 if self.step >= len(self.model.steps) or self.step == 0 else self.step + 1)
 
     def stop_play(self) -> None:
         self._playing = False
         self._play_timer.stop()
-        self.play_btn.setText("▶ เล่นทั้งหมด")
+        self._play_words("▶ เล่นทั้งหมด")
+
+    def _play_words(self, text: str) -> None:
+        self.play_btn.setText(text)
+        if self.full is not None:
+            self.full.play.setText(text)
 
     def _animation_done(self) -> None:
         if self._playing:
